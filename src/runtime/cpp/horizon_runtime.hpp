@@ -8,6 +8,8 @@
 #include <atomic>
 #include <mutex>
 #include <condition_variable>
+#include <termios.h>
+#include <unistd.h>
 
 namespace Horizon {
     namespace System {
@@ -22,15 +24,34 @@ namespace Horizon {
                     static constexpr const char* Reset = "\033[0m";
                 }
 
+                namespace Level {
+                    static constexpr const char* Info = "[INFO] ";
+                    static constexpr const char* Warn = "[WARN] ";
+                    static constexpr const char* Error = "[ERROR] ";
+                    static constexpr const char* Debug = "[DEBUG] ";
+                }
+
+                // Log with optional color
                 inline void Log(const std::string& text, const std::string& color = "") {
                     std::cout << color << text << Colors::Reset << std::endl;
+                }
+
+                // Log with named-argument style: color + level
+                // The emitter flattens named args so we accept positional overloads
+                inline void Log(const std::string& text, const std::string& color, const std::string& level) {
+                    std::cout << color << level << text << Colors::Reset << std::endl;
                 }
             }
 
             inline char ReadKey() {
-                // Non-blocking key read mock for MVP testing
-                std::this_thread::sleep_for(std::chrono::milliseconds(2000));
-                return 'a'; // mock key press
+                struct termios oldt, newt;
+                tcgetattr(STDIN_FILENO, &oldt);
+                newt = oldt;
+                newt.c_lflag &= ~(ICANON | ECHO);
+                tcsetattr(STDIN_FILENO, TCSANOW, &newt);
+                char c = getchar();
+                tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+                return c;
             }
         }
 

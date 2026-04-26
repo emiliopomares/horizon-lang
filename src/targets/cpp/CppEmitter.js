@@ -1,3 +1,5 @@
+import * as ModuleRegistry from '../../modules/registry.js';
+
 class CppEmitter {
     constructor() {
         this.output = '';
@@ -41,6 +43,8 @@ class CppEmitter {
             case 'Program': {
                 const topLevelDecls = node.statements.filter(s => s.type === 'UnitDeclaration' || s.type === 'ImportDeclaration');
                 const mainStmts = node.statements.filter(s => s.type !== 'UnitDeclaration' && s.type !== 'ImportDeclaration');
+                // Collect known unit class names for detecting heap allocations
+                const unitNames = new Set(node.statements.filter(s => s.type === 'UnitDeclaration').map(s => s.name));
                 
                 for (const decl of topLevelDecls) {
                     this.visit(decl);
@@ -48,8 +52,20 @@ class CppEmitter {
                 
                 this.output += 'int main() {\n';
                 this.indentLevel++;
+                // Track unit pointer variables for cleanup
+                this._unitPointerVars = [];
                 for (const stmt of mainStmts) {
+                    // Only track vars that are direct allocations (new), not aliases
+                    if (stmt.type === 'VariableDeclaration' && unitNames.has(stmt.varType)
+                        && stmt.value && stmt.value.type === 'NewExpression') {
+                        this._unitPointerVars.push(stmt.name);
+                    }
                     this.output += this.indent() + this.visit(stmt) + ';\n';
+                }
+                // Clean up unit pointers: wait for natural completion, then delete
+                for (const name of this._unitPointerVars) {
+                    this.output += this.indent() + `${name}->wait();\n`;
+                    this.output += this.indent() + `delete ${name};\n`;
                 }
                 this.indentLevel--;
                 this.output += '    return 0;\n';
@@ -64,7 +80,27 @@ class CppEmitter {
                 this.indentLevel++;
                 this.output += this.indent() + `std::atomic<bool> _is_killed{false};\n`;
                 this.output += this.indent() + `Horizon::System::InterruptContext _interrupt_ctx;\n`;
-                this.output += this.indent() + `void kill() { _is_killed = true; _interrupt_ctx.interrupt_all(); }\n`;
+                this.output += this.indent() + `std::vector<std::thread> _threads;\n`;
+                this.output += this.indent() + `void wait() {\n`;
+                this.indentLevel++;
+                this.output += this.indent() + `for (auto& t : _threads) { if (t.joinable()) t.join(); }\n`;
+                this.indentLevel--;
+                this.output += this.indent() + `}\n`;
+                this.output += this.indent() + `void kill() {\n`;
+                this.indentLevel++;
+                this.output += this.indent() + `if (_is_killed) return;\n`;
+                this.output += this.indent() + `_is_killed = true;\n`;
+                this.output += this.indent() + `_interrupt_ctx.interrupt_all();\n`;
+                this.output += this.indent() + `auto self_id = std::this_thread::get_id();\n`;
+                this.output += this.indent() + `for (auto& t : _threads) {\n`;
+                this.indentLevel++;
+                this.output += this.indent() + `if (t.joinable() && t.get_id() != self_id) t.join();\n`;
+                this.output += this.indent() + `else if (t.joinable()) t.detach();\n`;
+                this.indentLevel--;
+                this.output += this.indent() + `}\n`;
+                this.indentLevel--;
+                this.output += this.indent() + `}\n`;
+                this.output += this.indent() + `~${node.name}() { kill(); }\n`;
                 
                 const props = node.body.filter(e => e.type === 'VariableDeclaration');
                 for (const prop of props) {
@@ -133,7 +169,7 @@ class CppEmitter {
             }
             case 'ConstructorDeclaration': {
                 const params = node.parameters.map(p => {
-                    return `${this.mapType(p.varType)} ${p.name}`;
+                    return `${this.mapType(p.type)} ${p.name}`;
                 }).join(', ');
                 let code = `${this.currentUnitName}(${params}) {\n`;
                 this.indentLevel++;
@@ -147,7 +183,7 @@ class CppEmitter {
             }
             case 'MethodDeclaration': {
                 const params = node.parameters.map(p => {
-                    return `${this.mapType(p.varType)} ${p.name}`;
+                    return `${this.mapType(p.type)} ${p.name}`;
                 }).join(', ');
                 let code = `${this.mapType(node.returnType)} ${node.name}(${params}) {\n`;
                 this.indentLevel++;
@@ -294,12 +330,21 @@ class CppEmitter {
                 }
                 return expr;
             }
+            case 'NewExpression': {
+                let calleeStr = this.visit(node.callee);
+                let argsStr = node.args.map(arg => this.visit(arg.value)).join(', ');
+                return `new ${calleeStr}(${argsStr})`;
+            }
             case 'FunctionCall': {
                 let calleeStr = this.visit(node.callee);
                 let argsStr = node.args.map(arg => this.visit(arg.value)).join(', ');
                 if (calleeStr === 'Horizon::System::Async::delay') {
                     if (argsStr) argsStr += ', ';
                     argsStr += '&this->_interrupt_ctx';
+                }
+                // Bare method call inside a unit: prefix with this->
+                if (this.currentUnitName && node.callee.type === 'Identifier' && !this.declaredVars.has(node.callee.name)) {
+                    calleeStr = `this->${calleeStr}`;
                 }
                 return `${calleeStr}(${argsStr})`;
             }
@@ -312,11 +357,14 @@ class CppEmitter {
                 if (objStr === 'this') {
                     return `this->${node.member}`;
                 }
-                if (objStr === 'Horizon::System::IO' || objStr === 'Horizon::System::IO::Console' || objStr === 'Horizon::System::IO::Console::Colors' || objStr === 'Horizon::System::Async' || objStr === 'Horizon::System::Random') {
+                // Check if the object is a known C++ system namespace
+                if (ModuleRegistry.isCppNamespace(objStr)) {
                     return `${objStr}::${node.member}`;
                 }
-                if (objStr === 'IO' || objStr === 'Async' || objStr === 'Random') {
-                    return `Horizon::System::${objStr}::${node.member}`;
+                // Check if the object is a short alias (e.g. "IO", "Async")
+                const resolved = ModuleRegistry.resolveCppNamespace(objStr);
+                if (resolved) {
+                    return `${resolved}::${node.member}`;
                 }
                 return `${objStr}->${node.member}`;
             }
@@ -372,7 +420,6 @@ class CppEmitter {
         for (const b of this.behaviorNodes) {
             this.behaviorContext = b.behaviorType;
             if (b.behaviorType === 'parallel') {
-                code += this.indent() + `std::vector<std::thread> _threads;\n`;
                 for (const stmt of b.body) {
                     if (stmt.type === 'NamedBlockDeclaration') {
                         code += this.visit(stmt);
@@ -381,7 +428,6 @@ class CppEmitter {
                         if (s) code += this.indent() + s + ';\n';
                     }
                 }
-                code += this.indent() + `for(auto& t : _threads) t.join();\n`;
             } else {
                 this.currentThreadName = this.currentUnitName;
                 code += this.indent() + `while (!this->_is_killed) {\n`;

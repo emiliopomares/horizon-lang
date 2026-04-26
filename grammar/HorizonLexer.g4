@@ -24,6 +24,7 @@ BEHAVIOR    : 'behavior' ;
 EXCLUSIVE   : 'exclusive' ;
 PARALLEL    : 'parallel' ;
 GOTO        : 'goto' ;
+NEW         : 'new' ;
 
 // ─── Type keywords ─────────────────────────────────────────────────
 INT32       : 'int32' ;

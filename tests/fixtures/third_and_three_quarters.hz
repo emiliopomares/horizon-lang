@@ -1,0 +1,65 @@
+// third.hz
+
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System import Random
+
+unit TestUnit {
+
+	uuid:int32 = 0
+
+    constructor(uuid:int32) {
+        IO.Console.Log($"Creating unit {uuid}")
+		this.uuid = uuid
+    }
+
+	saySleeping() {
+		IO.Console.Log($"I'm sleeping, ZZZZZ {this.uuid}", color=IO.Console.Colors.Cyan)
+	}
+
+	sayAwake() {
+		IO.Console.Log($"I'm awake!! {this.uuid}", color=IO.Console.Colors.Orange)
+	}
+
+	behavior: parallel {
+	
+		cycles: exclusive: {
+	
+			goto sleeping
+			
+			sleeping: {
+			
+				sleepTime:float32 = Random.Uniform(from=2.0, to=3.0)
+				saySleeping()
+				await Async.delay(sleepTime)
+				goto awake
+			
+			}
+			
+			awake: {
+			
+				awakeTime:float32 = Random.Uniform(from=2.0, to=3.0)
+				sayAwake()
+				await Async.delay(awakeTime)
+				goto sleeping
+			
+			}
+			
+		}
+		
+		counter: {
+			totalRunTime:float32 = 30.0
+			.= Async.delay(totalRunTime)
+			this.kill()	
+		}
+	
+	}
+
+}
+
+u:TestUnit = new TestUnit(uuid=32767)
+a:TestUnit = u
+IO.Console.Log($"Press a key...", level=IO.Console.Level.Info)
+c:char .= IO.ReadKey()
+IO.Console.Log($"Read key {c}, killing unit")
+a.kill()

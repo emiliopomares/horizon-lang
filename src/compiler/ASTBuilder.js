@@ -297,6 +297,13 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.FunctionCall(callee, args);
     }
 
+    visitNewExpr(ctx) {
+        const callee = this.visit(ctx.qualifiedName());
+        const argsCtx = ctx.argumentList();
+        const args = argsCtx ? this.visit(argsCtx) : [];
+        return AST.NewExpression(callee, args);
+    }
+
     visitArgumentList(ctx) {
         return ctx.argument().map(arg => this.visit(arg));
     }

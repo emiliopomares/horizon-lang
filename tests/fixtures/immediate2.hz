@@ -28,4 +28,4 @@ unit TestUnit {
 
 }
 
-u = TestUnit()
+u = new TestUnit()

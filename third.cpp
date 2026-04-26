@@ -51,6 +51,6 @@ public:
 };
 
 int main() {
-    auto u = TestUnit();
+    auto u = new TestUnit();
     return 0;
 }

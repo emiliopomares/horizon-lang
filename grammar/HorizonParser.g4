@@ -140,6 +140,7 @@ expression
     | TRUE                                                 # TrueLitExpr
     | FALSE                                                # FalseLitExpr
     | NULL_LIT                                             # NullLitExpr
+    | NEW qualifiedName LPAREN argumentList? RPAREN        # NewExpr
     | qualifiedName                                        # QualifiedNameExpr
     ;
 

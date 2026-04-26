@@ -153,6 +153,10 @@ const IfStatement = (test, consequent, alternate) => ({
     alternate
 });
 
+function NewExpression(callee, args) {
+    return { type: 'NewExpression', callee, args };
+}
+
 // ─── Export ─────────────────────────────────────────────────────────
 
 export {
@@ -182,4 +186,7 @@ export {
     GotoStatement,
     LoopStatement,
     ReturnStatement,
+    IfStatement,
+    UpdateExpression,
+    NewExpression
 };
