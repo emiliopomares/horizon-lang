@@ -1,0 +1,4 @@
+// Test fixture: imports
+import math
+import { square, cube } from math
+import { distance as dist } from geometry

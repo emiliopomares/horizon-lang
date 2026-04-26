@@ -1,0 +1,175 @@
+parser grammar HorizonParser;
+
+options { tokenVocab = HorizonLexer; }
+
+// ─── Program ────────────────────────────────────────────────────────
+program
+    : nl* (statement (nl+ statement)*)? nl* EOF
+    ;
+
+// Helper: one or more newlines
+nl  : NEWLINE ;
+
+// ─── Statements ─────────────────────────────────────────────────────
+statement
+    : declaration                                   # StmtDeclaration
+    | assignment                                    # StmtAssignment
+    | moduleDecl                                    # StmtModuleDecl
+    | importStmt                                    # StmtImport
+    | unitDecl                                      # StmtUnitDecl
+    | returnStmt                                    # StmtReturn
+    | GOTO qualifiedName                            # StmtGoto
+    | loopStmt                                      # StmtLoop
+    | ifStmt                                        # StmtIf
+    | expression                                    # StmtExpression
+    ;
+
+// ─── Declarations ───────────────────────────────────────────────────
+declaration
+    : LET MUT? IDENT (COLON type)? ASSIGN expression       # LetDeclaration
+    | CONST IDENT (COLON type)? ASSIGN expression          # ConstDeclaration
+    | IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
+    | IDENT COLON type                                     # UninitializedDeclaration
+    | IDENT AWAIT_ASSIGN expression                        # UntypedAwaitDeclaration
+    ;
+
+// ─── Return Statement ───────────────────────────────────────────────
+returnStmt
+    : RETURN expression?
+    ;
+
+// ─── Unit Declaration ───────────────────────────────────────────────
+unitDecl
+    : UNIT IDENT LBRACE nl* (unitBodyElement nl*)* RBRACE
+    ;
+
+unitBodyElement
+    : behaviorDecl
+    | methodDecl
+    | statement
+    ;
+
+behaviorDecl
+    : BEHAVIOR COLON (EXCLUSIVE | PARALLEL)? LBRACE nl* (behaviorStmt nl*)* RBRACE
+    ;
+
+behaviorStmt
+    : namedBlockDecl
+    | statement
+    ;
+
+namedBlockDecl
+    : IDENT COLON (EXCLUSIVE COLON)? LBRACE nl* (behaviorStmt nl*)* RBRACE
+    ;
+
+loopStmt
+    : LOOP LBRACE nl* (statement nl*)* RBRACE
+    ;
+
+ifStmt
+    : IF LPAREN expression RPAREN LBRACE nl* (statement nl*)* RBRACE (nl* ELSE LBRACE nl* (statement nl*)* RBRACE)?
+    ;
+
+methodDecl
+    : IDENT LPAREN parameterList? RPAREN (COLON type)? LBRACE nl* (statement nl*)* RBRACE
+    | CONSTRUCTOR LPAREN parameterList? RPAREN LBRACE nl* (statement nl*)* RBRACE
+    ;
+
+parameterList
+    : parameter (COMMA parameter)*
+    ;
+
+parameter
+    : IDENT COLON type
+    ;
+
+// ─── Assignment ─────────────────────────────────────────────────────
+assignment
+    : qualifiedName assignOp expression                    # AssignExpr
+    ;
+
+assignOp
+    : ASSIGN
+    | PLUS_ASSIGN
+    | MINUS_ASSIGN
+    | STAR_ASSIGN
+    | SLASH_ASSIGN
+    ;
+
+// ─── Module Declaration ─────────────────────────────────────────────
+moduleDecl
+    : MODULE IDENT                                         # ModuleDeclRule
+    ;
+
+// ─── Imports ────────────────────────────────────────────────────────
+importStmt
+    : IMPORT IDENT                                         # SimpleImport
+    | IMPORT LBRACE importList RBRACE FROM IDENT           # DestructuredImport
+    | FROM qualifiedName IMPORT importList                 # FromImport
+    | FROM qualifiedName IMPORT IDENT                      # FromSimpleImport
+    ;
+
+importList
+    : importItem (COMMA importItem)*
+    ;
+
+importItem
+    : IDENT (AS IDENT)?
+    ;
+
+// ─── Expressions ────────────────────────────────────────────────────
+expression
+    : LPAREN expression RPAREN                             # ParenExpr
+    | expression DOT IDENT                                 # MemberAccessExpr
+    | expression LPAREN argumentList? RPAREN               # FunctionCallExpr
+    | qualifiedName (INCREMENT | DECREMENT)                # UpdateExpr
+    | AWAIT expression                                     # AwaitExpr
+    | AWAIT_ASSIGN expression                              # AwaitAssignExpr
+    | AWAIT LBRACE nl* expression (nl+ expression)* nl* RBRACE # AwaitParallelExpr
+    | (MINUS | NOT) expression                             # UnaryExpr
+    | expression (STAR | SLASH | PERCENT) expression       # MulDivExpr
+    | expression (PLUS | MINUS) expression                 # AddSubExpr
+    | expression (LT | LTE | GT | GTE) expression          # ComparisonExpr
+    | expression (EQ | NEQ) expression                     # EqualityExpr
+    | expression AND expression                            # LogicalAndExpr
+    | expression OR expression                             # LogicalOrExpr
+    | INTEGER_LIT                                          # IntLitExpr
+    | FLOAT_LIT                                            # FloatLitExpr
+    | STRING_LIT                                           # StringLitExpr
+    | INTERP_STRING_LIT                                    # InterpStringLitExpr
+    | TRUE                                                 # TrueLitExpr
+    | FALSE                                                # FalseLitExpr
+    | NULL_LIT                                             # NullLitExpr
+    | qualifiedName                                        # QualifiedNameExpr
+    ;
+
+argumentList
+    : argument (COMMA argument)*
+    ;
+
+argumentName
+    : IDENT
+    | FROM
+    ;
+
+argument
+    : (argumentName ASSIGN)? expression
+    ;
+
+// ─── Qualified name (for member access in assignments) ──────────────
+qualifiedName
+    : IDENT (DOT IDENT)*
+    ;
+
+// ─── Types ──────────────────────────────────────────────────────────
+type
+    : INT32                                                # Int32Type
+    | FLOAT32                                              # Float32Type
+    | STRING                                               # StringType
+    | BOOL                                                 # BoolType
+    | CHAR                                                 # CharType
+    | VOID                                                 # VoidType
+    | AUTO                                                 # AutoType
+    | FUTURE LT type GT                                    # FutureType
+    | IDENT (LT type (COMMA type)* GT)?                    # NamedType
+    ;

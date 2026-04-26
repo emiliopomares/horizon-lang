@@ -1,0 +1,5 @@
+// Test fixture: basic variable declarations
+let x: int = 42
+let name: string = "horizon"
+let mut counter: int = 0
+const MAX: int = 100

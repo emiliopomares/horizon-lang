@@ -1,0 +1,10 @@
+// Modules and imports in Horizon
+
+module mylib
+
+import math
+import { square, cube } from math
+import { distance as dist } from geometry
+
+let result: int = square(5)
+console.log("Square of 5: " + result)

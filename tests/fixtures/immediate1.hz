@@ -1,0 +1,17 @@
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System import Random
+
+unit TestUnit {
+
+	IO.Console.Log("Hello there", color=IO.Console.Colors.Cyan)
+	a:int32 = Random.Uniform(from=0, to=100) // Overloaded method, must choose Uniform(int32, int32) over Uniform(float32,float32)
+	delay:float32 = 2.0
+	IO.Console.Log($"My random integer is {a} -- delaying for {delay} seconds", color=IO.Console.Colors.Red)
+	await Async.delay(delay)
+	b:int32 = a+1
+	IO.Console.Log($"The next integer is {b}", color=IO.Console.Colors.Purple)
+
+}
+
+u = TestUnit()

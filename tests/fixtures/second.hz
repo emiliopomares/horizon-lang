@@ -1,0 +1,33 @@
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System import Random
+
+unit TestUnit {
+
+	behavior: exclusive {
+	
+		goto sleeping
+		
+		sleeping: {
+		
+			sleepTime:float32 = Random.Uniform(from=1, to=3)
+			IO.Console.Log("I'm sleeping, ZZZZZ", color=IO.Console.Colors.Cyan)
+			await Async.delay(sleepTime)
+			goto awake
+		
+		}
+		
+		awake: {
+		
+			awakeTime:float32 = Random.Uniform(from=1, to=3)
+			IO.Console.Log("I'm awake!!", color=IO.Console.Colors.Orange)
+			await Async.delay(awakeTime)
+			goto sleeping
+		
+		}
+	
+	}
+
+}
+
+u = TestUnit()

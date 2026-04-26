@@ -1,0 +1,9 @@
+from Horizon.System import IO
+
+
+IO.Console.Log("Hello there!")
+a:int32 = 6
+b:int32 = 32
+c:int32 = a+b
+IO.Console.Log($"{a} plus {b} is {c}", color=IO.Console.Colors.Red)
+

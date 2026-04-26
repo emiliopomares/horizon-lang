@@ -1,0 +1,109 @@
+# Agent Instructions — Horizon Language Project
+
+## Project Overview
+
+This is the **horizon-lang** project: a new programming language built with ANTLR4.
+The toolchain runs on **Node.js** and targets:
+1. **C++ transpiler** — generates C++17 source code
+2. **Node.js interpreter** — tree-walking interpreter
+
+## Architecture
+
+```
+horizon-lang-claude/
+├── grammar/                    # ANTLR4 grammar files
+│   ├── HorizonLexer.g4         # Lexer grammar (tokens)
+│   └── HorizonParser.g4        # Parser grammar (rules)
+├── src/
+│   ├── index.js                # CLI entry point (hzc command)
+│   ├── compiler/
+│   │   ├── ast.js              # AST node type definitions
+│   │   ├── ASTBuilder.js       # ANTLR visitor → AST conversion
+│   │   └── errors.js           # Compilation error types
+│   ├── targets/
+│   │   ├── cpp/
+│   │   │   └── CppEmitter.js   # AST → C++ source code
+│   │   └── node/
+│   │       └── NodeInterpreter.js  # AST → direct execution
+│   └── runtime/
+│       ├── cpp/                # C++ runtime headers/sources
+│       │   └── horizon_rt.h
+│       └── node/               # Node.js runtime support
+│           └── prelude.js      # Built-in modules (console, etc.)
+├── tests/
+│   ├── fixtures/               # .hz test source files
+│   ├── grammar/                # Grammar-level parse tests
+│   ├── ast/                    # AST construction tests
+│   ├── cpp/                    # C++ transpiler output tests
+│   └── node/                   # Interpreter behavior tests
+├── examples/                   # Example .hz programs
+├── SPEC.md                     # Language specification
+├── AGENT.md                    # This file
+└── package.json
+```
+
+## Key Conventions
+
+### Grammar
+- Lexer and parser grammars are **separate files** (`HorizonLexer.g4`, `HorizonParser.g4`).
+- The parser uses `tokenVocab = HorizonLexer` to reference lexer tokens.
+- **Label all parser rule alternatives** with `# LabelName` for clean visitor generation.
+- Use `fragment` rules in the lexer for reusable character classes.
+- Newlines are significant (statement terminators) — the lexer emits `NEWLINE` tokens.
+- The lexer handles `NEWLINE`, `WS` (skip), and line continuation (`\` before newline).
+
+### AST
+- The ANTLR parse tree is **not** used directly by backends.
+- `ASTBuilder.js` (an ANTLR visitor) converts the parse tree into a clean, backend-agnostic AST.
+- AST nodes are plain JavaScript objects with a `type` field (discriminated union pattern).
+- Example: `{ type: 'VariableDeclaration', name: 'x', varType: 'int', value: {...}, mutable: false }`
+
+### Targets
+- Each target (C++, Node.js) receives the same AST and produces output independently.
+- **CppEmitter**: walks the AST and produces a `.cpp` string.
+- **NodeInterpreter**: walks the AST and executes directly in Node.js.
+
+### Testing
+- Use **Jest** for testing.
+- Fixture-based: `.hz` files in `tests/fixtures/` are parsed and checked.
+- Test naming: `<feature>.test.js` (e.g., `variables.test.js`, `imports.test.js`).
+- Each feature must have tests for: parsing, AST shape, C++ output, and interpreter behavior.
+
+### Implicit Modules
+- The `console` module is always available without import.
+- `console.log(...)` maps to `printf(...)` in C++ and `console.log(...)` in Node.js.
+- Implicit modules are registered in `src/runtime/node/prelude.js` and handled specially by `CppEmitter`.
+
+### Error Handling
+- Syntax errors should report **line number**, **column**, and a human-readable message.
+- Use ANTLR's error listener mechanism, overriding the default to collect errors.
+
+## Development Workflow
+
+1. **Grammar changes** → run `npm run antlr` to regenerate parser.
+2. **Test** → run `npm test` to validate all features.
+3. **Try a .hz file** → run `node src/index.js run examples/hello.hz` (interpreter) or `node src/index.js build examples/hello.hz` (C++ transpiler).
+
+## Phase 1 Focus
+
+The initial implementation covers:
+1. **Variable declarations** — `let`, `let mut`, `const` with type annotations and inference.
+2. **Assignments** — `=`, `+=`, `-=`, etc.
+3. **Expressions** — arithmetic, string concatenation, comparisons, boolean logic.
+4. **Modules & imports** — `module`, `import`, `import { x } from y`.
+5. **Implicit modules** — `console.log()` available everywhere.
+6. **Top-level statements** — code outside functions executes directly.
+
+## Adding a New Feature (Checklist)
+
+1. Update `SPEC.md` with the feature's syntax and semantics.
+2. Add/modify lexer tokens in `HorizonLexer.g4`.
+3. Add/modify parser rules in `HorizonParser.g4`.
+4. Regenerate parser: `npm run antlr`.
+5. Define new AST node types in `src/compiler/ast.js`.
+6. Update `ASTBuilder.js` to produce the new nodes.
+7. Update `CppEmitter.js` to emit C++ for the new nodes.
+8. Update `NodeInterpreter.js` to execute the new nodes.
+9. Write `.hz` fixture files in `tests/fixtures/`.
+10. Write tests covering grammar, AST, C++ output, and interpreter.
+11. Get human approval.

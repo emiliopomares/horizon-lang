@@ -1,0 +1,31 @@
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System import Random
+
+unit TestUnit {
+
+	willGiveANumber():int32 {
+		await Async.delay(5.0)
+		return Random.Uniform(from=0, to=10)
+	}
+
+	IO.Console.Log("Hello there", color=IO.Console.Colors.Cyan)
+	a:int32 = Random.Uniform(from=0, to=100) // Overloaded method, must choose Uniform(int32, int32) over Uniform(float32,float32)
+	delay:float32 = 2.0
+	IO.Console.Log($"My random integer is {a} -- delaying for {delay} seconds", color=IO.Console.Colors.Red)
+	a:Future<void> = Async.delay(delay)
+	b:Future<void> = Async.delay(delay*2)
+	c:Future<void> = Async.delay(delay*3)
+	await {a
+	       b
+	       c}
+	d_handler:Future<int32> = willGiveANumber()
+	d:int32 = await d_handler
+	w:int32 = a+1
+	IO.Console.Log($"The next integer is {d}", color=IO.Console.Colors.Purple)
+	// .= shorthand
+	e:int32 .= willGiveANumber() // same as e:int32 = await willGiveANumber()
+
+}
+
+u = TestUnit()
