@@ -5,6 +5,8 @@ from Horizon.System import Async
 from Horizon.System.Id import getLocalApp, getNetworkApps
 
 unit Poller {
+    this_app = getLocalApp()
+    IO.Console.Log($"[Poller] This app id: {this_app.id} {this_app.uuid}")
     behavior {
         loop {
             .= Async.delay(2)
@@ -12,9 +14,6 @@ unit Poller {
             IO.Console.Log($"[Poller] Discovered {apps.length} other apps:")
             for app in apps {
                 IO.Console.Log($"  - {app.id} ({app.uuid}) @ {app.ports}")
-            }
-            if (apps.length > 0) {
-                IO.Console.Log($"  - {apps[0].id} ({apps[0].uuid}) @ {apps[0].ports}")
             }
         }
     }

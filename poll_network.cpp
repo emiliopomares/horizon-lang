@@ -38,10 +38,11 @@ public:
                 for (auto& app : apps) {
                     Horizon::System::IO::Console::Log(std::string("  - ") + Horizon::horizon_to_string(app->id) + std::string(" (") + Horizon::horizon_to_string(app->uuid) + std::string(") @ ") + Horizon::horizon_to_string(app->ports));
                 };
-                if (apps.size() > 0) {
-                    Horizon::System::IO::Console::Log(std::string("  - ") + Horizon::horizon_to_string(apps[0]->id) + std::string(" (") + Horizon::horizon_to_string(apps[0]->uuid) + std::string(") @ ") + Horizon::horizon_to_string(apps[0]->ports));
-                };
             };
+        });
+        _threads.emplace_back([this]() {
+            auto this_app = Horizon::System::Distributed::getLocalApp();
+            Horizon::System::IO::Console::Log(std::string("[Poller] This app id: ") + Horizon::horizon_to_string(this_app->id) + std::string(" ") + Horizon::horizon_to_string(this_app->uuid));
         });
     }
 };

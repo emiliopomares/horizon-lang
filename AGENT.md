@@ -136,3 +136,34 @@ The implementation covers:
 9. Write `.hz` fixture files in `tests/fixtures/`.
 10. Write tests covering grammar, AST, C++ output, and interpreter.
 11. Get human approval.
+
+## Typed Variable Declarations
+
+The language now **requires** explicit type annotations for variable bindings. The syntax is:
+
+```horizon
+identifier:Type = new Type()
+```
+
+* `identifier` – the variable name.
+* `Type` – the unit or primitive type.
+* `new` – mandatory keyword to construct a unit instance.
+
+**Old form (no longer supported)**
+```
+r1 = Runner()
+```
+
+**New supported form**
+```
+r1:Runner = new Runner()
+```
+
+All existing fixtures and examples should be updated accordingly.
+
+### Event Broadcasting Enhancements
+
+* The `.*^` operator sends an event to **all** instances of a unit across the network.
+* Future extensions may include an optional `EventInfo` parameter to capture the origin of the event.
+
+---

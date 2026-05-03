@@ -263,10 +263,11 @@ namespace Horizon {
             using AppDescriptorPtr = std::shared_ptr<AppDescriptor>;
 
             struct Message {
-                uint8_t type;       // 0:notify, 1:broadcast, 2:heartbeat
-                char target[64];    // UUID or UnitName or AppID
-                char method[64];    // Method name
-                char payload[256];  // Serialized args or IP list
+                uint8_t type;          // 0:notify, 1:broadcast, 2:heartbeat, 3:goodbye
+                char target[64];       // UUID or UnitName or AppID
+                char method[64];       // Method name
+                char payload[256];     // Serialized args or IP list
+                char senderUuid[64];   // UUID of the originating Node (for loop suppression)
             };
 
             class BaseUnit {
@@ -383,6 +384,7 @@ namespace Horizon {
                     strncpy(msg.target, productId.c_str(), sizeof(msg.target));
                     strncpy(msg.method, nodeUuid.c_str(), sizeof(msg.method));
                     msg.payload[0] = '\0';
+                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
                     broadcastMessage(msg);
                 }
 
@@ -391,6 +393,7 @@ namespace Horizon {
                     msg.type = 2; // heartbeat
                     strncpy(msg.target, productId.c_str(), sizeof(msg.target));
                     strncpy(msg.method, nodeUuid.c_str(), sizeof(msg.method));
+                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
                     
                     std::string ipList;
                     for (const auto& ip : getInterfaceIPs()) {
@@ -420,17 +423,21 @@ namespace Horizon {
                     if (getifaddrs(&ifaddr) == -1) return ips;
                     for (ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
                         if (ifa->ifa_addr == NULL || ifa->ifa_addr->sa_family != AF_INET) continue;
-                        if (std::string(ifa->ifa_name) == "lo") continue;
                         char host[NI_MAXHOST];
-                        if (getnameinfo(ifa->ifa_addr, sizeof(struct sockaddr_in), host, NI_MAXHOST, NULL, 0, NI_NUMERICHOST) == 0) {
-                            ips.push_back(host);
-                        }
+                        if (getnameinfo(ifa->ifa_addr, sizeof(struct sockaddr_in), host, NI_MAXHOST, NULL, 0, NI_NUMERICHOST) != 0) continue;
+                        std::string ip(host);
+                        // Skip loopback addresses on any platform (lo on Linux, lo0 on macOS)
+                        if (ip.substr(0, 4) == "127.") continue;
+                        ips.push_back(ip);
                     }
                     freeifaddrs(ifaddr);
                     return ips;
                 }
 
                 void handleMessage(const Message& msg) {
+                    // Suppress messages this Node sent itself (loopback)
+                    if (std::string(msg.senderUuid) == nodeUuid) return;
+
                     if (msg.type == 0) { // notify
                         std::lock_guard<std::mutex> lock(Registry::get().mtx);
                         auto it = Registry::get().localInstances.find(msg.target);
@@ -477,6 +484,9 @@ namespace Horizon {
                     strncpy(msg.target, targetUuid.c_str(), sizeof(msg.target));
                     strncpy(msg.method, method.c_str(), sizeof(msg.method));
                     strncpy(msg.payload, payload.c_str(), sizeof(msg.payload));
+                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
+                    // Also dispatch to local instances directly
+                    handleMessage(msg);
                     broadcastMessage(msg);
                 }
 
@@ -486,6 +496,9 @@ namespace Horizon {
                     strncpy(msg.target, unitName.c_str(), sizeof(msg.target));
                     strncpy(msg.method, method.c_str(), sizeof(msg.method));
                     strncpy(msg.payload, payload.c_str(), sizeof(msg.payload));
+                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
+                    // Dispatch to local instances directly (not via network)
+                    handleMessage(msg);
                     broadcastMessage(msg);
                 }
 
@@ -498,14 +511,10 @@ namespace Horizon {
                     addr.sin_family = AF_INET;
                     addr.sin_port = htons(port);
                     
-                    // Try global broadcast
+                    // Broadcast to the subnet — reaches all local processes and remote peers.
+                    // We do NOT send to 127.0.0.1 separately; local delivery is handled
+                    // by calling handleMessage() directly in sendNotify/sendBroadcast.
                     addr.sin_addr.s_addr = INADDR_BROADCAST;
-                    if (sendto(bsock, &msg, sizeof(msg), 0, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-                        // perror("sendto broadcast");
-                    }
-                    
-                    // Also try loopback specifically for local testing
-                    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
                     sendto(bsock, &msg, sizeof(msg), 0, (struct sockaddr*)&addr, sizeof(addr));
                     
                     close(bsock);

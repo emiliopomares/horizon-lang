@@ -1,0 +1,32 @@
+#meta = { appid = "com.axioma.runner" }
+
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit Runner {
+    // Event handler – gets called when a sawCat event is received
+    sawCat(cat_name:string) {
+        IO.Console.Log($"[Runner ${this.uuid}] Saw cat: {cat_name}")
+    }
+}
+
+unit Main {
+    behavior {
+        // instantiate three runners
+        r1:Runner = new Runner()
+        r2:Runner = new Runner()
+        r3:Runner = new Runner()
+
+        loop {
+            // wait for any key press
+            IO.Console.Log("Awaiting for keypress...")
+            key:char .= IO.ReadKey()
+            IO.Console.Log("Broadcasting...")
+            // broadcast the event to all Runner instances across the network
+            Runner.*^sawCat("felix")
+        }
+    }
+}
+
+m:Main = new Main()
+
