@@ -1,0 +1,15 @@
+/**
+ * Horizon.System.Id Module
+ */
+export const IdModule = {
+    name: "Horizon.System.Id",
+    aliases: ["Id"],
+    namespacePrefixes: ["Horizon", "Horizon.System"],
+    cppNamespaces: ["Horizon::System::Distributed"],
+    cppRoot: "Horizon::System::Distributed",
+    symbols: {
+        "getLocalApp": { type: "function", cppName: "getLocalApp" },
+        "getNetworkApps": { type: "function", cppName: "getNetworkApps" },
+        "AppDescriptor": { type: "type", cppName: "AppDescriptor" }
+    }
+};

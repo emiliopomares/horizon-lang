@@ -1,4 +1,4 @@
-from fifth_import import RunMe
+from user_imports_helper import RunMe
 from Horizon.System import IO
 
 r:RunMe = new RunMe() // spawn a RunMe instance

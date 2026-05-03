@@ -1,0 +1,40 @@
+#meta = { appid = "com.axioma.test" }
+
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System.Id import getLocalApp, getNetworkApps
+
+unit DiscoveryHandler {
+    
+    onKey(k:char) {
+        local = getLocalApp()
+        IO.Console.Log($"Instance {local.uuid} saw this key: {k}")
+        // Broadcast to others
+        DiscoveryHandler.*^remoteKey(k, local.uuid)
+    }
+
+    remoteKey(k:char, remoteUuid:string) {
+        IO.Console.Log($"Node {remoteUuid} reported key: {k}")
+    }
+
+}
+
+handler:DiscoveryHandler = new DiscoveryHandler()
+
+loop {
+    IO.Console.Log("Press any key to broadcast (or 'q' to quit)...")
+    key:char = IO.ReadKey()
+    if (key == 'q') {
+        break
+    }
+    handler.onKey(key)
+    
+    // Periodically show network status
+    apps = getNetworkApps()
+    IO.Console.Log($"Network Status: {apps.length} other apps discovered.")
+    for app in apps {
+        IO.Console.Log($"  - App: {app.id}, UUID: {app.uuid}, IPs: {app.ports}")
+    }
+}
+
+IO.Console.Log("Discovery test finished.")

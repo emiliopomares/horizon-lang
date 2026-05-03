@@ -7,8 +7,24 @@ import * as AST from './ast.js';
 class ASTBuilder extends HorizonParserVisitor {
     
     visitProgram(ctx) {
+        const metadata = ctx.metaBlock() ? this.visit(ctx.metaBlock()) : null;
         const statements = ctx.statement() ? ctx.statement().map(stmt => this.visit(stmt)) : [];
-        return AST.Program(statements);
+        return AST.Program(statements, metadata);
+    }
+
+    visitMetaBlock(ctx) {
+        const entries = {};
+        for (const item of ctx.metaItem()) {
+            const { key, value } = this.visit(item);
+            entries[key] = value;
+        }
+        return AST.MetaDeclaration(entries);
+    }
+
+    visitMetaItem(ctx) {
+        const key = ctx.IDENT().getText();
+        const value = this.visit(ctx.expression());
+        return { key, value };
     }
 
     visitStmtDeclaration(ctx) { return this.visit(ctx.declaration()); }
@@ -34,6 +50,28 @@ class ASTBuilder extends HorizonParserVisitor {
         const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
         return AST.OnUpdateStatement(object, parameter, body);
     }
+
+    visitStmtNotify(ctx) {
+        const obj = this.visit(ctx.expression());
+        const method = ctx.IDENT().getText();
+        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        return AST.NotifyStatement(obj, method, args);
+    }
+
+    visitStmtBroadcast(ctx) {
+        const unitName = ctx.IDENT(0).getText(); // First IDENT is the unit name
+        const method = ctx.IDENT(1).getText();  // Second IDENT is the method
+        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        return AST.BroadcastStatement(unitName, method, args);
+    }
+
+    visitStmtRequest(ctx) {
+        const obj = this.visit(ctx.expression());
+        const method = ctx.IDENT().getText();
+        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        return AST.RequestStatement(obj, method, args);
+    }
+
     visitStmtExpression(ctx) { return this.visit(ctx.expression()); }
 
     visitLetDeclaration(ctx) {
@@ -75,12 +113,6 @@ class ASTBuilder extends HorizonParserVisitor {
             value = AST.AwaitExpression(value);
         }
         return AST.VariableDeclaration(name, varType, value, true, false);
-    }
-
-    visitUninitializedDeclaration(ctx) {
-        const name = ctx.IDENT().getText();
-        const type = this.visit(ctx.type());
-        return AST.VariableDeclaration(name, type, null);
     }
 
     visitUninitializedDeclaration(ctx) {
@@ -214,8 +246,13 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.WhileStatement(test, body);
     }
 
-    visitStmtFor(ctx) {
-        return this.visit(ctx.forStmt());
+    visitStmtForC(ctx) { return this.visit(ctx.forStmt()); }
+    visitStmtForIn(ctx) {
+        const isParallel = !!ctx.PARALLEL();
+        const id = ctx.IDENT().getText();
+        const iterable = this.visit(ctx.expression());
+        const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        return AST.ForInStatement(id, iterable, body, isParallel);
     }
 
     visitStmtBreak(ctx) {
@@ -280,7 +317,7 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitModuleDeclRule(ctx) {
-        return AST.ModuleDeclaration(ctx.IDENT().getText());
+        return AST.ModuleDeclaration(ctx.qualifiedName().getText());
     }
 
     visitSimpleImport(ctx) {
@@ -323,6 +360,11 @@ class ASTBuilder extends HorizonParserVisitor {
     visitTrueLitExpr() { return AST.BooleanLiteral(true); }
     visitFalseLitExpr() { return AST.BooleanLiteral(false); }
     visitNullLitExpr() { return AST.NullLiteral(); }
+    visitCharLitExpr(ctx) { 
+        let text = ctx.getText();
+        // Remove single quotes
+        return AST.CharacterLiteral(text.slice(1, -1)); 
+    }
 
     visitInterpStringLitExpr(ctx) {
         const raw = ctx.getText().slice(2, -1);

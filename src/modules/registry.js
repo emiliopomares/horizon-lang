@@ -15,6 +15,7 @@
 import { IOModule }     from './system/io.js';
 import { AsyncModule }  from './system/async.js';
 import { RandomModule } from './system/random.js';
+import { IdModule }     from './system/id.js';
 
 // ─── Internal store ─────────────────────────────────────────────────
 
@@ -35,6 +36,7 @@ function register(mod) {
 register(IOModule);
 register(AsyncModule);
 register(RandomModule);
+register(IdModule);
 
 // ─── Public API ─────────────────────────────────────────────────────
 

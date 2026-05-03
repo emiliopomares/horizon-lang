@@ -1,0 +1,26 @@
+#meta = { appid = "com.axioma.poller" }
+
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System.Id import getLocalApp, getNetworkApps
+
+unit Poller {
+    behavior {
+        loop {
+            .= Async.delay(2)
+            apps = getNetworkApps()
+            IO.Console.Log($"[Poller] Discovered {apps.length} other apps:")
+            for app in apps {
+                IO.Console.Log($"  - {app.id} ({app.uuid}) @ {app.ports}")
+            }
+        }
+    }
+}
+
+p:Poller = new Poller()
+
+IO.Console.Log("Polling unit started. Press any key to stop...")
+key:char = IO.ReadKey()
+IO.Console.Log($"Stopping... key pressed: {key}")
+p.kill()
+IO.Console.Log("Poller stopped. Test finished.")

@@ -54,6 +54,7 @@ IN          : 'in' ;
 INLET       : 'inlet' | 'intlet' ;
 OUTLET      : 'outlet' ;
 ON_UPDATE   : 'onUpdate' ;
+META        : 'meta' ;
 
 // ─── Operators ──────────────────────────────────────────────────────
 PLUS        : '+' ;
@@ -92,13 +93,17 @@ DOT         : '.' ;
 COLON       : ':' ;
 SEMI        : ';' ;
 QUESTION    : '?' ;
+HASH        : '#' ;
 ARROW_LEFT  : '<-' ;
 ARROW_RIGHT : '->' ;
+CARET       : '^' ;
+DOT_CARET   : '.^' ;
 
 // ─── Literals ───────────────────────────────────────────────────────
 INTEGER_LIT : DIGIT+ ;
 FLOAT_LIT   : DIGIT+ '.' DIGIT+ ;
 STRING_LIT  : '"' (~["\\\r\n] | '\\' .)* '"' ;
+CHAR_LIT    : '\'' (~['\\\r\n] | '\\' .) '\'' ;
 INTERP_STRING_LIT : '$"' ( ~["{\\\r\n] | '\\' . | '{' ~[}\r\n]* '}' )* '"' ;
 
 // ─── Identifiers ───────────────────────────────────────────────────

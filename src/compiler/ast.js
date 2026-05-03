@@ -7,8 +7,12 @@
 
 // ─── Program ────────────────────────────────────────────────────────
 
-function Program(statements) {
-    return { type: 'Program', statements };
+function Program(statements, metadata = null) {
+    return { type: 'Program', statements, metadata };
+}
+
+function MetaDeclaration(entries) {
+    return { type: 'MetaDeclaration', entries };
 }
 
 // ─── Declarations ───────────────────────────────────────────────────
@@ -177,6 +181,27 @@ const OnUpdateStatement = (object, parameter, body) => ({
     body
 });
 
+const NotifyStatement = (object, method, args) => ({
+    type: 'NotifyStatement',
+    object,
+    method,
+    args
+});
+
+const BroadcastStatement = (unitName, method, args) => ({
+    type: 'BroadcastStatement',
+    unitName,
+    method,
+    args
+});
+
+const RequestStatement = (object, method, args) => ({
+    type: 'RequestStatement',
+    object,
+    method,
+    args
+});
+
 function ReturnStatement(argument) {
     return { type: 'ReturnStatement', argument };
 }
@@ -222,6 +247,13 @@ const BreakStatement = () => ({ type: 'BreakStatement' });
 const ContinueStatement = () => ({ type: 'ContinueStatement' });
 
 // ─── Export ─────────────────────────────────────────────────────────
+function ForInStatement(id, iterable, body, isParallel = false) {
+    return { type: 'ForInStatement', id, iterable, body, isParallel };
+}
+
+function CharacterLiteral(value) {
+    return { type: 'CharacterLiteral', value };
+}
 
 export {
     Program,
@@ -265,5 +297,11 @@ export {
     InletDeclaration,
     OutletDeclaration,
     ConnectionStatement,
-    OnUpdateStatement
+    OnUpdateStatement,
+    NotifyStatement,
+    BroadcastStatement,
+    RequestStatement,
+    MetaDeclaration,
+    ForInStatement,
+    CharacterLiteral
 };

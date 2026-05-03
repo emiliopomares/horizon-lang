@@ -1,0 +1,24 @@
+module com.horizon.dist_test
+
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit Peer {
+  
+  onMessage(val:int32) {
+    IO.Console.Log($"[Peer {this.uuid}] I got a message: {val}")
+  }
+
+}
+
+p:Peer = new Peer()
+IO.Console.Log($"My UUID is: {p.uuid}")
+
+// Wait for other peers to join
+.= Async.delay(2)
+
+IO.Console.Log("Broadcasting message to all Peer instances...")
+Peer.*^onMessage(100)
+
+.= Async.delay(2)
+IO.Console.Log("Test finished")

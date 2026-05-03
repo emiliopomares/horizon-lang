@@ -30,6 +30,17 @@ function main() {
     }
 
     const command = args[0];
+    const metaOverrides = {};
+
+    // Parse metadata overrides: --meta.appid=com.test
+    for (const arg of args) {
+        if (arg.startsWith('--meta.')) {
+            const parts = arg.substring(7).split('=');
+            if (parts.length === 2) {
+                metaOverrides[parts[0]] = parts[1];
+            }
+        }
+    }
 
     switch (command) {
         case 'run':
@@ -37,7 +48,7 @@ function main() {
                 console.error('Error: No input file specified.');
                 process.exit(1);
             }
-            runFile(args[1]);
+            runFile(args[1], metaOverrides);
             break;
 
         case 'build':
@@ -48,7 +59,7 @@ function main() {
             }
             const outputFlag = args.indexOf('-o');
             const output = outputFlag !== -1 ? args[outputFlag + 1] : null;
-            buildFile(args[1], output);
+            buildFile(args[1], output, metaOverrides);
             break;
 
         default:
@@ -72,8 +83,14 @@ Examples:
 `);
 }
 
-async function runFile(filePath) {
+async function runFile(filePath, metaOverrides = {}) {
     const ast = loadAst(filePath);
+    // Overwrite metadata from CLI
+    if (ast.metadata) {
+        Object.assign(ast.metadata.entries, metaOverrides);
+    } else if (Object.keys(metaOverrides).length > 0) {
+        ast.metadata = { type: 'MetaDeclaration', entries: metaOverrides };
+    }
 
     const analyzer = new SemanticAnalyzer();
     try {
@@ -159,10 +176,10 @@ function loadAst(filePath, loadedFiles = new Set(), statements = []) {
         statements.push(stmt);
     }
 
-    return { type: 'Program', statements };
+    return { type: 'Program', statements, metadata: ast.metadata };
 }
 
-function buildFile(filePath, outputPath) {
+function buildFile(filePath, outputPath, metaOverrides = {}) {
     const ast = loadAst(filePath);
 
     const analyzer = new SemanticAnalyzer();
@@ -173,7 +190,7 @@ function buildFile(filePath, outputPath) {
         process.exit(1);
     }
 
-    const emitter = new CppEmitter();
+    const emitter = new CppEmitter(metaOverrides);
     const cppCode = emitter.emit(ast);
 
     const cppOutputPath = outputPath ? `${outputPath}.cpp` : 'out.cpp';

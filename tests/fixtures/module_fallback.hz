@@ -1,0 +1,5 @@
+module com.fallback.id
+
+from Horizon.System import IO
+
+IO.Console.Log("Fallback test")

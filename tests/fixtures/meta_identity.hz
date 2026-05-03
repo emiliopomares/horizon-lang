@@ -1,0 +1,16 @@
+#meta = {
+    appid = "com.test.default",
+    version = "1.0.0"
+}
+
+from Horizon.System import IO
+
+unit Reporter {
+    report() {
+        IO.Console.Log("Reporter is active")
+    }
+}
+
+r:Reporter = new Reporter()
+r.report()
+IO.Console.Log("Metadata test finished")

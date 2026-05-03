@@ -4,7 +4,7 @@ options { tokenVocab = HorizonLexer; }
 
 // ─── Program ────────────────────────────────────────────────────────
 program
-    : nl* (statement (nl+ statement)*)? nl* EOF
+    : nl* (metaBlock nl+)? (statement (nl+ statement)*)? nl* EOF
     ;
 
 // Helper: one or more newlines
@@ -28,7 +28,18 @@ statement
     | CONTINUE                                      # StmtContinue
     | expression (ARROW_LEFT | ARROW_RIGHT) expression     # StmtConnection
     | expression DOT ON_UPDATE LPAREN parameter RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtOnUpdate
-    | expression                                    # StmtExpression
+    | expression CARET IDENT LPAREN argumentList? RPAREN           # StmtNotify
+    | IDENT DOT STAR CARET IDENT LPAREN argumentList? RPAREN       # StmtBroadcast
+    | expression DOT_CARET IDENT LPAREN argumentList? RPAREN       # StmtRequest
+    | expression                                           # StmtExpression
+    ;
+
+metaBlock
+    : HASH META ASSIGN LBRACE nl* metaItem (nl* COMMA nl* metaItem)* nl* RBRACE
+    ;
+
+metaItem
+    : IDENT ASSIGN expression
     ;
 
 // ─── Declarations ───────────────────────────────────────────────────
@@ -59,7 +70,7 @@ unitBodyElement
     ;
 
 behaviorDecl
-    : BEHAVIOR COLON (EXCLUSIVE | PARALLEL)? LBRACE nl* (behaviorStmt nl*)* RBRACE
+    : BEHAVIOR (COLON (EXCLUSIVE | PARALLEL)?)? LBRACE nl* (behaviorStmt nl*)* RBRACE
     ;
 
 behaviorStmt
@@ -84,7 +95,8 @@ whileStmt
     ;
 
 forStmt
-    : PARALLEL? FOR LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE
+    : PARALLEL? FOR LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtForC
+    | PARALLEL? FOR IDENT IN expression LBRACE nl* (statement nl*)* RBRACE # StmtForIn
     ;
 
 methodDecl
@@ -119,7 +131,7 @@ assignOp
 
 // ─── Module Declaration ─────────────────────────────────────────────
 moduleDecl
-    : MODULE IDENT                                         # ModuleDeclRule
+    : MODULE qualifiedName                                  # ModuleDeclRule
     ;
 
 // ─── Imports ────────────────────────────────────────────────────────
@@ -164,6 +176,7 @@ expression
     | TRUE                                                 # TrueLitExpr
     | FALSE                                                # FalseLitExpr
     | NULL_LIT                                             # NullLitExpr
+    | CHAR_LIT                                             # CharLitExpr
     | NEW qualifiedName (LT type (COMMA type)* GT)? LPAREN argumentList? RPAREN        # NewExpr
     | qualifiedName                                        # QualifiedNameExpr
     ;
