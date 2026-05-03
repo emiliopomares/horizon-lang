@@ -351,6 +351,8 @@ namespace Horizon {
                             if (n > 0) {
                                 if (n >= (int)sizeof(Message)) {
                                     Message* msg = (Message*)buffer;
+                                    // Drop packets we sent ourselves (network loopback)
+                                    if (std::string(msg->senderUuid) == nodeUuid) continue;
                                     handleMessage(*msg);
                                 }
                             } else if (n < 0) {
@@ -435,9 +437,6 @@ namespace Horizon {
                 }
 
                 void handleMessage(const Message& msg) {
-                    // Suppress messages this Node sent itself (loopback)
-                    if (std::string(msg.senderUuid) == nodeUuid) return;
-
                     if (msg.type == 0) { // notify
                         std::lock_guard<std::mutex> lock(Registry::get().mtx);
                         auto it = Registry::get().localInstances.find(msg.target);
