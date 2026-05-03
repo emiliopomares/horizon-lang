@@ -37,6 +37,18 @@ class CppEmitter {
         return t + '*'; // pointers for objects by default
     }
 
+    getFlatStates(statements, prefix = '') {
+        let result = [];
+        for (const stmt of statements) {
+            if (stmt.type === 'NamedBlockDeclaration') {
+                const name = prefix ? `${prefix}_${stmt.name}` : stmt.name;
+                result.push(name);
+                result = result.concat(this.getFlatStates(stmt.body, name));
+            }
+        }
+        return result;
+    }
+
     visit(node) {
         if (!node) return '';
         switch (node.type) {
@@ -52,19 +64,33 @@ class CppEmitter {
                 
                 this.output += 'int main() {\n';
                 this.indentLevel++;
+                // Reset declared vars for main scope
+                this.declaredVars = new Set();
                 // Track unit pointer variables for cleanup
                 this._unitPointerVars = [];
                 for (const stmt of mainStmts) {
-                    // Only track vars that are direct allocations (new), not aliases
+                    // Track vars that are direct allocations (new), not aliases
                     if (stmt.type === 'VariableDeclaration' && unitNames.has(stmt.varType)
                         && stmt.value && stmt.value.type === 'NewExpression') {
                         this._unitPointerVars.push(stmt.name);
                     }
+                    // Also track untyped assignments like `s = new Sleeper()`
+                    if (stmt.type === 'Assignment' && stmt.value && stmt.value.type === 'NewExpression') {
+                        this._unitPointerVars.push(stmt.target.name);
+                    }
                     this.output += this.indent() + this.visit(stmt) + ';\n';
                 }
-                // Clean up unit pointers: wait for natural completion, then delete
-                for (const name of this._unitPointerVars) {
-                    this.output += this.indent() + `${name}->wait();\n`;
+                // Clean up unit pointers:
+                // First, wait for the first unit (the one with the lifecycle timer) to complete
+                if (this._unitPointerVars.length > 0) {
+                    this.output += this.indent() + `${this._unitPointerVars[0]}->wait();\n`;
+                }
+                // Then kill and delete all in reverse order (dependents before dependencies)
+                const reversed = [...this._unitPointerVars].reverse();
+                for (const name of reversed) {
+                    this.output += this.indent() + `${name}->kill();\n`;
+                }
+                for (const name of reversed) {
                     this.output += this.indent() + `delete ${name};\n`;
                 }
                 this.indentLevel--;
@@ -103,6 +129,8 @@ class CppEmitter {
                 this.output += this.indent() + `~${node.name}() { kill(); }\n`;
                 
                 const props = node.body.filter(e => e.type === 'VariableDeclaration');
+                // Track unit member variable names for this-> prefixing in lambdas
+                this._memberVars = new Set(props.map(p => p.name));
                 for (const prop of props) {
                     this.output += this.indent() + this.visit(prop) + ';\n';
                 }
@@ -114,7 +142,7 @@ class CppEmitter {
                     if (b.behaviorType === 'parallel') {
                         for (const stmt of b.body) {
                             if (stmt.type === 'NamedBlockDeclaration' && stmt.isExclusive) {
-                                const states = stmt.body.filter(s => s.type === 'NamedBlockDeclaration').map(s => s.name);
+                                const states = this.getFlatStates(stmt.body);
                                 if (states.length > 0) {
                                     this.output += this.indent() + `enum class ${stmt.name}_State { INIT, ${states.join(', ')} };\n`;
                                     this.output += this.indent() + `std::atomic<${stmt.name}_State> _${stmt.name}_state{${stmt.name}_State::INIT};\n`;
@@ -123,7 +151,7 @@ class CppEmitter {
                         }
                     } else {
                         // Exclusive top-level behavior state enum
-                        const states = b.body.filter(s => s.type === 'NamedBlockDeclaration').map(s => s.name);
+                        const states = this.getFlatStates(b.body);
                         if (states.length > 0) {
                             this.output += this.indent() + `enum class ${node.name}_State { INIT, ${states.join(', ')} };\n`;
                             this.output += this.indent() + `std::atomic<${node.name}_State> _${node.name}_state{${node.name}_State::INIT};\n`;
@@ -165,12 +193,19 @@ class CppEmitter {
 
                 this.indentLevel--;
                 this.output += `};\n\n`;
+                this.currentUnitName = '';
+                this._memberVars = new Set();
                 return '';
             }
             case 'ConstructorDeclaration': {
                 const params = node.parameters.map(p => {
                     return `${this.mapType(p.type)} ${p.name}`;
                 }).join(', ');
+                // Add parameters to declaredVars so they shadow member vars
+                const savedDeclaredVars = new Set(this.declaredVars);
+                for (const p of node.parameters) {
+                    this.declaredVars.add(p.name);
+                }
                 let code = `${this.currentUnitName}(${params}) {\n`;
                 this.indentLevel++;
                 for (const stmt of node.body) {
@@ -179,12 +214,19 @@ class CppEmitter {
                 code += this.emitBehaviors();
                 this.indentLevel--;
                 code += this.indent() + `}`;
+                // Restore declaredVars (remove constructor params)
+                this.declaredVars = savedDeclaredVars;
                 return code;
             }
             case 'MethodDeclaration': {
                 const params = node.parameters.map(p => {
                     return `${this.mapType(p.type)} ${p.name}`;
                 }).join(', ');
+                // Add parameters to declaredVars so they shadow member vars
+                const savedMethodVars = new Set(this.declaredVars);
+                for (const p of node.parameters) {
+                    this.declaredVars.add(p.name);
+                }
                 let code = `${this.mapType(node.returnType)} ${node.name}(${params}) {\n`;
                 this.indentLevel++;
                 for (const stmt of node.body) {
@@ -193,10 +235,13 @@ class CppEmitter {
                 }
                 this.indentLevel--;
                 code += this.indent() + `}`;
+                this.declaredVars = savedMethodVars;
                 return code;
             }
             case 'LoopStatement': {
-                let code = `while (true) {\n`;
+                // Use _is_killed check if we're inside a unit behavior context
+                let loopCondition = this.currentUnitName ? `!this->_is_killed` : `true`;
+                let code = `while (${loopCondition}) {\n`;
                 this.indentLevel++;
                 for (const stmt of node.body) {
                     let s = this.visit(stmt);
@@ -232,16 +277,16 @@ class CppEmitter {
                         code += this.indent() + `break;\n`;
                         this.indentLevel--;
                         
-                        for (const stmt of node.body) {
-                            if (stmt.type === 'NamedBlockDeclaration') {
-                                code += this.visit(stmt) + '\n';
-                            }
-                        }
+                        // Emit flat states correctly
+                        code += this.emitFlatStateCases(node.body);
+                        
                         this.behaviorContext = 'parallel';
                         this.currentThreadName = null;
                         
                         this.indentLevel--;
                         code += this.indent() + `}\n`;
+                        // Wait for interrupt (prevents busy-looping in states without await)
+                        code += this.indent() + `Horizon::System::Async::delay(60.0, &this->_interrupt_ctx);\n`;
                         this.indentLevel--;
                         code += this.indent() + `}\n`;
                     } else {
@@ -253,15 +298,7 @@ class CppEmitter {
                     this.indentLevel--;
                     code += this.indent() + `});\n`;
                 } else if (this.behaviorContext === 'exclusive') {
-                    code += this.indent() + `case ${this.currentThreadName}_State::${node.name}: {\n`;
-                    this.indentLevel++;
-                    for (const stmt of node.body) {
-                        let s = this.visit(stmt);
-                        if (s) code += this.indent() + s + ';\n';
-                    }
-                    code += this.indent() + `break;\n`;
-                    this.indentLevel--;
-                    code += this.indent() + `}`;
+                    // This is no longer hit directly for nested states because we flattened them
                 } else {
                     code += this.indent() + `${node.name}: {\n`;
                     this.indentLevel++;
@@ -275,20 +312,24 @@ class CppEmitter {
                 return code;
             }
             case 'GotoStatement': {
-                if (node.target.includes('.')) {
-                    const parts = node.target.split('.');
-                    let obj = parts.length > 2 ? parts[0] + '->' : 'this->';
-                    let threadName = parts.length > 2 ? parts[1] : parts[0];
-                    let stateName = parts.length > 2 ? parts[2] : parts[1];
-                    let code = `${obj}_${threadName}_state = ${threadName}_State::${stateName}\n`;
+                if (node.resolvedThreadName && node.resolvedStateName) {
+                    let obj = 'this->';
+                    // If method context, and the thread is not a direct member (Wait, threads are just states for the current unit right now).
+                    // Actually, if we are inside NoisyNeighbor and target Sleeper, it would be `s.cycles...`.
+                    // But in Horizon Phase 1, `goto s.cycles.sleeping` is resolved to threadName='cycles' on the object `s`.
+                    // SemanticAnalyzer doesn't support cross-unit goto yet, so we just use `this->`.
+                    // Let's support `obj.thread` if the original target had multiple parts but starts with an object.
+                    const originalParts = node.target.split('.');
+                    if (!this.currentThreadName && this.currentUnitName && originalParts.length > 2) { // crude heuristics for obj.thread.state
+                        // if SemanticAnalyzer allowed cross unit, we'd need more data. 
+                        // But SemanticAnalyzer throws unless it's the current unit!
+                    }
+                    
+                    let code = `${obj}_${node.resolvedThreadName}_state = ${node.resolvedThreadName}_State::${node.resolvedStateName}\n`;
                     code += this.indent() + `;${obj}_interrupt_ctx.interrupt_all()`;
                     return code;
-                } else if (this.behaviorContext === 'exclusive') {
-                    let code = `this->_${this.currentThreadName}_state = ${this.currentThreadName}_State::${node.target}\n`;
-                    code += this.indent() + `;this->_interrupt_ctx.interrupt_all()`;
-                    return code;
                 }
-                return `goto ${node.target}`;
+                return `goto ${node.target}`; // Fallback if SemanticAnalyzer somehow didn't resolve
             }
             case 'VariableDeclaration': {
                 let typeStr = this.mapType(node.varType);
@@ -309,9 +350,15 @@ class CppEmitter {
             }
             case 'Assignment': {
                 let prefix = '';
+                let targetStr = this.visit(node.target);
                 if (node.target.type === 'Identifier' && !this.declaredVars.has(node.target.name)) {
-                    prefix = 'auto ';
-                    this.declaredVars.add(node.target.name);
+                    // Check if it's a member var that needs this->
+                    if (this._memberVars && this._memberVars.has(node.target.name)) {
+                        targetStr = `this->${node.target.name}`;
+                    } else {
+                        prefix = 'auto ';
+                        this.declaredVars.add(node.target.name);
+                    }
                 }
                 if (node.value && node.value.type === 'AwaitExpression') {
                     let valStr = this.visit(node.value.expression);
@@ -349,7 +396,12 @@ class CppEmitter {
                 return `${calleeStr}(${argsStr})`;
             }
             case 'Identifier': {
+                // Local/parameter vars take priority over member vars (shadowing)
                 if (this.declaredVars.has(node.name)) return node.name;
+                // Inside a unit context, member vars need this->
+                if (this._memberVars && this._memberVars.has(node.name)) {
+                    return `this->${node.name}`;
+                }
                 return node.name;
             }
             case 'MemberAccess': {
@@ -382,8 +434,14 @@ class CppEmitter {
             }
             case 'StringLiteral': return `"${node.value}"`;
             case 'IntegerLiteral':
-            case 'FloatLiteral':
             case 'BooleanLiteral': return String(node.value);
+            case 'FloatLiteral': {
+                let s = String(node.value);
+                // Ensure float literals always have a decimal point for C++
+                if (!s.includes('.')) s += '.0';
+                // Add f suffix so C++ treats as float, not double
+                return s + 'f';
+            }
             case 'NullLiteral': return 'nullptr';
             case 'UnaryExpression': return `${node.operator}${this.visit(node.argument)}`;
             case 'BinaryExpression': return `${this.visit(node.left)} ${node.operator} ${this.visit(node.right)}`;
@@ -415,6 +473,29 @@ class CppEmitter {
         }
     }
 
+    emitFlatStateCases(statements, prefix = '') {
+        let code = '';
+        for (const stmt of statements) {
+            if (stmt.type === 'NamedBlockDeclaration') {
+                const name = prefix ? `${prefix}_${stmt.name}` : stmt.name;
+                code += this.indent() + `case ${this.currentThreadName}_State::${name}: {\n`;
+                this.indentLevel++;
+                for (const child of stmt.body) {
+                    if (child.type !== 'NamedBlockDeclaration') {
+                        let s = this.visit(child);
+                        if (s) code += this.indent() + s + ';\n';
+                    }
+                }
+                code += this.indent() + `break;\n`;
+                this.indentLevel--;
+                code += this.indent() + `}\n`;
+                
+                code += this.emitFlatStateCases(stmt.body, name);
+            }
+        }
+        return code;
+    }
+
     emitBehaviors() {
         let code = '';
         for (const b of this.behaviorNodes) {
@@ -429,35 +510,51 @@ class CppEmitter {
                     }
                 }
             } else {
-                this.currentThreadName = this.currentUnitName;
-                code += this.indent() + `while (!this->_is_killed) {\n`;
-                this.indentLevel++;
-                code += this.indent() + `this->_interrupt_ctx.is_interrupted = false;\n`;
-                code += this.indent() + `switch (this->_${this.currentUnitName}_state.load()) {\n`;
-                this.indentLevel++;
-                code += this.indent() + `case ${this.currentUnitName}_State::INIT:\n`;
-                this.indentLevel++;
-                
-                for (const stmt of b.body) {
-                    if (stmt.type !== 'NamedBlockDeclaration') {
+                const hasNamedBlocks = b.body.some(s => s.type === 'NamedBlockDeclaration');
+                if (hasNamedBlocks) {
+                    // Exclusive behavior with named states -> state machine in a thread
+                    code += this.indent() + `_threads.emplace_back([this]() {\n`;
+                    this.indentLevel++;
+                    this.currentThreadName = this.currentUnitName;
+                    code += this.indent() + `while (!this->_is_killed) {\n`;
+                    this.indentLevel++;
+                    code += this.indent() + `this->_interrupt_ctx.is_interrupted = false;\n`;
+                    code += this.indent() + `switch (this->_${this.currentUnitName}_state.load()) {\n`;
+                    this.indentLevel++;
+                    code += this.indent() + `case ${this.currentUnitName}_State::INIT:\n`;
+                    this.indentLevel++;
+                    
+                    for (const stmt of b.body) {
+                        if (stmt.type !== 'NamedBlockDeclaration') {
+                            let s = this.visit(stmt);
+                            if (s) code += this.indent() + s + ';\n';
+                        }
+                    }
+                    code += this.indent() + `break;\n`;
+                    this.indentLevel--;
+                    
+                    code += this.emitFlatStateCases(b.body);
+                    
+                    this.indentLevel--;
+                    code += this.indent() + `}\n`;
+                    // Wait for interrupt (prevents busy-looping in states without await)
+                    code += this.indent() + `Horizon::System::Async::delay(60.0, &this->_interrupt_ctx);\n`;
+                    this.indentLevel--;
+                    code += this.indent() + `}\n`;
+                    this.currentThreadName = null;
+                    this.indentLevel--;
+                    code += this.indent() + `});\n`;
+                } else {
+                    // Simple sequential behavior (no named states) -> emit in a thread
+                    code += this.indent() + `_threads.emplace_back([this]() {\n`;
+                    this.indentLevel++;
+                    for (const stmt of b.body) {
                         let s = this.visit(stmt);
                         if (s) code += this.indent() + s + ';\n';
                     }
+                    this.indentLevel--;
+                    code += this.indent() + `});\n`;
                 }
-                code += this.indent() + `break;\n`;
-                this.indentLevel--;
-                
-                for (const stmt of b.body) {
-                    if (stmt.type === 'NamedBlockDeclaration') {
-                        code += this.visit(stmt) + '\n';
-                    }
-                }
-                
-                this.indentLevel--;
-                code += this.indent() + `}\n`;
-                this.indentLevel--;
-                code += this.indent() + `}\n`;
-                this.currentThreadName = null;
             }
             this.behaviorContext = null;
         }

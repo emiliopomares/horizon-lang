@@ -24,15 +24,16 @@ unit Sleeper {
 			goto sleeping
 			
 			sleeping: {
+				noiseCount = 0
 				IO.Console.Log("I'm sleeping, ZZZZZ", color=IO.Console.Colors.Cyan)
+				// The state is expected to just sit there when there are no more instructions
 			}
 			
 			awake: {
-				noiseCount = 0
-				awakeTime:float32 = Random.Uniform(from=1.0, to=3.0)
-				IO.Console.Log("I'm awake!!", color=IO.Console.Colors.Orange)
+				awakeTime:float32 = Random.Uniform(from=6.0, to=9.0)
+				IO.Console.Log($"I'm awake!! (will sleep in {awakeTime} seconds)", color=IO.Console.Colors.Orange)
 				await Async.delay(awakeTime)
-				goto sleeping
+				goto parent.sleeping
 			}
 			
 		}
@@ -68,5 +69,5 @@ unit NoisyNeighbor {
 
 }
 
-s = Sleeper()
-n = NoisyNeighbor(s)
+s:Sleeper = new Sleeper()
+n:NoisyNeighbor = new NoisyNeighbor(s)

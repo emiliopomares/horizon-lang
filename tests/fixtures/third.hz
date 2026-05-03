@@ -17,7 +17,7 @@ unit TestUnit {
 				sleepTime:float32 = Random.Uniform(from=2.0, to=3.0)
 				IO.Console.Log("I'm sleeping, ZZZZZ", color=IO.Console.Colors.Cyan)
 				await Async.delay(sleepTime)
-				goto awake
+				goto parent.awake
 			
 			}
 			
@@ -26,7 +26,7 @@ unit TestUnit {
 				awakeTime:float32 = Random.Uniform(from=2.0, to=3.0)
 				IO.Console.Log("I'm awake!!", color=IO.Console.Colors.Orange)
 				await Async.delay(awakeTime)
-				goto sleeping
+				goto parent.sleeping
 			
 			}
 			

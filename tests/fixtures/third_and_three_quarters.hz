@@ -32,7 +32,7 @@ unit TestUnit {
 				sleepTime:float32 = Random.Uniform(from=2.0, to=3.0)
 				saySleeping()
 				await Async.delay(sleepTime)
-				goto awake
+				goto parent.awake
 			
 			}
 			
@@ -41,7 +41,7 @@ unit TestUnit {
 				awakeTime:float32 = Random.Uniform(from=2.0, to=3.0)
 				sayAwake()
 				await Async.delay(awakeTime)
-				goto sleeping
+				goto parent.sleeping
 			
 			}
 			

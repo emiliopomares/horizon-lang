@@ -1,0 +1,8 @@
+from fifth_import import RunMe
+from Horizon.System import IO
+
+r:RunMe = new RunMe() // spawn a RunMe instance
+.= IO.ReadKey() // wait until the user presses a key
+IO.Console.Log("Key pressed", color=IO.Console.Colors.Grey)
+r.kill() // kill/stop r
+IO.Console.Log("RunMe instance was killed, terminating...", color=IO.Console.Colors.Grey)

@@ -286,7 +286,7 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitUpdateExpr(ctx) {
         const target = this.visit(ctx.qualifiedName());
-        const operator = ctx.PLUS().length > 0 ? '++' : '--';
+        const operator = ctx.INCREMENT() ? '++' : '--';
         return AST.UpdateExpression(target, operator);
     }
 

@@ -18,6 +18,8 @@ import { HorizonErrorListener } from './compiler/errors.js';
 import { ASTBuilder } from './compiler/ASTBuilder.js';
 import { NodeInterpreter } from './targets/node/NodeInterpreter.js';
 import { CppEmitter } from './targets/cpp/CppEmitter.js';
+import { preprocess } from './compiler/preprocessor.js';
+import { SemanticAnalyzer } from './compiler/SemanticAnalyzer.js';
 
 function main() {
     const args = process.argv.slice(2);
@@ -71,26 +73,15 @@ Examples:
 }
 
 async function runFile(filePath) {
-    const input = fs.readFileSync(filePath, 'utf8');
-    const chars = new antlr4.InputStream(input);
-    const lexer = new HorizonLexer(chars);
-    const tokens = new antlr4.CommonTokenStream(lexer);
-    const parser = new HorizonParser(tokens);
+    const ast = loadAst(filePath);
 
-    parser.removeErrorListeners();
-    const errorListener = new HorizonErrorListener();
-    parser.addErrorListener(errorListener);
-
-    const tree = parser.program();
-
-    if (errorListener.hasErrors()) {
-        console.error('Compilation failed with syntax errors:');
-        console.error(errorListener.formatErrors());
+    const analyzer = new SemanticAnalyzer();
+    try {
+        analyzer.analyze(ast);
+    } catch (e) {
+        console.error('Semantic Error:', e.message);
         process.exit(1);
     }
-
-    const builder = new ASTBuilder();
-    const ast = builder.visit(tree);
 
     const interpreter = new NodeInterpreter();
     try {
@@ -101,8 +92,19 @@ async function runFile(filePath) {
     }
 }
 
-function buildFile(filePath, outputPath) {
-    const input = fs.readFileSync(filePath, 'utf8');
+function loadAst(filePath, loadedFiles = new Set(), statements = []) {
+    if (!fs.existsSync(filePath)) {
+        if (fs.existsSync(filePath + '.hz')) filePath += '.hz';
+        else throw new Error(`File not found: ${filePath}`);
+    }
+    
+    // Use absolute paths for deduplication
+    const absPath = path.resolve(filePath);
+    if (loadedFiles.has(absPath)) return;
+    loadedFiles.add(absPath);
+
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const input = preprocess(raw);
     const chars = new antlr4.InputStream(input);
     const lexer = new HorizonLexer(chars);
     const tokens = new antlr4.CommonTokenStream(lexer);
@@ -115,13 +117,61 @@ function buildFile(filePath, outputPath) {
     const tree = parser.program();
 
     if (errorListener.hasErrors()) {
-        console.error('Compilation failed with syntax errors:');
+        console.error(`Compilation failed with syntax errors in ${filePath}:`);
         console.error(errorListener.formatErrors());
         process.exit(1);
     }
 
     const builder = new ASTBuilder();
     const ast = builder.visit(tree);
+    
+    const baseDir = path.dirname(absPath);
+
+    for (const stmt of ast.statements) {
+        stmt._sourceFile = absPath; // tag source file
+        if (stmt.type === 'ImportDeclaration') {
+            let modNameStr = '';
+            if (typeof stmt.moduleName === 'string') {
+                modNameStr = stmt.moduleName;
+            } else if (stmt.moduleName.type === 'Identifier') {
+                modNameStr = stmt.moduleName.name;
+            } else if (stmt.moduleName.type === 'MemberAccess') {
+                // For Horizon.System, it's a MemberAccess
+                let curr = stmt.moduleName;
+                const parts = [];
+                while (curr && curr.type === 'MemberAccess') {
+                    parts.push(curr.member);
+                    curr = curr.object;
+                }
+                if (curr && curr.type === 'Identifier') parts.push(curr.name);
+                modNameStr = parts.reverse().join('.');
+            }
+            
+            stmt.resolvedModuleName = modNameStr;
+
+            if (!modNameStr.startsWith('Horizon')) {
+                // Local import
+                const importPath = path.join(baseDir, modNameStr);
+                loadAst(importPath, loadedFiles, statements);
+            }
+        }
+        // Add all statements (including imports so analyzer can use them)
+        statements.push(stmt);
+    }
+
+    return { type: 'Program', statements };
+}
+
+function buildFile(filePath, outputPath) {
+    const ast = loadAst(filePath);
+
+    const analyzer = new SemanticAnalyzer();
+    try {
+        analyzer.analyze(ast);
+    } catch (e) {
+        console.error('Semantic Error:', e.message);
+        process.exit(1);
+    }
 
     const emitter = new CppEmitter();
     const cppCode = emitter.emit(ast);

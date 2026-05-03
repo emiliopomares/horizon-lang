@@ -28,8 +28,8 @@ public:
     enum class cycles_State { INIT, sleeping, awake };
     std::atomic<cycles_State> _cycles_state{cycles_State::INIT};
     TestUnit(int32_t uuid) {
-        Horizon::System::IO::Console::Log(std::string("Creating unit ") + std::to_string(uuid));
-        this->uuid = uuid;
+        Horizon::System::IO::Console::Log(std::string("Creating unit ") + std::to_string(this->uuid));
+        this->uuid = this->uuid;
         _threads.emplace_back([this]() {
             while (!this->_is_killed) {
                 this->_interrupt_ctx.is_interrupted = false;
@@ -55,6 +55,7 @@ public:
                         break;
                     }
                 }
+                Horizon::System::Async::delay(60.0, &this->_interrupt_ctx);
             }
         });
         _threads.emplace_back([this]() {

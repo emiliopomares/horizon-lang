@@ -78,6 +78,21 @@ horizon-lang-claude/
 - Syntax errors should report **line number**, **column**, and a human-readable message.
 - Use ANTLR's error listener mechanism, overriding the default to collect errors.
 
+## Handling User-Provided Example Files
+
+> **Critical Requirement**: Never blindly accept user-provided `.hz` example files as ground truth.
+
+When the user provides a new example file that should compile and run:
+
+1. **Review it against the current spec and grammar** — check every statement for consistency with existing language semantics.
+2. **Flag anything that contradicts the established framework** — for example:
+   - A declaration like `s = new Sleeper()` when the language requires typed declarations (`s:Sleeper = new Sleeper()`). Accepting the former would unintentionally imply auto-typed variables (like `auto` in C++).
+   - Missing keywords, wrong operator usage, or syntax that doesn't match `SPEC.md` / the ANTLR grammar.
+3. **Ask the user for clarification** before implementing anything that looks like it could be an unintended omission or typo rather than a deliberate language change.
+4. **Do not assume a new language feature** from example code alone — if the example seems to introduce new syntax or semantics, confirm with the user whether this is intentional before updating the grammar, AST, or emitters.
+
+The goal is to catch mistakes early rather than encoding them into the language spec and toolchain.
+
 ## Development Workflow
 
 1. **Grammar changes** → run `npm run antlr` to regenerate parser.

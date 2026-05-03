@@ -1,0 +1,336 @@
+import { SemanticError } from './errors.js';
+
+class SemanticAnalyzer {
+    constructor() {
+        this.units = new Map();
+        this.fileScopes = new Map();
+    }
+
+    analyze(ast) {
+        if (ast.type !== 'Program') return;
+
+        // Pass 0: Build Global File Scopes
+        this.buildFileScopes(ast.statements);
+
+        // Pass 1: Build State Trees & Check Units
+        for (const stmt of ast.statements) {
+            if (stmt.type === 'UnitDeclaration') {
+                this.analyzeUnit(stmt);
+            }
+        }
+
+        // Pass 2: Check global statements outside units (e.g. `r:RunMe = new RunMe()`)
+        for (const stmt of ast.statements) {
+            if (stmt.type !== 'UnitDeclaration' && stmt.type !== 'ImportDeclaration') {
+                const rootLexicalScope = { symbols: this.fileScopes.get(stmt._sourceFile) || new Set(), parent: null };
+                this.checkNode(stmt, {
+                    unitName: null,
+                    threads: null,
+                    currentThread: null,
+                    currentScope: null,
+                    lexicalScope: rootLexicalScope,
+                    sourceFile: stmt._sourceFile
+                });
+            }
+        }
+    }
+
+    buildFileScopes(statements) {
+        // Collect all declared units per file
+        for (const stmt of statements) {
+            if (!this.fileScopes.has(stmt._sourceFile)) {
+                this.fileScopes.set(stmt._sourceFile, new Set());
+            }
+            const fileScope = this.fileScopes.get(stmt._sourceFile);
+            
+            if (stmt.type === 'UnitDeclaration') {
+                fileScope.add(stmt.name);
+            }
+            if (stmt.type === 'VariableDeclaration') {
+                fileScope.add(stmt.name);
+            }
+            if (stmt.type === 'Assignment' && stmt.target.type === 'Identifier') {
+                // If it's an assignment without explicit var decl at root, it creates a symbol (e.g. `s = new Sleeper`)
+                fileScope.add(stmt.target.name);
+            }
+        }
+
+        // Collect all imports
+        for (const stmt of statements) {
+            if (stmt.type === 'ImportDeclaration') {
+                const fileScope = this.fileScopes.get(stmt._sourceFile);
+                if (stmt.imports) {
+                    // from XYZ import A, B
+                    for (const imp of stmt.imports) {
+                        fileScope.add(imp.alias || imp.name);
+                    }
+                } else if (stmt.resolvedModuleName) {
+                    if (stmt.imports) {
+                        for (const imp of stmt.imports) {
+                            fileScope.add(imp.alias || imp.name);
+                        }
+                    } else if (stmt.resolvedModuleName.includes('.')) {
+                        const parts = stmt.resolvedModuleName.split('.');
+                        fileScope.add(parts[parts.length - 1]);
+                    } else {
+                        fileScope.add(stmt.resolvedModuleName);
+                    }
+                }
+            }
+        }
+    }
+
+    analyzeUnit(unit) {
+        const threads = new Map();
+        const behaviorNodes = unit.body.filter(e => e.type === 'BehaviorDeclaration');
+        for (const b of behaviorNodes) {
+            if (b.behaviorType === 'parallel') {
+                for (const stmt of b.body) {
+                    if (stmt.type === 'NamedBlockDeclaration') {
+                        const rootScope = {
+                            name: stmt.name,
+                            node: stmt,
+                            parent: null,
+                            children: new Map()
+                        };
+                        threads.set(stmt.name, rootScope);
+                        if (stmt.isExclusive) {
+                            this.buildScopeTree(stmt.body, rootScope);
+                        }
+                    }
+                }
+            } else {
+                const hasNamedBlocks = b.body.some(s => s.type === 'NamedBlockDeclaration');
+                if (hasNamedBlocks) {
+                    const threadName = unit.name;
+                    const rootScope = {
+                        name: threadName,
+                        node: b,
+                        parent: null,
+                        children: new Map()
+                    };
+                    threads.set(threadName, rootScope);
+                    this.buildScopeTree(b.body, rootScope);
+                }
+            }
+        }
+
+        this.units.set(unit.name, threads);
+
+        // Build lexical scope for Unit
+        const fileSymbolSet = this.fileScopes.get(unit._sourceFile) || new Set();
+        // Add `this`
+        fileSymbolSet.add('this');
+        
+        const unitSymbolSet = new Set();
+        for (const node of unit.body) {
+            if (node.type === 'VariableDeclaration') {
+                unitSymbolSet.add(node.name);
+            } else if (node.type === 'MethodDeclaration') {
+                unitSymbolSet.add(node.name);
+            }
+        }
+
+        const rootLexicalScope = { symbols: fileSymbolSet, parent: null };
+        const unitLexicalScope = { symbols: unitSymbolSet, parent: rootLexicalScope };
+
+        const checkCtx = {
+            unitName: unit.name,
+            threads: threads,
+            currentThread: null,
+            currentScope: null,
+            lexicalScope: unitLexicalScope,
+            sourceFile: unit._sourceFile
+        };
+
+        for (const node of unit.body) {
+            this.checkNode(node, checkCtx);
+        }
+    }
+
+    buildScopeTree(statements, parentScope) {
+        for (const stmt of statements) {
+            if (stmt.type === 'NamedBlockDeclaration') {
+                const scope = {
+                    name: stmt.name,
+                    node: stmt,
+                    parent: parentScope,
+                    children: new Map()
+                };
+                parentScope.children.set(stmt.name, scope);
+                this.buildScopeTree(stmt.body, scope);
+            }
+        }
+    }
+
+    checkNode(node, ctx) {
+        if (!node) return;
+
+        if (node.type === 'BehaviorDeclaration') {
+            if (node.behaviorType === 'parallel') {
+                for (const stmt of node.body) {
+                    if (stmt.type === 'NamedBlockDeclaration') {
+                        // Thread scope
+                        const threadLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
+                        const nextCtx = { ...ctx, currentThread: stmt.name, currentScope: ctx.threads.get(stmt.name), lexicalScope: threadLexicalScope };
+                        this.checkNodeBlock(stmt.body, nextCtx);
+                    } else {
+                        this.checkNode(stmt, ctx);
+                    }
+                }
+            } else {
+                const hasNamedBlocks = node.body.some(s => s.type === 'NamedBlockDeclaration');
+                if (hasNamedBlocks) {
+                    const nextCtx = { ...ctx, currentThread: ctx.unitName, currentScope: ctx.threads.get(ctx.unitName) };
+                    this.checkNodeBlock(node.body, nextCtx);
+                } else {
+                    this.checkNodeBlock(node.body, ctx);
+                }
+            }
+        } else if (node.type === 'NamedBlockDeclaration') {
+            const stateLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
+            const nextCtx = { ...ctx, currentScope: ctx.currentScope.children.get(node.name), lexicalScope: stateLexicalScope };
+            this.checkNodeBlock(node.body, nextCtx);
+        } else if (node.type === 'GotoStatement') {
+            this.resolveGoto(node, ctx);
+        } else if (node.type === 'MethodDeclaration' || node.type === 'ConstructorDeclaration') {
+            const methodLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
+            for (const p of node.parameters || []) {
+                methodLexicalScope.symbols.add(p.name);
+            }
+            const nextCtx = { ...ctx, lexicalScope: methodLexicalScope };
+            this.checkNodeBlock(node.body, nextCtx);
+        } else if (node.type === 'LoopStatement') {
+            const loopLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
+            const nextCtx = { ...ctx, lexicalScope: loopLexicalScope };
+            this.checkNodeBlock(node.body, nextCtx);
+        } else if (node.type === 'IfStatement') {
+            this.checkNode(node.test, ctx);
+            const blockLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
+            this.checkNodeBlock(node.consequent, { ...ctx, lexicalScope: blockLexicalScope });
+            if (node.alternate) {
+                const altLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
+                this.checkNodeBlock(node.alternate, { ...ctx, lexicalScope: altLexicalScope });
+            }
+        } else if (node.type === 'VariableDeclaration') {
+            if (node.value) this.checkNode(node.value, ctx);
+            ctx.lexicalScope.symbols.add(node.name);
+        } else if (node.type === 'Assignment') {
+            if (node.value) this.checkNode(node.value, ctx);
+            if (node.target.type === 'Identifier') {
+                // If assigning to undeclared, it becomes declared in current scope
+                if (!this.isSymbolDefined(node.target.name, ctx.lexicalScope)) {
+                    ctx.lexicalScope.symbols.add(node.target.name);
+                }
+            } else {
+                this.checkNode(node.target, ctx);
+            }
+        } else if (node.type === 'Identifier') {
+            if (!this.isSymbolDefined(node.name, ctx.lexicalScope)) {
+                throw new SemanticError(`Symbol '${node.name}' is not defined`);
+            }
+        } else if (node.type === 'MemberAccess') {
+            this.checkNode(node.object, ctx);
+            // We do not check node.member because it's a property of the object
+        } else if (node.type === 'FunctionCall') {
+            this.checkNode(node.callee, ctx);
+            for (const arg of node.args) {
+                this.checkNode(arg.value, ctx);
+            }
+        } else if (node.type === 'NewExpression') {
+            this.checkNode(node.callee, ctx);
+            for (const arg of node.args) {
+                this.checkNode(arg.value, ctx);
+            }
+        } else if (node.type === 'AwaitExpression') {
+            this.checkNode(node.expression, ctx);
+        } else if (node.type === 'UnaryExpression') {
+            this.checkNode(node.argument, ctx);
+        } else if (node.type === 'BinaryExpression') {
+            this.checkNode(node.left, ctx);
+            this.checkNode(node.right, ctx);
+        } else if (node.type === 'InterpolatedStringLiteral') {
+            for (const part of node.parts) {
+                if (part.type === 'expression') this.checkNode(part.value, ctx);
+            }
+        }
+    }
+
+    checkNodeBlock(body, ctx) {
+        for (const stmt of body) {
+            this.checkNode(stmt, ctx);
+        }
+    }
+
+    isSymbolDefined(name, lexicalScope) {
+        let curr = lexicalScope;
+        while (curr) {
+            if (curr.symbols.has(name)) return true;
+            curr = curr.parent;
+        }
+        return false;
+    }
+
+    resolveGoto(node, ctx) {
+        const parts = node.target.split('.');
+
+        if (!ctx.currentThread) {
+            const threadName = parts[0];
+            const threadScope = ctx.threads.get(threadName);
+            if (!threadScope) {
+                throw new SemanticError(`Goto target '${node.target}' invalid: Thread '${threadName}' not found in unit '${ctx.unitName}'`);
+            }
+            let scope = threadScope;
+            for (let i = 1; i < parts.length; i++) {
+                const part = parts[i];
+                if (scope.children.has(part)) {
+                    scope = scope.children.get(part);
+                } else {
+                    throw new SemanticError(`Goto target '${node.target}' invalid: State '${part}' not found in '${scope.name}'`);
+                }
+            }
+            if (scope === threadScope) {
+                throw new SemanticError(`Goto target '${node.target}' invalid: Cannot goto a thread, must specify a state.`);
+            }
+            
+            node.resolvedThreadName = threadName;
+            node.resolvedStateName = this.getFlatStateName(scope);
+            return;
+        }
+
+        let current = ctx.currentScope;
+        for (const part of parts) {
+            if (part === 'parent') {
+                if (!current.parent) {
+                    throw new SemanticError(`Goto target '${node.target}' invalid: Cannot use 'parent' at the root of thread '${ctx.currentThread}'`);
+                }
+                current = current.parent;
+            } else {
+                if (current.children.has(part)) {
+                    current = current.children.get(part);
+                } else {
+                    throw new SemanticError(`Goto target '${node.target}' invalid: State '${part}' not found in scope '${current.name}'`);
+                }
+            }
+        }
+
+        if (!current.parent) {
+             throw new SemanticError(`Goto target '${node.target}' invalid: Cannot goto the root of thread '${ctx.currentThread}', must specify a state.`);
+        }
+
+        node.resolvedThreadName = ctx.currentThread;
+        node.resolvedStateName = this.getFlatStateName(current);
+    }
+
+    getFlatStateName(scope) {
+        const path = [];
+        let curr = scope;
+        while (curr && curr.parent) {
+            path.push(curr.name);
+            curr = curr.parent;
+        }
+        return path.reverse().join('_');
+    }
+}
+
+export { SemanticAnalyzer };

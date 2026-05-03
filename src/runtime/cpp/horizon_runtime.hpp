@@ -92,6 +92,13 @@ namespace Horizon {
                 std::uniform_int_distribution<int32_t> dist(from, to);
                 return dist(gen);
             }
+
+            inline float Uniform(float from, float to) {
+                static std::random_device rd;
+                static std::mt19937 gen(rd());
+                std::uniform_real_distribution<float> dist(from, to);
+                return dist(gen);
+            }
         }
     }
 }

@@ -157,6 +157,16 @@ function NewExpression(callee, args) {
     return { type: 'NewExpression', callee, args };
 }
 
+const StateAccessExpression = () => ({
+    type: 'StateAccessExpression'
+});
+
+const GuardGotoStatement = (condition, target) => ({
+    type: 'GuardGotoStatement',
+    condition,
+    target
+});
+
 // ─── Export ─────────────────────────────────────────────────────────
 
 export {
@@ -188,5 +198,7 @@ export {
     ReturnStatement,
     IfStatement,
     UpdateExpression,
-    NewExpression
+    NewExpression,
+    StateAccessExpression,
+    GuardGotoStatement
 };

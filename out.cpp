@@ -26,8 +26,7 @@ public:
     ~TestUnit() { kill(); }
     enum class cycles_State { INIT, sleeping, awake };
     std::atomic<cycles_State> _cycles_state{cycles_State::INIT};
-    TestUnit(int32_t uuid) {
-        Horizon::System::IO::Console::Log(std::string("Creating unit ") + std::to_string(uuid));
+    TestUnit() {
         _threads.emplace_back([this]() {
             while (!this->_is_killed) {
                 this->_interrupt_ctx.is_interrupted = false;
@@ -37,7 +36,7 @@ public:
                         ;this->_interrupt_ctx.interrupt_all();
                         break;
                     case cycles_State::sleeping: {
-                        float sleepTime = Horizon::System::Random::Uniform(2, 3);
+                        float sleepTime = Horizon::System::Random::Uniform(2.0f, 3.0f);
                         Horizon::System::IO::Console::Log("I'm sleeping, ZZZZZ", Horizon::System::IO::Console::Colors::Cyan);
                         if (Horizon::System::Async::delay(sleepTime, &this->_interrupt_ctx)) continue;
                         this->_cycles_state = cycles_State::awake
@@ -45,7 +44,7 @@ public:
                         break;
                     }
                     case cycles_State::awake: {
-                        float awakeTime = Horizon::System::Random::Uniform(2, 3);
+                        float awakeTime = Horizon::System::Random::Uniform(2.0f, 3.0f);
                         Horizon::System::IO::Console::Log("I'm awake!!", Horizon::System::IO::Console::Colors::Orange);
                         if (Horizon::System::Async::delay(awakeTime, &this->_interrupt_ctx)) continue;
                         this->_cycles_state = cycles_State::sleeping
@@ -53,10 +52,11 @@ public:
                         break;
                     }
                 }
+                Horizon::System::Async::delay(60.0, &this->_interrupt_ctx);
             }
         });
         _threads.emplace_back([this]() {
-            float totalRunTime = 30;
+            float totalRunTime = 30.0f;
             if (Horizon::System::Async::delay(totalRunTime, &this->_interrupt_ctx)) return;
             this->kill();
         });
@@ -64,8 +64,9 @@ public:
 };
 
 int main() {
-    TestUnit* u = new TestUnit(32767);
+    auto u = new TestUnit();
     u->wait();
+    u->kill();
     delete u;
     return 0;
 }

@@ -19,6 +19,7 @@ statement
     | unitDecl                                      # StmtUnitDecl
     | returnStmt                                    # StmtReturn
     | GOTO qualifiedName                            # StmtGoto
+    | expression QUESTION GOTO qualifiedName        # StmtGuardGoto
     | loopStmt                                      # StmtLoop
     | ifStmt                                        # StmtIf
     | expression                                    # StmtExpression

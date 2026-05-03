@@ -39,6 +39,13 @@ class RuntimeError extends HorizonError {
     }
 }
 
+class SemanticError extends HorizonError {
+    constructor(message, line, column) {
+        super(message, line, column);
+        this.name = 'HorizonSemanticError';
+    }
+}
+
 /**
  * ANTLR error listener that collects errors instead of printing to stderr.
  */
@@ -70,5 +77,6 @@ export {
     SyntaxError,
     TypeError,
     RuntimeError,
+    SemanticError,
     HorizonErrorListener,
 };

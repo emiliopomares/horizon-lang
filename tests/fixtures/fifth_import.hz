@@ -1,0 +1,24 @@
+from Horizon.System import IO
+from Horizon.System import Async
+
+export unit RunMe {
+
+    behavior: {
+
+        goto A
+
+        A: {
+            IO.Console.Log("State A", color=IO.Console.Colors.Cyan)
+            await Async.delay(4.0)
+            goto parent.B
+        }
+
+        B: {
+            IO.Console.Log("State B", color=IO.Console.Colors.Red)
+            await Async.delay(4.0)
+            goto parent.A
+        }
+
+    }
+
+}
