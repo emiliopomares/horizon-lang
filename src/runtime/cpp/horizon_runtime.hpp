@@ -367,15 +367,33 @@ namespace Horizon {
                     });
                 }
 
+                void stop() {
+                    if (!running) return;
+                    sendGoodbye();
+                    running = false;
+                    shutdown(sock, SHUT_RDWR);
+                    close(sock);
+                    if (listenThread.joinable()) listenThread.join();
+                    if (heartbeatThread.joinable()) heartbeatThread.join();
+                }
+
+                void sendGoodbye() {
+                    Message msg;
+                    msg.type = 3; // goodbye
+                    strncpy(msg.target, productId.c_str(), sizeof(msg.target));
+                    strncpy(msg.method, nodeUuid.c_str(), sizeof(msg.method));
+                    msg.payload[0] = '\0';
+                    broadcastMessage(msg);
+                }
+
                 void sendHeartbeat() {
                     Message msg;
-                    msg.type = 2; // HEARTBEAT
+                    msg.type = 2; // heartbeat
                     strncpy(msg.target, productId.c_str(), sizeof(msg.target));
                     strncpy(msg.method, nodeUuid.c_str(), sizeof(msg.method));
                     
-                    auto ips = getInterfaceIPs();
                     std::string ipList;
-                    for (const auto& ip : ips) {
+                    for (const auto& ip : getInterfaceIPs()) {
                         if (!ipList.empty()) ipList += ",";
                         ipList += ip;
                     }
@@ -445,6 +463,11 @@ namespace Horizon {
                         
                         discoveredApps[appUuid] = desc;
                         lastSeen[appUuid] = std::chrono::steady_clock::now();
+                    } else if (msg.type == 3) { // goodbye
+                        std::lock_guard<std::mutex> lock(discoveryMtx);
+                        std::string appUuid = msg.method;
+                        discoveredApps.erase(appUuid);
+                        lastSeen.erase(appUuid);
                     }
                 }
 

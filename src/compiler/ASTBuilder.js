@@ -246,7 +246,24 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.WhileStatement(test, body);
     }
 
-    visitStmtForC(ctx) { return this.visit(ctx.forStmt()); }
+    visitStmtFor(ctx) { return this.visit(ctx.forStmt()); }
+    visitStmtForC(ctx) {
+        let isParallel = !!ctx.PARALLEL();
+        let isDataIndependent = !!ctx.INDEPENDENT();
+        let init = null, test = null, update = null;
+        let c = 0;
+        if (ctx.declaration()) init = this.visit(ctx.declaration());
+        else if (ctx.assignment(0)) { init = this.visit(ctx.assignment(0)); c++; }
+        else if (ctx.expression(0)) { init = this.visit(ctx.expression(0)); c++; }
+
+        if (ctx.expression(c)) { test = this.visit(ctx.expression(c)); c++; }
+
+        if (ctx.assignment(c)) update = this.visit(ctx.assignment(c));
+        else if (ctx.expression(c)) update = this.visit(ctx.expression(c));
+
+        const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        return AST.ForStatement(init, test, update, body, isParallel, isDataIndependent);
+    }
     visitStmtForIn(ctx) {
         const isParallel = !!ctx.PARALLEL();
         const id = ctx.IDENT().getText();

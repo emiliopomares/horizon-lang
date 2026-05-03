@@ -140,6 +140,9 @@ class CppEmitter {
                     this.output += this.indent() + `delete ${name};\n`;
                 }
                 this.indentLevel--;
+                if (appIdStr) {
+                    this.output += '    Horizon::System::Distributed::Node::get().stop();\n';
+                }
                 this.output += '    return 0;\n';
                 this.output += '}\n';
                 break;
