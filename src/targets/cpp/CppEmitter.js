@@ -25,6 +25,21 @@ class CppEmitter {
     }
 
     mapType(t) {
+        if (!t) return 'void';
+        if (typeof t === 'string') {
+            if (t.startsWith('[') && t.endsWith(']')) {
+                const inner = t.substring(1, t.length - 1);
+                return `std::vector<${this.mapType(inner)}>`;
+            }
+            if (t.startsWith('{') && t.endsWith('}')) {
+                const inner = t.substring(1, t.length - 1);
+                const parts = inner.split(',');
+                const k = parts[0].trim();
+                const v = parts[1] ? parts[1].trim() : 'auto';
+                return `std::unordered_map<${this.mapType(k)}, ${this.mapType(v)}>`;
+            }
+        }
+        if (this.currentGenericParams && this.currentGenericParams.has(t)) return t;
         if (t === 'int32') return 'int32_t';
         if (t === 'float32') return 'float';
         if (t === 'string') return 'std::string';
@@ -32,9 +47,15 @@ class CppEmitter {
         if (t === 'bool') return 'bool';
         if (t === 'void') return 'void';
         if (t === 'auto') return 'auto';
-        if (t === 'Sleeper') return 'Sleeper*'; // simplistic object ref mapping for MVP
-        if (t && t.startsWith('Future')) return 'auto';
-        return t + '*'; // pointers for objects by default
+        if (t && typeof t === 'string' && t.includes('<')) {
+            const base = t.substring(0, t.indexOf('<'));
+            const inner = t.substring(t.indexOf('<') + 1, t.lastIndexOf('>'));
+            const mappedInner = inner.split(',').map(s => this.mapType(s.trim())).join(', ');
+            if (base === 'Future') return `auto`; // In C++ emitter we use auto for futures usually
+            return `${base}<${mappedInner}>*`;
+        }
+        if (t === 'Sleeper') return 'Sleeper*';
+        return t + '*'; 
     }
 
     getFlatStates(statements, prefix = '') {
@@ -101,6 +122,10 @@ class CppEmitter {
             case 'ImportDeclaration': return '';
             case 'UnitDeclaration': {
                 this.currentUnitName = node.name;
+                this.currentGenericParams = new Set(node.genericParams || []);
+                if (node.genericParams && node.genericParams.length > 0) {
+                    this.output += `template <${node.genericParams.map(p => `typename ${p}`).join(', ')}>\n`;
+                }
                 this.output += `class ${node.name} {\n`;
                 this.output += `public:\n`;
                 this.indentLevel++;
@@ -128,15 +153,35 @@ class CppEmitter {
                 this.output += this.indent() + `}\n`;
                 this.output += this.indent() + `~${node.name}() { kill(); }\n`;
                 
-                const props = node.body.filter(e => e.type === 'VariableDeclaration');
+                const props = node.body.filter(e => e.type === 'VariableDeclaration' || e.type === 'InletDeclaration' || e.type === 'OutletDeclaration');
                 // Track unit member variable names for this-> prefixing in lambdas
                 this._memberVars = new Set(props.map(p => p.name));
                 for (const prop of props) {
                     this.output += this.indent() + this.visit(prop) + ';\n';
                 }
+                this.declaredVars.clear(); // Unit members should not be in declaredVars to allow this-> prefixing in threads
+
+                const standaloneStmts = node.body.filter(e => 
+                    e.type !== 'VariableDeclaration' && 
+                    e.type !== 'InletDeclaration' && 
+                    e.type !== 'OutletDeclaration' && 
+                    e.type !== 'BehaviorDeclaration' && 
+                    e.type !== 'MethodDeclaration' && 
+                    e.type !== 'ConstructorDeclaration'
+                );
+
+                const initStmts = standaloneStmts.filter(s => s.type === 'OnUpdateStatement' || s.type === 'ConnectionStatement');
+                const mainBehaviorStmts = standaloneStmts.filter(s => s.type !== 'OnUpdateStatement' && s.type !== 'ConnectionStatement');
 
                 this.behaviorNodes = node.body.filter(e => e.type === 'BehaviorDeclaration');
-                
+                if (mainBehaviorStmts.length > 0) {
+                    this.behaviorNodes.push({
+                        type: 'BehaviorDeclaration',
+                        behaviorType: 'exclusive',
+                        body: mainBehaviorStmts
+                    });
+                }
+
                 // Emit state enums
                 for (const b of this.behaviorNodes) {
                     if (b.behaviorType === 'parallel') {
@@ -160,12 +205,6 @@ class CppEmitter {
                 }
 
                 const constructor = node.body.find(e => e.type === 'ConstructorDeclaration');
-                const standaloneStmts = node.body.filter(e => 
-                    e.type !== 'VariableDeclaration' && 
-                    e.type !== 'BehaviorDeclaration' && 
-                    e.type !== 'MethodDeclaration' && 
-                    e.type !== 'ConstructorDeclaration'
-                );
 
                 if (constructor) {
                     // We need to inject standaloneStmts into the constructor body? 
@@ -177,7 +216,7 @@ class CppEmitter {
                 } else {
                     this.output += this.indent() + `${node.name}() {\n`;
                     this.indentLevel++;
-                    for (const stmt of standaloneStmts) {
+                    for (const stmt of initStmts) {
                         let s = this.visit(stmt);
                         if (s) this.output += this.indent() + s + ';\n';
                     }
@@ -194,6 +233,7 @@ class CppEmitter {
                 this.indentLevel--;
                 this.output += `};\n\n`;
                 this.currentUnitName = '';
+                this.currentGenericParams = new Set();
                 this._memberVars = new Set();
                 return '';
             }
@@ -364,30 +404,86 @@ class CppEmitter {
                     let valStr = this.visit(node.value.expression);
                     if (valStr && valStr.startsWith('Horizon::System::Async::delay')) {
                         let action = (this.currentThreadName || this.behaviorContext === 'exclusive') ? 'continue' : 'return';
+                        if (this.behaviorContext === 'exclusive' && !this.currentThreadName) action = 'return'; // Simple thread, no loop
+                        if (!this.currentUnitName) action = 'return 0';
                         return `${prefix}${this.visit(node.target)} ${node.operator} ${valStr};\n${this.indent()}if (true) ${action}`;
                     }
                 }
                 return `${prefix}${this.visit(node.target)} ${node.operator} ${this.visit(node.value)}`;
             }
+            case 'InletDeclaration': {
+                let typeStr = `Horizon::System::Dataflow::Inlet<${this.mapType(node.varType)}>`;
+                this.declaredVars.add(node.name);
+                return `${typeStr} ${node.name}`;
+            }
+            case 'OutletDeclaration': {
+                let typeStr = `Horizon::System::Dataflow::Outlet<${this.mapType(node.varType)}>`;
+                this.declaredVars.add(node.name);
+                let init = node.value ? `{${this.visit(node.value)}}` : '';
+                return `${typeStr} ${node.name}${init}`;
+            }
+            case 'ConnectionStatement': {
+                let left = this.visit(node.left);
+                let right = this.visit(node.right);
+                if (node.operator === '<-') {
+                    return `${right}.connect(&${left})`;
+                } else {
+                    return `${left}.connect(&${right})`;
+                }
+            }
+            case 'OnUpdateStatement': {
+                let obj = this.visit(node.object);
+                let param = `${this.mapType(node.parameter.type)} ${node.parameter.name}`;
+                this.indentLevel++;
+                let oldVars = new Set(this.declaredVars);
+                this.declaredVars.add(node.parameter.name);
+                let body = node.body.map(s => this.visit(s)).filter(Boolean).map(s => this.indent() + s + ';').join('\n');
+                this.declaredVars = oldVars;
+                this.indentLevel--;
+                return `${obj}.onUpdate([this](${param}) {\n${body}\n${this.indent()}})`;
+            }
             case 'AwaitExpression': {
                 const expr = this.visit(node.expression);
                 if (expr && expr.startsWith('Horizon::System::Async::delay')) {
                     let action = (this.currentThreadName || this.behaviorContext === 'exclusive') ? 'continue' : 'return';
+                    if (this.behaviorContext === 'exclusive' && !this.currentThreadName) action = 'return'; // Simple thread, no loop
+                    if (!this.currentUnitName) action = 'return 0'; // Return from main
                     return `if (${expr}) ${action}`;
                 }
                 return expr;
             }
             case 'NewExpression': {
                 let calleeStr = this.visit(node.callee);
+                let genericArgsStr = (node.genericArgs && node.genericArgs.length > 0) 
+                    ? `<${node.genericArgs.map(arg => this.mapType(arg)).join(', ')}>` 
+                    : '';
                 let argsStr = node.args.map(arg => this.visit(arg.value)).join(', ');
-                return `new ${calleeStr}(${argsStr})`;
+                return `new ${calleeStr}${genericArgsStr}(${argsStr})`;
             }
             case 'FunctionCall': {
+                // Check for collection methods
+                if (node.callee.type === 'MemberAccess') {
+                    const objStr = this.visit(node.callee.object);
+                    const method = node.callee.member;
+                    if (method === 'contains') {
+                        return `Horizon::horizon_list_contains(${objStr}, ${this.visit(node.args[0].value)})`;
+                    }
+                    if (method === 'get') {
+                        const key = this.visit(node.args[0].value);
+                        const defaultValue = node.args.length > 1 ? this.visit(node.args[1].value) : `/* missing default */`;
+                        return `Horizon::horizon_dict_get(${objStr}, ${key}, ${defaultValue})`;
+                    }
+                }
+
                 let calleeStr = this.visit(node.callee);
                 let argsStr = node.args.map(arg => this.visit(arg.value)).join(', ');
                 if (calleeStr === 'Horizon::System::Async::delay') {
                     if (argsStr) argsStr += ', ';
-                    argsStr += '&this->_interrupt_ctx';
+                    if (this.currentUnitName) {
+                        argsStr += '&this->_interrupt_ctx';
+                    } else {
+                        argsStr += 'nullptr';
+                    }
                 }
                 // Bare method call inside a unit: prefix with this->
                 if (this.currentUnitName && node.callee.type === 'Identifier' && !this.declaredVars.has(node.callee.name)) {
@@ -420,6 +516,17 @@ class CppEmitter {
                 }
                 return `${objStr}->${node.member}`;
             }
+            case 'ListLiteral': {
+                const elements = node.elements.map(e => this.visit(e)).join(', ');
+                return `{${elements}}`;
+            }
+            case 'DictLiteral': {
+                const pairs = node.pairs.map(p => `{${this.visit(p.key)}, ${this.visit(p.value)}}`).join(', ');
+                return `{${pairs}}`;
+            }
+            case 'IndexAccess': {
+                return `${this.visit(node.object)}[${this.visit(node.index)}]`;
+            }
             case 'InterpolatedStringLiteral': {
                 let cppExpr = '';
                 for (const part of node.parts) {
@@ -427,7 +534,7 @@ class CppEmitter {
                         if (part.value.length > 0) cppExpr += (cppExpr ? ' + ' : '') + `std::string("${part.value}")`;
                     } else if (part.type === 'expression') {
                         const valStr = this.visit(part.value);
-                        cppExpr += (cppExpr ? ' + ' : '') + `std::to_string(${valStr})`;
+                        cppExpr += (cppExpr ? ' + ' : '') + `Horizon::horizon_to_string(${valStr})`;
                     }
                 }
                 return cppExpr || '""';
@@ -443,10 +550,11 @@ class CppEmitter {
                 return s + 'f';
             }
             case 'NullLiteral': return 'nullptr';
-            case 'UnaryExpression': return `${node.operator}${this.visit(node.argument)}`;
+            case 'UnaryExpression': return `${node.operator}${this.visit(node.operand)}`;
             case 'BinaryExpression': return `${this.visit(node.left)} ${node.operator} ${this.visit(node.right)}`;
             case 'IfStatement': {
-                let code = `if (${this.visit(node.test)}) {\n`;
+                let testStr = this.visit(node.test);
+                let code = `if (${testStr}) {\n`;
                 this.indentLevel++;
                 for (const stmt of node.consequent) {
                     let s = this.visit(stmt);
@@ -455,19 +563,57 @@ class CppEmitter {
                 this.indentLevel--;
                 code += this.indent() + `}`;
                 if (node.alternate) {
-                    code += ` else {\n`;
-                    this.indentLevel++;
-                    for (const stmt of node.alternate) {
-                        let s = this.visit(stmt);
-                        if (s) code += this.indent() + s + ';\n';
+                    // Check if alternate is an IfStatement (for else if)
+                    if (node.alternate.length === 1 && node.alternate[0].type === 'IfStatement') {
+                        code += ` else ${this.visit(node.alternate[0])}`;
+                    } else {
+                        code += ` else {\n`;
+                        this.indentLevel++;
+                        for (const stmt of node.alternate) {
+                            let s = this.visit(stmt);
+                            if (s) code += this.indent() + s + ';\n';
+                        }
+                        this.indentLevel--;
+                        code += this.indent() + `}`;
                     }
-                    this.indentLevel--;
-                    code += this.indent() + `}`;
                 }
+                return code;
+            }
+            case 'WhileStatement': {
+                let code = `while (${this.visit(node.test)}) {\n`;
+                this.indentLevel++;
+                for (const stmt of node.body) {
+                    let s = this.visit(stmt);
+                    if (s) code += this.indent() + s + ';\n';
+                }
+                this.indentLevel--;
+                code += this.indent() + `}`;
+                return code;
+            }
+            case 'ForStatement': {
+                let init = node.init ? this.visit(node.init) : '';
+                let test = node.test ? this.visit(node.test) : '';
+                let update = node.update ? this.visit(node.update) : '';
+                let code = '';
+                if (node.isParallelRequested) {
+                    code += this.indent() + `// Requested PARALLEL (Independent: ${node.isDataIndependent})\n`;
+                }
+                code += this.indent() + `for (${init}; ${test}; ${update}) {\n`;
+                this.indentLevel++;
+                for (const stmt of node.body) {
+                    let s = this.visit(stmt);
+                    if (s) code += this.indent() + s + ';\n';
+                }
+                this.indentLevel--;
+                code += this.indent() + `}`;
                 return code;
             }
             case 'UpdateExpression':
                 return `${this.visit(node.argument)}${node.operator}`;
+            case 'BreakStatement':
+                return 'break';
+            case 'ContinueStatement':
+                return 'continue';
             default:
                 return '';
         }

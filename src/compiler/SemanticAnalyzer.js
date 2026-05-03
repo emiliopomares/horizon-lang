@@ -123,6 +123,11 @@ class SemanticAnalyzer {
         fileSymbolSet.add('this');
         
         const unitSymbolSet = new Set();
+        if (unit.genericParams) {
+            for (const p of unit.genericParams) {
+                unitSymbolSet.add(p);
+            }
+        }
         for (const node of unit.body) {
             if (node.type === 'VariableDeclaration') {
                 unitSymbolSet.add(node.name);
@@ -204,6 +209,35 @@ class SemanticAnalyzer {
             const loopLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
             const nextCtx = { ...ctx, lexicalScope: loopLexicalScope };
             this.checkNodeBlock(node.body, nextCtx);
+        } else if (node.type === 'WhileStatement') {
+            this.checkNode(node.test, ctx);
+            const blockLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
+            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
+        } else if (node.type === 'ForStatement') {
+            const forLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
+            const forCtx = { ...ctx, lexicalScope: forLexicalScope };
+            if (node.init) this.checkNode(node.init, forCtx);
+            if (node.test) this.checkNode(node.test, forCtx);
+            if (node.update) this.checkNode(node.update, forCtx);
+            this.checkNodeBlock(node.body, forCtx);
+            
+            // Perform Data Independence Analysis
+            node.isDataIndependent = this.analyzeForIndependence(node, forCtx);
+            if (node.isParallelRequested && !node.isDataIndependent) {
+                // If parallel requested but not independent, we can either throw error or warn.
+                // User asked to "detect", so let's warn/error for safety.
+                console.warn(`[semantic] Warning: Loop at line ${node.line || '?'} requested as parallel but has data dependencies.`);
+            }
+        } else if (node.type === 'InletDeclaration' || node.type === 'OutletDeclaration') {
+            ctx.lexicalScope.symbols.add(node.name);
+            if (node.value) this.checkNode(node.value, ctx);
+        } else if (node.type === 'ConnectionStatement') {
+            this.checkNode(node.left, ctx);
+            this.checkNode(node.right, ctx);
+        } else if (node.type === 'OnUpdateStatement') {
+            this.checkNode(node.object, ctx);
+            const blockLexicalScope = { symbols: new Set([node.parameter.name]), parent: ctx.lexicalScope };
+            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
         } else if (node.type === 'IfStatement') {
             this.checkNode(node.test, ctx);
             const blockLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
@@ -244,6 +278,8 @@ class SemanticAnalyzer {
             }
         } else if (node.type === 'AwaitExpression') {
             this.checkNode(node.expression, ctx);
+        } else if (node.type === 'BreakStatement' || node.type === 'ContinueStatement') {
+            // Nothing to check for now
         } else if (node.type === 'UnaryExpression') {
             this.checkNode(node.argument, ctx);
         } else if (node.type === 'BinaryExpression') {
@@ -330,6 +366,44 @@ class SemanticAnalyzer {
             curr = curr.parent;
         }
         return path.reverse().join('_');
+    }
+
+    analyzeForIndependence(forNode, forCtx) {
+        const mutatedSymbols = new Set();
+        
+        const collectMutations = (node) => {
+            if (!node) return;
+            if (node.type === 'Assignment') {
+                if (node.target.type === 'Identifier') {
+                    mutatedSymbols.add(node.target.name);
+                }
+            } else if (node.type === 'UpdateExpression') {
+                if (node.argument.type === 'Identifier') {
+                    mutatedSymbols.add(node.argument.name);
+                }
+            }
+            
+            // Recurse
+            for (const key in node) {
+                const val = node[key];
+                if (Array.isArray(val)) {
+                    val.forEach(collectMutations);
+                } else if (val && typeof val === 'object' && val.type) {
+                    collectMutations(val);
+                }
+            }
+        };
+
+        forNode.body.forEach(collectMutations);
+        
+        // The loop iterator variable (if any) is typically in the forCtx.lexicalScope.
+        for (const sym of mutatedSymbols) {
+            if (!forCtx.lexicalScope.symbols.has(sym)) {
+                return false; 
+            }
+        }
+        
+        return true;
     }
 }
 

@@ -10,6 +10,10 @@
 #include <condition_variable>
 #include <termios.h>
 #include <unistd.h>
+#include <vector>
+#include <unordered_map>
+#include <algorithm>
+#include <functional>
 
 namespace Horizon {
     namespace System {
@@ -100,5 +104,109 @@ namespace Horizon {
                 return dist(gen);
             }
         }
+
+        namespace Dataflow {
+            template<typename T> class Outlet;
+
+            template<typename T>
+            class Inlet {
+            public:
+                std::function<void(const T&)> callback;
+                Outlet<T>* _connectedOutlet = nullptr;
+                T _lastValue = T();
+                
+                void onUpdate(std::function<void(const T&)> cb) {
+                    callback = cb;
+                }
+
+                void setValue(const T& val) {
+                    _lastValue = val;
+                    if (callback) callback(val);
+                }
+
+                operator T() const {
+                    if (_connectedOutlet) return (T)*_connectedOutlet;
+                    return _lastValue;
+                }
+
+                T getValue() const {
+                    return (T)*this;
+                }
+            };
+
+            template<typename T>
+            class Outlet {
+            private:
+                T _value;
+                std::vector<Inlet<T>*> _connections;
+                std::mutex _mtx;
+
+            public:
+                Outlet() : _value(T()) {}
+                Outlet(T initial) : _value(initial) {}
+
+                void connect(Inlet<T>* inlet) {
+                    std::lock_guard<std::mutex> lock(_mtx);
+                    _connections.push_back(inlet);
+                    inlet->_connectedOutlet = this;
+                    // Initial propagation (for push)
+                    inlet->setValue(_value);
+                }
+
+                Outlet& operator=(const T& newVal) {
+                    std::lock_guard<std::mutex> lock(_mtx);
+                    _value = newVal;
+                    for (auto* inlet : _connections) {
+                        inlet->setValue(_value);
+                    }
+                    return *this;
+                }
+
+                operator T() const {
+                    return _value;
+                }
+            };
+        }
+    }
+
+    // Generic to_string for interpolated strings
+    template<typename T>
+    std::string horizon_to_string(const T& val) {
+        return std::to_string(val);
+    }
+
+    inline std::string horizon_to_string(const std::string& val) {
+        return val;
+    }
+
+    inline std::string horizon_to_string(const char* val) {
+        return std::string(val);
+    }
+
+    inline std::string horizon_to_string(bool val) {
+        return val ? "true" : "false";
+    }
+
+    template<typename T>
+    std::string horizon_to_string(const System::Dataflow::Inlet<T>& val) {
+        return horizon_to_string((T)val);
+    }
+
+    template<typename T>
+    std::string horizon_to_string(const System::Dataflow::Outlet<T>& val) {
+        return horizon_to_string((T)val);
+    }
+
+    // Collection Helpers
+    template<typename T>
+    bool horizon_list_contains(const std::vector<T>& list, const T& element) {
+        return std::find(list.begin(), list.end(), element) != list.end();
+    }
+
+    template<typename K, typename V, typename Key, typename DefaultV>
+    V horizon_dict_get(const std::unordered_map<K, V>& dict, const Key& key, const DefaultV& defaultValue) {
+        auto it = dict.find(key);
+        if (it != dict.end()) return it->second;
+        return (V)defaultValue;
     }
 }

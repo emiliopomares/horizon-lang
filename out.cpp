@@ -5,7 +5,7 @@
 #include <thread>
 #include <atomic>
 
-class TestUnit {
+class Source {
 public:
     std::atomic<bool> _is_killed{false};
     Horizon::System::InterruptContext _interrupt_ctx;
@@ -23,50 +23,59 @@ public:
             else if (t.joinable()) t.detach();
         }
     }
-    ~TestUnit() { kill(); }
-    enum class cycles_State { INIT, sleeping, awake };
-    std::atomic<cycles_State> _cycles_state{cycles_State::INIT};
-    TestUnit() {
+    ~Source() { kill(); }
+    Horizon::System::Dataflow::Outlet<int32_t> a{0};
+    Source() {
         _threads.emplace_back([this]() {
-            while (!this->_is_killed) {
-                this->_interrupt_ctx.is_interrupted = false;
-                switch (this->_cycles_state.load()) {
-                    case cycles_State::INIT:
-                        this->_cycles_state = cycles_State::sleeping
-                        ;this->_interrupt_ctx.interrupt_all();
-                        break;
-                    case cycles_State::sleeping: {
-                        float sleepTime = Horizon::System::Random::Uniform(2.0f, 3.0f);
-                        Horizon::System::IO::Console::Log("I'm sleeping, ZZZZZ", Horizon::System::IO::Console::Colors::Cyan);
-                        if (Horizon::System::Async::delay(sleepTime, &this->_interrupt_ctx)) continue;
-                        this->_cycles_state = cycles_State::awake
-                        ;this->_interrupt_ctx.interrupt_all();
-                        break;
-                    }
-                    case cycles_State::awake: {
-                        float awakeTime = Horizon::System::Random::Uniform(2.0f, 3.0f);
-                        Horizon::System::IO::Console::Log("I'm awake!!", Horizon::System::IO::Console::Colors::Orange);
-                        if (Horizon::System::Async::delay(awakeTime, &this->_interrupt_ctx)) continue;
-                        this->_cycles_state = cycles_State::sleeping
-                        ;this->_interrupt_ctx.interrupt_all();
-                        break;
-                    }
-                }
-                Horizon::System::Async::delay(60.0, &this->_interrupt_ctx);
-            }
+            this->a = 10;
+            if (Horizon::System::Async::delay(2, &this->_interrupt_ctx)) return;
+            this->a = 20;
         });
+    }
+};
+
+class Consumer {
+public:
+    std::atomic<bool> _is_killed{false};
+    Horizon::System::InterruptContext _interrupt_ctx;
+    std::vector<std::thread> _threads;
+    void wait() {
+        for (auto& t : _threads) { if (t.joinable()) t.join(); }
+    }
+    void kill() {
+        if (_is_killed) return;
+        _is_killed = true;
+        _interrupt_ctx.interrupt_all();
+        auto self_id = std::this_thread::get_id();
+        for (auto& t : _threads) {
+            if (t.joinable() && t.get_id() != self_id) t.join();
+            else if (t.joinable()) t.detach();
+        }
+    }
+    ~Consumer() { kill(); }
+    Horizon::System::Dataflow::Inlet<int32_t> a;
+    Consumer() {
         _threads.emplace_back([this]() {
-            float totalRunTime = 30.0f;
-            if (Horizon::System::Async::delay(totalRunTime, &this->_interrupt_ctx)) return;
-            this->kill();
+            if (Horizon::System::Async::delay(1, &this->_interrupt_ctx)) return;
+            int32_t val1 = this->a;
+            Horizon::System::IO::Console::Log(std::string("Pulled value 1: ") + Horizon::horizon_to_string(val1));
+            if (Horizon::System::Async::delay(2, &this->_interrupt_ctx)) return;
+            int32_t val2 = this->a;
+            Horizon::System::IO::Console::Log(std::string("Pulled value 2: ") + Horizon::horizon_to_string(val2));
         });
     }
 };
 
 int main() {
-    auto u = new TestUnit();
-    u->wait();
-    u->kill();
-    delete u;
+    Source* source = new Source();
+    Consumer* consumer = new Consumer();
+    source->a.connect(&consumer->a);
+    if (Horizon::System::Async::delay(5, nullptr)) return 0;
+    Horizon::System::IO::Console::Log("Lazy test finished");
+    source->wait();
+    consumer->kill();
+    source->kill();
+    delete consumer;
+    delete source;
     return 0;
 }

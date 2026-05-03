@@ -17,6 +17,14 @@ function VariableDeclaration(name, varType, value, mutable = false, constant = f
     return { type: 'VariableDeclaration', name, varType, value, mutable, constant };
 }
 
+function InletDeclaration(name, varType) {
+    return { type: 'InletDeclaration', name, varType };
+}
+
+function OutletDeclaration(name, varType, value = null) {
+    return { type: 'OutletDeclaration', name, varType, value };
+}
+
 // ─── Assignment ─────────────────────────────────────────────────────
 
 function Assignment(target, operator, value) {
@@ -83,6 +91,18 @@ function InterpolatedStringLiteral(parts) {
     return { type: 'InterpolatedStringLiteral', parts };
 }
 
+function ListLiteral(elements) {
+    return { type: 'ListLiteral', elements };
+}
+
+function DictLiteral(pairs) {
+    return { type: 'DictLiteral', pairs };
+}
+
+function IndexAccess(object, index) {
+    return { type: 'IndexAccess', object, index };
+}
+
 // ─── Modules ────────────────────────────────────────────────────────
 
 function ModuleDeclaration(name) {
@@ -97,10 +117,11 @@ function ImportDeclaration(moduleName, imports = null) {
 
 // ─── Units ──────────────────────────────────────────────────────────
 
-const UnitDeclaration = (name, body) => ({
+const UnitDeclaration = (name, body, genericParams = []) => ({
     type: 'UnitDeclaration',
     name,
-    body
+    body,
+    genericParams
 });
 
 const MethodDeclaration = (name, parameters, returnType, body) => ({
@@ -142,6 +163,20 @@ const LoopStatement = (body) => ({
     body
 });
 
+const ConnectionStatement = (left, operator, right) => ({
+    type: 'ConnectionStatement',
+    left,
+    operator,
+    right
+});
+
+const OnUpdateStatement = (object, parameter, body) => ({
+    type: 'OnUpdateStatement',
+    object,
+    parameter,
+    body
+});
+
 function ReturnStatement(argument) {
     return { type: 'ReturnStatement', argument };
 }
@@ -153,8 +188,24 @@ const IfStatement = (test, consequent, alternate) => ({
     alternate
 });
 
-function NewExpression(callee, args) {
-    return { type: 'NewExpression', callee, args };
+const WhileStatement = (test, body) => ({
+    type: 'WhileStatement',
+    test,
+    body
+});
+
+const ForStatement = (init, test, update, body, isParallelRequested = false) => ({
+    type: 'ForStatement',
+    init,
+    test,
+    update,
+    body,
+    isParallelRequested,
+    isDataIndependent: null // To be filled by SemanticAnalyzer
+});
+
+function NewExpression(callee, args, genericArgs = []) {
+    return { type: 'NewExpression', callee, args, genericArgs };
 }
 
 const StateAccessExpression = () => ({
@@ -166,6 +217,9 @@ const GuardGotoStatement = (condition, target) => ({
     condition,
     target
 });
+
+const BreakStatement = () => ({ type: 'BreakStatement' });
+const ContinueStatement = () => ({ type: 'ContinueStatement' });
 
 // ─── Export ─────────────────────────────────────────────────────────
 
@@ -193,12 +247,23 @@ export {
     ConstructorDeclaration,
     BehaviorDeclaration,
     NamedBlockDeclaration,
-    GotoStatement,
-    LoopStatement,
-    ReturnStatement,
     IfStatement,
+    WhileStatement,
+    ForStatement,
+    LoopStatement,
+    GotoStatement,
+    ReturnStatement,
     UpdateExpression,
     NewExpression,
     StateAccessExpression,
-    GuardGotoStatement
+    GuardGotoStatement,
+    BreakStatement,
+    ContinueStatement,
+    ListLiteral,
+    DictLiteral,
+    IndexAccess,
+    InletDeclaration,
+    OutletDeclaration,
+    ConnectionStatement,
+    OnUpdateStatement
 };

@@ -1,0 +1,51 @@
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit Source {
+  outlet a:int32 = 0
+
+  .= Async.delay(1)
+  a = 32
+  .= Async.delay(1)
+  a = 64
+}
+
+unit SourcePrime {
+  outlet a:int32 = 0
+
+  behavior: {
+    .= Async.delay(1)
+    a = 32
+    .= Async.delay(1)
+    a = 64
+  }
+}
+
+
+unit Doubler {
+  inlet in_a:int32
+  outlet out_a:int32 = 0
+
+  in_a.onUpdate(newval:int32) {
+       out_a = newval * 2
+  }
+}
+
+unit Consumer {
+   inlet a:int32
+
+   a.onUpdate(value:int32) {
+         IO.Console.Log($" I got this value: {value}")
+   }
+}
+
+source:SourcePrime = new SourcePrime()
+doubler:Doubler = new Doubler()
+consumer:Consumer = new Consumer()
+
+doubler.in_a <- source.a
+consumer.a <- doubler.out_a
+
+// Keep main alive for a bit
+.= Async.delay(5)
+IO.Console.Log("Test finished")

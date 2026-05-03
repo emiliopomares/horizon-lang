@@ -95,19 +95,33 @@ The goal is to catch mistakes early rather than encoding them into the language 
 
 ## Development Workflow
 
-1. **Grammar changes** → run `npm run antlr` to regenerate parser.
+1. **Grammar changes** → run the internal Java runtime to regenerate the parser.
+   ```bash
+   ./.tools/java/bin/java -jar node_modules/antlr4ng-cli/antlr4-4.13.2-SNAPSHOT-complete.jar -Dlanguage=JavaScript -o src/parser grammar/HorizonLexer.g4
+   ./.tools/java/bin/java -jar node_modules/antlr4ng-cli/antlr4-4.13.2-SNAPSHOT-complete.jar -Dlanguage=JavaScript -visitor -no-listener -lib src/parser -o src/parser grammar/HorizonParser.g4
+   mv src/parser/grammar/*.js src/parser/
+   ```
 2. **Test** → run `npm test` to validate all features.
-3. **Try a .hz file** → run `node src/index.js run examples/hello.hz` (interpreter) or `node src/index.js build examples/hello.hz` (C++ transpiler).
+3. **Try a .hz file** → run `node src/index.js build examples/hello.hz` (C++ transpiler).
+
+## Tooling
+- **Java Runtime**: A portable Java 21 JRE is installed in `./.tools/java/` for ANTLR generation.
+- **ANTLR**: Uses `antlr4ng-cli` JAR for generating JavaScript parser/lexer.
 
 ## Phase 1 Focus
 
-The initial implementation covers:
-1. **Variable declarations** — `let`, `let mut`, `const` with type annotations and inference.
+The implementation covers:
+1. **Variable declarations** — `let`, `let mut`, `const` with type annotations.
 2. **Assignments** — `=`, `+=`, `-=`, etc.
 3. **Expressions** — arithmetic, string concatenation, comparisons, boolean logic.
 4. **Modules & imports** — `module`, `import`, `import { x } from y`.
-5. **Implicit modules** — `console.log()` available everywhere.
-6. **Top-level statements** — code outside functions executes directly.
+5. **Units (Active Objects)** — `unit Name { ... }` with `behavior` and `constructor`.
+6. **Concurrency** — `exclusive` and `parallel` behaviors running in background threads.
+7. **Templates (Generics)** — `unit MySwitch<T> { ... }` mapping to native C++ templates.
+8. **Flow Control** — `if/else if/else`, `while`, `for`, `loop`, `break`, `continue`.
+9. **Collections** — Lists `[T]` and Dictionaries `{K, V}` with Python-style syntax.
+10. **Inlets & Outlets** — Node-based reactive dataflow (`inlet`, `outlet`, `<-`, `->`, `.onUpdate`). Supports both Push and Lazy Pull models.
+11. **Top-level statements** — code outside functions executes directly.
 
 ## Adding a New Feature (Checklist)
 

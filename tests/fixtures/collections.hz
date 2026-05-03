@@ -1,0 +1,33 @@
+from Horizon.System import IO
+
+IO.Console.Log("--- Testing Lists ---")
+let mut a:[int32] = [10, 20, 30]
+IO.Console.Log($"Initial list: [{a[0]}, {a[1]}, {a[2]}]")
+
+a[1] = 42
+IO.Console.Log($"Modified list: [{a[0]}, {a[1]}, {a[2]}]")
+
+if (a.contains(42)) {
+    IO.Console.Log("List contains 42")
+} else {
+    IO.Console.Log("List does NOT contain 42")
+}
+
+if (a.contains(99)) {
+    IO.Console.Log("List contains 99")
+} else {
+    IO.Console.Log("List does NOT contain 99")
+}
+
+IO.Console.Log("--- Testing Dictionaries ---")
+let mut b:{string, int32} = {"age": 25, "score": 100}
+IO.Console.Log($"Age: {b["age"]}")
+
+b["age"] = 26
+IO.Console.Log($"Modified Age: {b["age"]}")
+
+let mut my_key:string = "score"
+IO.Console.Log($"Score via get: {b.get(my_key, 0)}")
+IO.Console.Log($"Missing via get: {b.get("missing", -1)}")
+
+IO.Console.Log("Collections test finished")

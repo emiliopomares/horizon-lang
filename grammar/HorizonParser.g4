@@ -21,7 +21,13 @@ statement
     | GOTO qualifiedName                            # StmtGoto
     | expression QUESTION GOTO qualifiedName        # StmtGuardGoto
     | loopStmt                                      # StmtLoop
+    | whileStmt                                     # StmtWhile
+    | forStmt                                       # StmtFor
     | ifStmt                                        # StmtIf
+    | BREAK                                         # StmtBreak
+    | CONTINUE                                      # StmtContinue
+    | expression (ARROW_LEFT | ARROW_RIGHT) expression     # StmtConnection
+    | expression DOT ON_UPDATE LPAREN parameter RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtOnUpdate
     | expression                                    # StmtExpression
     ;
 
@@ -32,6 +38,8 @@ declaration
     | IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
     | IDENT COLON type                                     # UninitializedDeclaration
     | IDENT AWAIT_ASSIGN expression                        # UntypedAwaitDeclaration
+    | INLET IDENT COLON type                               # InletDeclaration
+    | OUTLET IDENT COLON type (ASSIGN expression)?          # OutletDeclaration
     ;
 
 // ─── Return Statement ───────────────────────────────────────────────
@@ -41,7 +49,7 @@ returnStmt
 
 // ─── Unit Declaration ───────────────────────────────────────────────
 unitDecl
-    : UNIT IDENT LBRACE nl* (unitBodyElement nl*)* RBRACE
+    : UNIT IDENT (LT IDENT (COMMA IDENT)* GT)? LBRACE nl* (unitBodyElement nl*)* RBRACE
     ;
 
 unitBodyElement
@@ -68,7 +76,15 @@ loopStmt
     ;
 
 ifStmt
-    : IF LPAREN expression RPAREN LBRACE nl* (statement nl*)* RBRACE (nl* ELSE LBRACE nl* (statement nl*)* RBRACE)?
+    : IF LPAREN expression RPAREN LBRACE nl* (statement nl*)* RBRACE (nl* ELSE (ifStmt | LBRACE nl* (statement nl*)* RBRACE))?
+    ;
+
+whileStmt
+    : WHILE LPAREN expression RPAREN LBRACE nl* (statement nl*)* RBRACE
+    ;
+
+forStmt
+    : PARALLEL? FOR LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE
     ;
 
 methodDecl
@@ -86,7 +102,11 @@ parameter
 
 // ─── Assignment ─────────────────────────────────────────────────────
 assignment
-    : qualifiedName assignOp expression                    # AssignExpr
+    : (qualifiedName | indexAccess) assignOp expression    # AssignExpr
+    ;
+
+indexAccess
+    : expression LBRACKET expression RBRACKET
     ;
 
 assignOp
@@ -127,6 +147,9 @@ expression
     | AWAIT expression                                     # AwaitExpr
     | AWAIT_ASSIGN expression                              # AwaitAssignExpr
     | AWAIT LBRACE nl* expression (nl+ expression)* nl* RBRACE # AwaitParallelExpr
+    | expression LBRACKET expression RBRACKET              # IndexAccessExpr
+    | LBRACKET (expression (COMMA expression)*)? RBRACKET   # ListLiteral
+    | LBRACE (expression COLON expression (COMMA expression COLON expression)*)? RBRACE # DictLiteral
     | (MINUS | NOT) expression                             # UnaryExpr
     | expression (STAR | SLASH | PERCENT) expression       # MulDivExpr
     | expression (PLUS | MINUS) expression                 # AddSubExpr
@@ -141,7 +164,7 @@ expression
     | TRUE                                                 # TrueLitExpr
     | FALSE                                                # FalseLitExpr
     | NULL_LIT                                             # NullLitExpr
-    | NEW qualifiedName LPAREN argumentList? RPAREN        # NewExpr
+    | NEW qualifiedName (LT type (COMMA type)* GT)? LPAREN argumentList? RPAREN        # NewExpr
     | qualifiedName                                        # QualifiedNameExpr
     ;
 
@@ -173,5 +196,7 @@ type
     | VOID                                                 # VoidType
     | AUTO                                                 # AutoType
     | FUTURE LT type GT                                    # FutureType
+    | LBRACKET type RBRACKET                                # ListType
+    | LBRACE type COMMA type RBRACE                        # DictType
     | IDENT (LT type (COMMA type)* GT)?                    # NamedType
     ;

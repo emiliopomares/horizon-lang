@@ -51,6 +51,9 @@ STRUCT      : 'struct' ;
 ENUM        : 'enum' ;
 MATCH       : 'match' ;
 IN          : 'in' ;
+INLET       : 'inlet' | 'intlet' ;
+OUTLET      : 'outlet' ;
+ON_UPDATE   : 'onUpdate' ;
 
 // ─── Operators ──────────────────────────────────────────────────────
 PLUS        : '+' ;
@@ -87,8 +90,10 @@ RBRACKET    : ']' ;
 COMMA       : ',' ;
 DOT         : '.' ;
 COLON       : ':' ;
+SEMI        : ';' ;
 QUESTION    : '?' ;
-ARROW       : '->' ;
+ARROW_LEFT  : '<-' ;
+ARROW_RIGHT : '->' ;
 
 // ─── Literals ───────────────────────────────────────────────────────
 INTEGER_LIT : DIGIT+ ;

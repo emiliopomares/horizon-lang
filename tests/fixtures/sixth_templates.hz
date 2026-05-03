@@ -1,0 +1,31 @@
+from Horizon.System import IO
+
+unit MySwitch<T> {
+
+    data:T
+
+    constructor(data:T) {
+        this.data = data
+    }
+
+    printData() {
+        IO.Console.Log($"Data is {this.data}")
+    }
+
+    behavior: {
+        IO.Console.Log("Generic unit behavior running")
+        this.printData()
+    }
+}
+
+// Instantiate with int32
+s1:MySwitch<int32> = new MySwitch<int32>(data=42)
+s1.printData()
+
+// Instantiate with string
+s2:MySwitch<string> = new MySwitch<string>(data="Hello Templates!")
+s2.printData()
+
+from Horizon.System import Async
+.= Async.delay(1.0)
+IO.Console.Log("Template test finished")

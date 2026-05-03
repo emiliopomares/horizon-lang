@@ -12,6 +12,8 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitStmtDeclaration(ctx) { return this.visit(ctx.declaration()); }
+    visitStmtInlet(ctx) { return this.visit(ctx.inletDecl()); }
+    visitStmtOutlet(ctx) { return this.visit(ctx.outletDecl()); }
     visitStmtAssignment(ctx) { return this.visit(ctx.assignment()); }
     visitStmtModuleDecl(ctx) { return this.visit(ctx.moduleDecl()); }
     visitStmtImport(ctx) { return this.visit(ctx.importStmt()); }
@@ -20,6 +22,18 @@ class ASTBuilder extends HorizonParserVisitor {
     visitStmtGoto(ctx) { return AST.GotoStatement(ctx.qualifiedName().getText()); }
     visitStmtLoop(ctx) { return this.visit(ctx.loopStmt()); }
     visitStmtIf(ctx) { return this.visit(ctx.ifStmt()); }
+    visitStmtConnection(ctx) {
+        const left = this.visit(ctx.expression(0));
+        const operator = ctx.ARROW_LEFT() ? '<-' : '->';
+        const right = this.visit(ctx.expression(1));
+        return AST.ConnectionStatement(left, operator, right);
+    }
+    visitStmtOnUpdate(ctx) {
+        const object = this.visit(ctx.expression());
+        const parameter = this.visit(ctx.parameter());
+        const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        return AST.OnUpdateStatement(object, parameter, body);
+    }
     visitStmtExpression(ctx) { return this.visit(ctx.expression()); }
 
     visitLetDeclaration(ctx) {
@@ -37,6 +51,19 @@ class ASTBuilder extends HorizonParserVisitor {
         const varType = typeCtx ? this.visit(typeCtx) : 'auto';
         const value = this.visit(ctx.expression());
         return AST.VariableDeclaration(name, varType, value, false, true);
+    }
+
+    visitInletDeclaration(ctx) {
+        const name = ctx.IDENT().getText();
+        const varType = this.visit(ctx.type());
+        return AST.InletDeclaration(name, varType);
+    }
+
+    visitOutletDeclaration(ctx) {
+        const name = ctx.IDENT().getText();
+        const varType = this.visit(ctx.type());
+        const value = ctx.expression() ? this.visit(ctx.expression()) : null;
+        return AST.OutletDeclaration(name, varType, value);
     }
 
     visitTypedDeclaration(ctx) {
@@ -74,9 +101,17 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitUnitDecl(ctx) {
-        const name = ctx.IDENT().getText();
+        const name = ctx.IDENT(0).getText(); // The first IDENT is the unit name
+        const genericParams = [];
+        // If there are more than 1 IDENT, they are generic params if LT exists
+        if (ctx.LT()) {
+            const idents = ctx.IDENT();
+            for (let i = 1; i < idents.length; i++) {
+                genericParams.push(idents[i].getText());
+            }
+        }
         const bodyElements = ctx.unitBodyElement().map(e => this.visit(e));
-        return AST.UnitDeclaration(name, bodyElements);
+        return AST.UnitDeclaration(name, bodyElements, genericParams);
     }
 
     visitUnitBodyElement(ctx) {
@@ -121,38 +156,99 @@ class ASTBuilder extends HorizonParserVisitor {
             return AST.MethodDeclaration(name, parameters, returnType, body);
         }
     }
+    visitStmtIf(ctx) {
+        return this.visit(ctx.ifStmt());
+    }
+
+    visitStmtLoop(ctx) {
+        return this.visit(ctx.loopStmt());
+    }
 
     visitLoopStmt(ctx) {
         const stmts = ctx.statement().map(s => this.visit(s)).filter(Boolean);
         return AST.LoopStatement(stmts);
     }
-
     visitIfStmt(ctx) {
-        const test = this.visit(ctx.expression());
-        const consequentCtx = ctx.statement();
-        // Since there could be alternate statements, we need to split them based on LBRACE blocks.
-        // Actually, in the grammar: IF LPAREN expression RPAREN LBRACE (statement)* RBRACE (ELSE LBRACE (statement)* RBRACE)?
-        // ANTLR returns all statement() as a single array. 
-        // We can just visit them all, but wait, how do we distinguish consequent vs alternate?
-        // We should just use a safer parser rule for ifStmt, but for MVP let's assume they are mixed or better yet:
-        // Wait, I can get the statements by looking at the children of ctx.
+        const test = this.visit(ctx.expression(0));
         const consequent = [];
         const alternate = [];
         let inElse = false;
+        let foundFirstRBrace = false;
+
         for (let i = 0; i < ctx.getChildCount(); i++) {
-            const c = ctx.getChild(i);
-            if (c.getText() === 'else') {
-                inElse = true;
-            } else if (c.ruleIndex !== undefined) {
-                if (c.ruleIndex === HorizonParser.RULE_statement) {
-                    if (inElse) alternate.push(this.visit(c));
-                    else consequent.push(this.visit(c));
-                } else if (c.ruleIndex === HorizonParser.RULE_expression) {
-                    // test expression, skip
+            const child = ctx.getChild(i);
+            if (child.getText() === '}') {
+                if (!foundFirstRBrace) {
+                    foundFirstRBrace = true;
+                    continue;
+                }
+            }
+            if (!foundFirstRBrace) {
+                if (child.ruleIndex === HorizonParser.RULE_statement) {
+                    consequent.push(this.visit(child));
+                }
+            } else {
+                if (child.getText() === 'else') {
+                    inElse = true;
+                    continue;
+                }
+                if (inElse) {
+                    if (child.ruleIndex === HorizonParser.RULE_ifStmt) {
+                        return AST.IfStatement(test, consequent, [this.visit(child)]);
+                    } else if (child.ruleIndex === HorizonParser.RULE_statement) {
+                        alternate.push(this.visit(child));
+                    }
                 }
             }
         }
         return AST.IfStatement(test, consequent, alternate.length > 0 ? alternate : null);
+    }
+
+    visitStmtWhile(ctx) {
+        return this.visit(ctx.whileStmt());
+    }
+
+    visitWhileStmt(ctx) {
+        const test = this.visit(ctx.expression(0));
+        const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        return AST.WhileStatement(test, body);
+    }
+
+    visitStmtFor(ctx) {
+        return this.visit(ctx.forStmt());
+    }
+
+    visitStmtBreak(ctx) {
+        return AST.BreakStatement();
+    }
+
+    visitStmtContinue(ctx) {
+        return AST.ContinueStatement();
+    }
+
+    visitForStmt(ctx) {
+        let init = null;
+        let test = null;
+        let update = null;
+        let semiCount = 0;
+        const isParallelRequested = ctx.PARALLEL() != null;
+
+        for (let i = 2; i < ctx.getChildCount(); i++) {
+            const child = ctx.getChild(i);
+            const text = child.getText();
+            if (text === ';') {
+                semiCount++;
+                continue;
+            }
+            if (text === ')') break;
+
+            if (semiCount === 0) init = this.visit(child);
+            else if (semiCount === 1) test = this.visit(child);
+            else if (semiCount === 2) update = this.visit(child);
+        }
+
+        const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        return AST.ForStatement(init, test, update, body, isParallelRequested);
     }
 
     visitParameterList(ctx) {
@@ -167,10 +263,16 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitAssignExpr(ctx) {
-        const target = this.visit(ctx.qualifiedName());
+        const target = ctx.qualifiedName() ? this.visit(ctx.qualifiedName()) : this.visit(ctx.indexAccess());
         const operator = this.visit(ctx.assignOp());
         const value = this.visit(ctx.expression());
         return AST.Assignment(target, operator, value);
+    }
+
+    visitIndexAccess(ctx) {
+        const object = this.visit(ctx.expression(0));
+        const index = this.visit(ctx.expression(1));
+        return AST.IndexAccess(object, index);
     }
 
     visitAssignOp(ctx) {
@@ -299,9 +401,10 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitNewExpr(ctx) {
         const callee = this.visit(ctx.qualifiedName());
+        const genericArgs = ctx.type() ? ctx.type().map(t => this.visit(t)) : [];
         const argsCtx = ctx.argumentList();
         const args = argsCtx ? this.visit(argsCtx) : [];
-        return AST.NewExpression(callee, args);
+        return AST.NewExpression(callee, args, genericArgs);
     }
 
     visitArgumentList(ctx) {
@@ -328,6 +431,26 @@ class ASTBuilder extends HorizonParserVisitor {
     visitAwaitParallelExpr(ctx) {
         const expressions = ctx.expression().map(e => this.visit(e));
         return AST.AwaitParallelExpression(expressions);
+    }
+
+    visitIndexAccessExpr(ctx) {
+        const object = this.visit(ctx.expression(0));
+        const index = this.visit(ctx.expression(1));
+        return AST.IndexAccess(object, index);
+    }
+
+    visitListLiteral(ctx) {
+        const elements = ctx.expression().map(e => this.visit(e));
+        return AST.ListLiteral(elements);
+    }
+
+    visitDictLiteral(ctx) {
+        const pairs = [];
+        const exprs = ctx.expression();
+        for (let i = 0; i < exprs.length; i += 2) {
+            pairs.push({ key: this.visit(exprs[i]), value: this.visit(exprs[i+1]) });
+        }
+        return AST.DictLiteral(pairs);
     }
 
     visitUnaryExpr(ctx) {
@@ -380,6 +503,14 @@ class ASTBuilder extends HorizonParserVisitor {
     
     visitFutureType(ctx) {
         return `Future<${this.visit(ctx.type())}>`;
+    }
+
+    visitListType(ctx) {
+        return `[${this.visit(ctx.type())}]`;
+    }
+
+    visitDictType(ctx) {
+        return `{${this.visit(ctx.type(0))}, ${this.visit(ctx.type(1))}}`;
     }
 
     visitNamedType(ctx) {

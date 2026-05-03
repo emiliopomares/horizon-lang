@@ -1,0 +1,14 @@
+from Horizon.System import IO
+
+IO.Console.Log("--- Testing Independent Loop ---")
+parallel for (let mut i:int32 = 0; i < 5; i++) {
+    let mut local_x:int32 = i * 2
+    IO.Console.Log($"i is {i}, local_x is {local_x}")
+}
+
+IO.Console.Log("--- Testing Dependent Loop ---")
+let mut shared_sum:int32 = 0
+parallel for (let mut j:int32 = 0; j < 5; j++) {
+    shared_sum = shared_sum + j
+    IO.Console.Log($"j is {j}, shared_sum is {shared_sum}")
+}

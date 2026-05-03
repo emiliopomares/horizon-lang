@@ -1,0 +1,39 @@
+from Horizon.System import IO
+
+let mut x:int32 = 10
+
+IO.Console.Log("--- Testing While ---")
+while (x > 0) {
+    IO.Console.Log($"x is {x}")
+    x = x - 1
+}
+
+IO.Console.Log("--- Testing For ---")
+for (let mut i:int32 = 0; i < 5; i++) {
+    IO.Console.Log($"i is {i}")
+}
+
+IO.Console.Log("--- Testing If/Else If/Else ---")
+let mut score:int32 = 85
+if (score >= 90) {
+    IO.Console.Log("Grade: A")
+} else if (score >= 80) {
+    IO.Console.Log("Grade: B")
+} else if (score >= 70) {
+    IO.Console.Log("Grade: C")
+} else {
+    IO.Console.Log("Grade: D")
+}
+
+IO.Console.Log("--- Testing Loop with Break ---")
+let mut count:int32 = 0
+loop {
+    if (count == 3) {
+        IO.Console.Log("Breaking loop")
+        break
+    }
+    IO.Console.Log($"count is {count}")
+    count = count + 1
+}
+
+IO.Console.Log("Flow control test finished")
