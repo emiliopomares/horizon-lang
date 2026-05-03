@@ -2,15 +2,20 @@
 
 from Horizon.System import IO
 from Horizon.System import Async
+from Horizon.System.Id import getLocalApp
 
 unit Runner {
     // Event handler – gets called when a sawCat event is received
-    sawCat(cat_name:string) {
-        IO.Console.Log($"[Runner ${this.uuid}] Saw cat: {cat_name}")
+    sawCat(cat_name:string, source_uuid:string) {
+        IO.Console.Log($"[Runner ${this.uuid}] Saw cat: {cat_name}, told by {source_uuid}")
     }
 }
 
 unit Main {
+    local_id:string = ""
+    constructor() {
+        this.local_id = getLocalApp().uuid
+    }
     behavior {
         // instantiate three runners
         r1:Runner = new Runner()
@@ -23,7 +28,7 @@ unit Main {
             key:char .= IO.ReadKey()
             IO.Console.Log("Broadcasting...")
             // broadcast the event to all Runner instances across the network
-            Runner.*^sawCat("felix")
+            Runner.*^sawCat("felix", local_id)
         }
     }
 }
