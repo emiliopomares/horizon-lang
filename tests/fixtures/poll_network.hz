@@ -13,6 +13,9 @@ unit Poller {
             for app in apps {
                 IO.Console.Log($"  - {app.id} ({app.uuid}) @ {app.ports}")
             }
+            if (apps.length > 0) {
+                IO.Console.Log($"  - {apps[0].id} ({apps[0].uuid}) @ {apps[0].ports}")
+            }
         }
     }
 }

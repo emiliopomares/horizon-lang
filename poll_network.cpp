@@ -35,6 +35,12 @@ public:
                 if (Horizon::System::Async::delay(2, &this->_interrupt_ctx)) return;
                 auto apps = Horizon::System::Distributed::getNetworkApps();
                 Horizon::System::IO::Console::Log(std::string("[Poller] Discovered ") + Horizon::horizon_to_string(apps.size()) + std::string(" other apps:"));
+                for (auto& app : apps) {
+                    Horizon::System::IO::Console::Log(std::string("  - ") + Horizon::horizon_to_string(app->id) + std::string(" (") + Horizon::horizon_to_string(app->uuid) + std::string(") @ ") + Horizon::horizon_to_string(app->ports));
+                };
+                if (apps.size() > 0) {
+                    Horizon::System::IO::Console::Log(std::string("  - ") + Horizon::horizon_to_string(apps[0]->id) + std::string(" (") + Horizon::horizon_to_string(apps[0]->uuid) + std::string(") @ ") + Horizon::horizon_to_string(apps[0]->ports));
+                };
             };
         });
     }
@@ -51,5 +57,6 @@ int main() {
     p->wait();
     p->kill();
     delete p;
+    Horizon::System::Distributed::Node::get().stop();
     return 0;
 }
