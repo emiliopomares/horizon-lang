@@ -161,8 +161,7 @@ namespace Horizon {
                     std::lock_guard<std::mutex> lock(_mtx);
                     _connections.push_back(inlet);
                     inlet->_connectedOutlet = this;
-                    // Initial propagation (for push)
-                    inlet->setValue(_value);
+                    // Initial propagation removed to ensure only explicit assignments trigger updates
                 }
 
                 Outlet& operator=(const T& newVal) {
@@ -178,6 +177,7 @@ namespace Horizon {
                     return _value;
                 }
             };
+
         }
     }
 
@@ -572,5 +572,24 @@ namespace Horizon {
     inline std::string horizon_to_string(const System::Distributed::AppDescriptorPtr& val) {
         if (!val) return "null";
         return horizon_to_string(*val);
+    }
+}
+
+namespace Horizon {
+    namespace System {
+        namespace Dataflow {
+            template<typename T>
+            class RemoteOutlet : public Outlet<T> {
+                std::string unitName;
+                std::string outletName;
+            public:
+                RemoteOutlet(std::string u, std::string o) : unitName(u), outletName(o) {}
+                RemoteOutlet& operator=(const T& newVal) {
+                    Outlet<T>::operator=(newVal);
+                    Horizon::System::Distributed::Node::get().sendBroadcast(unitName, outletName, Horizon::horizon_to_string(newVal));
+                    return *this;
+                }
+            };
+        }
     }
 }

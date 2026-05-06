@@ -17,6 +17,7 @@ statement
     | moduleDecl                                    # StmtModuleDecl
     | importStmt                                    # StmtImport
     | unitDecl                                      # StmtUnitDecl
+    | interfaceDecl                                 # StmtInterfaceDecl
     | returnStmt                                    # StmtReturn
     | GOTO qualifiedName                            # StmtGoto
     | expression QUESTION GOTO qualifiedName        # StmtGuardGoto
@@ -49,8 +50,8 @@ declaration
     | IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
     | IDENT COLON type                                     # UninitializedDeclaration
     | IDENT AWAIT_ASSIGN expression                        # UntypedAwaitDeclaration
-    | INLET IDENT COLON type                               # InletDeclaration
-    | OUTLET IDENT COLON type (ASSIGN expression)?          # OutletDeclaration
+    | visibility? INLET IDENT COLON type                    # InletDeclaration
+    | visibility? OUTLET IDENT COLON type (ASSIGN expression)? # OutletDeclaration
     ;
 
 // ─── Return Statement ───────────────────────────────────────────────
@@ -58,9 +59,17 @@ returnStmt
     : RETURN expression?
     ;
 
-// ─── Unit Declaration ───────────────────────────────────────────────
+// ─── Unit and Interface Declaration ──────────────────────────────────
 unitDecl
-    : UNIT IDENT (LT IDENT (COMMA IDENT)* GT)? LBRACE nl* (unitBodyElement nl*)* RBRACE
+    : UNIT IDENT (LT IDENT (COMMA IDENT)* GT)? (COLON IDENT (COMMA IDENT)*)? LBRACE nl* (unitBodyElement nl*)* RBRACE
+    ;
+
+interfaceDecl
+    : INTERFACE IDENT LBRACE nl* (interfaceMethodDecl nl*)* RBRACE
+    ;
+
+interfaceMethodDecl
+    : visibility? IDENT LPAREN parameterList? RPAREN (COLON type)?
     ;
 
 unitBodyElement
@@ -100,8 +109,13 @@ forStmt
     ;
 
 methodDecl
-    : IDENT LPAREN parameterList? RPAREN (COLON type)? LBRACE nl* (statement nl*)* RBRACE
-    | CONSTRUCTOR LPAREN parameterList? RPAREN LBRACE nl* (statement nl*)* RBRACE
+    : visibility? OVERRIDE? IDENT LPAREN parameterList? RPAREN (COLON type)? LBRACE nl* (statement nl*)* RBRACE
+    | visibility? CONSTRUCTOR LPAREN parameterList? RPAREN LBRACE nl* (statement nl*)* RBRACE
+    ;
+
+visibility
+    : PLUS
+    | MINUS
     ;
 
 parameterList

@@ -1,0 +1,45 @@
+#meta = { appid = "com.axioma.visibility" }
+
+from Horizon.System import IO
+
+unit Target {
+    +remoteMethod(val:int32) {
+        IO.Console.Log($"[Target] Remote method called with {val}")
+    }
+
+    publicMethod(val:int32) {
+        IO.Console.Log($"[Target] Public method called with {val}")
+    }
+
+    -privateMethod() {
+        IO.Console.Log("[Target] Private method called")
+    }
+
+    // This method has a signature mismatch if called with string
+    +typedMethod(n:int32) {
+        IO.Console.Log($"[Target] Typed method called with {n}")
+    }
+}
+
+unit Main {
+    behavior {
+        t:Target = new Target()
+        
+        IO.Console.Log("Broadcasting to remoteMethod (should succeed)...")
+        Target.*^remoteMethod(123)
+        
+        IO.Console.Log("Broadcasting to publicMethod (should be ignored)...")
+        Target.*^publicMethod(456)
+        
+        IO.Console.Log("Broadcasting to privateMethod (should be ignored)...")
+        Target.*^privateMethod()
+
+        IO.Console.Log("Broadcasting to typedMethod with string (should be ignored due to conversion fail)...")
+        Target.*^typedMethod("hello")
+
+        IO.Console.Log("Broadcasting to typedMethod with wrong arg count (should be ignored)...")
+        Target.*^typedMethod(1, 2)
+    }
+}
+
+m:Main = new Main()

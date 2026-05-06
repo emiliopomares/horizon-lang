@@ -84,10 +84,12 @@ class CppEmitter {
         if (!node) return '';
         switch (node.type) {
             case 'Program': {
-                const topLevelDecls = node.statements.filter(s => s.type === 'UnitDeclaration' || s.type === 'ImportDeclaration');
-                const mainStmts = node.statements.filter(s => s.type !== 'UnitDeclaration' && s.type !== 'ImportDeclaration');
-                // Collect known unit class names for detecting heap allocations
-                const unitNames = new Set(node.statements.filter(s => s.type === 'UnitDeclaration').map(s => s.name));
+                const topLevelDecls = node.statements.filter(s => s.type === 'UnitDeclaration' || s.type === 'ImportDeclaration' || s.type === 'InterfaceDeclaration');
+                const mainStmts = node.statements.filter(s => s.type !== 'UnitDeclaration' && s.type !== 'ImportDeclaration' && s.type !== 'InterfaceDeclaration');
+                // Collect known unit class names for detecting heap allocations and singletons
+                this.unitNames = new Set(node.statements.filter(s => s.type === 'UnitDeclaration').map(s => s.name));
+                this.interfaceNames = new Set(node.statements.filter(s => s.type === 'InterfaceDeclaration').map(s => s.name));
+                const unitNames = this.unitNames;
                 
                 for (const decl of topLevelDecls) {
                     this.visit(decl);
@@ -174,68 +176,143 @@ class CppEmitter {
             case 'ModuleDeclaration': {
                 return '';
             }
+            case 'InterfaceDeclaration': {
+                this.output += `class ${node.name} {\n`;
+                this.output += `public:\n`;
+                this.indentLevel++;
+                for (const m of node.methods) {
+                    const params = m.parameters.map(p => `${this.mapType(p.type)} ${p.name}`).join(', ');
+                    const retType = this.mapType(m.returnType);
+                    this.output += this.indent() + `virtual ${retType} ${m.name}(${params}) = 0;\n`;
+                }
+                this.output += this.indent() + `virtual ~${node.name}() = default;\n`;
+                this.indentLevel--;
+                this.output += `};\n\n`;
+                return '';
+            }
             case 'UnitDeclaration': {
                 this.currentUnitName = node.name;
                 this.currentGenericParams = new Set(node.genericParams || []);
                 if (node.genericParams && node.genericParams.length > 0) {
                     this.output += `template <${node.genericParams.map(p => `typename ${p}`).join(', ')}>\n`;
                 }
-                this.output += `class ${node.name} : public Horizon::System::Distributed::BaseUnit {\n`;
+                // Build inheritance list
+                let bases = [];
+                let hasParentUnit = false;
+                for (const baseName of (node.baseTypes || [])) {
+                    if (this.interfaceNames && this.interfaceNames.has(baseName)) {
+                        bases.push(`public ${baseName}`);
+                    } else {
+                        // Parent unit — inherit from it instead of BaseUnit
+                        bases.push(`public ${baseName}`);
+                        hasParentUnit = true;
+                    }
+                }
+                if (!hasParentUnit) {
+                    bases.unshift('public Horizon::System::Distributed::BaseUnit');
+                }
+                this.output += `class ${node.name} : ${bases.join(', ')} {\n`;
                 this.output += `public:\n`;
                 this.indentLevel++;
-                this.output += this.indent() + `std::atomic<bool> _is_killed{false};\n`;
-                this.output += this.indent() + `Horizon::System::InterruptContext _interrupt_ctx;\n`;
-                this.output += this.indent() + `std::vector<std::thread> _threads;\n`;
-                this.output += this.indent() + `void wait() {\n`;
+
+                if (!hasParentUnit) {
+                    this.output += this.indent() + `std::atomic<bool> _is_killed{false};\n`;
+                    this.output += this.indent() + `bool _is_singleton = false;\n`;
+                    this.output += this.indent() + `Horizon::System::InterruptContext _interrupt_ctx;\n`;
+                    this.output += this.indent() + `std::vector<std::thread> _threads;\n`;
+                }
+                
+                this.output += this.indent() + `static ${node.name}* instance() {\n`;
                 this.indentLevel++;
-                this.output += this.indent() + `for (auto& t : _threads) { if (t.joinable()) t.join(); }\n`;
+                this.output += this.indent() + `static ${node.name}* inst = []() {\n`;
+                this.indentLevel++;
+                this.output += this.indent() + `auto u = new ${node.name}();\n`;
+                this.output += this.indent() + `u->_is_singleton = true;\n`;
+                this.output += this.indent() + `return u;\n`;
+                this.indentLevel--;
+                this.output += this.indent() + `}();\n`;
+                this.output += this.indent() + `return inst;\n`;
                 this.indentLevel--;
                 this.output += this.indent() + `}\n`;
-                this.output += this.indent() + `void kill() {\n`;
-                this.indentLevel++;
-                this.output += this.indent() + `if (_is_killed) return;\n`;
-                this.output += this.indent() + `_is_killed = true;\n`;
-                this.output += this.indent() + `_interrupt_ctx.interrupt_all();\n`;
-                this.output += this.indent() + `Horizon::System::Distributed::Registry::get().unregisterInstance(this);\n`;
-                this.output += this.indent() + `auto self_id = std::this_thread::get_id();\n`;
-                this.output += this.indent() + `for (auto& t : _threads) {\n`;
-                this.indentLevel++;
-                this.output += this.indent() + `if (t.joinable() && t.get_id() != self_id) t.join();\n`;
-                this.output += this.indent() + `else if (t.joinable()) t.detach();\n`;
-                this.indentLevel--;
-                this.output += this.indent() + `}\n`;
-                this.indentLevel--;
-                this.output += this.indent() + `}\n`;
+                
+                if (!hasParentUnit) {
+                    this.output += this.indent() + `void wait() {\n`;
+                    this.indentLevel++;
+                    this.output += this.indent() + `for (auto& t : _threads) { if (t.joinable()) t.join(); }\n`;
+                    this.indentLevel--;
+                    this.output += this.indent() + `}\n`;
+                    
+                    this.output += this.indent() + `void kill() {\n`;
+                    this.indentLevel++;
+                    this.output += this.indent() + `if (_is_killed) return;\n`;
+                    this.output += this.indent() + `_is_killed = true;\n`;
+                    this.output += this.indent() + `_interrupt_ctx.interrupt_all();\n`;
+                    this.output += this.indent() + `Horizon::System::Distributed::Registry::get().unregisterInstance(this);\n`;
+                    this.output += this.indent() + `auto self_id = std::this_thread::get_id();\n`;
+                    this.output += this.indent() + `for (auto& t : _threads) {\n`;
+                    this.indentLevel++;
+                    this.output += this.indent() + `if (t.joinable() && t.get_id() != self_id) t.join();\n`;
+                    this.output += this.indent() + `else if (t.joinable()) t.detach();\n`;
+                    this.indentLevel--;
+                    this.output += this.indent() + `}\n`;
+                    this.indentLevel--;
+                    this.output += this.indent() + `}\n`;
+                }
                 
                 this.output += this.indent() + `void dispatchNotify(const std::string& method, const std::string& payload) override {\n`;
                 this.indentLevel++;
                 this.output += this.indent() + `auto args = Horizon::horizon_split(payload, ',');\n`;
-                const unitMethods = node.body.filter(e => e.type === 'MethodDeclaration');
-                for (const m of unitMethods) {
+                const remoteMethods = node.body.filter(e => e.type === 'MethodDeclaration' && e.visibility === 'remote');
+                for (const m of remoteMethods) {
                     this.output += this.indent() + `if (method == "${m.name}") {\n`;
                     this.indentLevel++;
+                    this.output += this.indent() + `if (args.size() != ${m.parameters.length}) return; // Argument count mismatch\n`;
                     
+                    this.output += this.indent() + `try {\n`;
+                    this.indentLevel++;
                     let callArgs = [];
                     for (let i = 0; i < m.parameters.length; i++) {
                         let param = m.parameters[i];
-                        let argExpr = `(args.size() > ${i} ? args[${i}] : "")`;
                         if (param.type === 'int32') {
-                            callArgs.push(`(args.size() > ${i} ? std::stoi(args[${i}]) : 0)`);
+                            callArgs.push(`std::stoi(args[${i}])`);
+                        } else if (param.type === 'float32') {
+                            callArgs.push(`std::stof(args[${i}])`);
                         } else if (param.type === 'char') {
-                            callArgs.push(`(args.size() > ${i} && !args[${i}].empty() ? args[${i}][0] : '\\0')`);
+                            callArgs.push(`(!args[${i}].empty() ? args[${i}][0] : '\\0')`);
+                        } else if (param.type === 'bool') {
+                            callArgs.push(`(args[${i}] == "true")`);
                         } else {
-                            callArgs.push(argExpr);
+                            callArgs.push(`args[${i}]`);
                         }
                     }
                     
                     this.output += this.indent() + `this->${m.name}(${callArgs.join(', ')});\n`;
                     this.output += this.indent() + `return;\n`;
                     this.indentLevel--;
+                    this.output += this.indent() + `} catch (...) { return; } // Conversion failure\n`;
+                    this.indentLevel--;
+                    this.output += this.indent() + `}\n`;
+                }
+                const remoteInlets = node.body.filter(e => e.type === 'InletDeclaration' && e.visibility === 'remote');
+                for (const inlet of remoteInlets) {
+                    this.output += this.indent() + `if (method == "${inlet.name}") {\n`;
+                    this.indentLevel++;
+                    this.output += this.indent() + `try {\n`;
+                    this.indentLevel++;
+                    let type = this.mapType(inlet.varType);
+                    let conversion = type === 'int32_t' ? `std::stoi(payload)` : (type === 'float' ? `std::stof(payload)` : `payload`);
+                    this.output += this.indent() + `this->${inlet.name}.setValue(${conversion});\n`;
+                    this.output += this.indent() + `return;\n`;
+                    this.indentLevel--;
+                    this.output += this.indent() + `} catch (...) { return; }\n`;
+                    this.indentLevel--;
                     this.output += this.indent() + `}\n`;
                 }
                 this.output += this.indent() + `}\n`;
                 this.indentLevel--;
-                this.output += this.indent() + `~${node.name}() { kill(); }\n`;
+                if (!hasParentUnit) {
+                    this.output += this.indent() + `~${node.name}() { kill(); }\n`;
+                }
                 
                 const props = node.body.filter(e => e.type === 'VariableDeclaration' || e.type === 'InletDeclaration' || e.type === 'OutletDeclaration');
                 // Track unit member variable names for this-> prefixing in lambdas
@@ -289,26 +366,53 @@ class CppEmitter {
                 }
 
                 const constructor = node.body.find(e => e.type === 'ConstructorDeclaration');
+                this._currentInitStmts = initStmts;
+                // Determine the parent constructor target
+                const parentUnit = (node.baseTypes || []).find(b => !this.interfaceNames || !this.interfaceNames.has(b));
+                this._currentParentUnit = parentUnit || null;
+                const parentCtor = parentUnit || 'BaseUnit';
 
                 if (constructor) {
                     this.output += this.indent() + this.visit(constructor) + '\n';
                 } else {
-                    this.output += this.indent() + `${node.name}() : BaseUnit("${node.name}") {\n`;
+                    this.output += this.indent() + `${node.name}() : ${parentCtor}("${node.name}") {\n`;
                     this.indentLevel++;
                     this.output += this.indent() + `Horizon::System::Distributed::Registry::get().registerInstance(this);\n`;
                     for (const stmt of initStmts) {
                         let s = this.visit(stmt);
                         if (s) this.output += this.indent() + s + ';\n';
                     }
-                    this.output += this.emitBehaviors();
+                    // Behaviors moved to _start_behavior()
                     this.indentLevel--;
                     this.output += this.indent() + `}\n`;
                 }
 
-                const methods = node.body.filter(e => e.type === 'MethodDeclaration');
-                for (const method of methods) {
-                    this.output += this.indent() + this.visit(method) + '\n';
+                const publicMethods = node.body.filter(e => e.type === 'MethodDeclaration' && e.visibility !== 'private');
+                const privateMethods = node.body.filter(e => e.type === 'MethodDeclaration' && e.visibility === 'private');
+
+                if (publicMethods.length > 0) {
+                    this.output += this.indent() + `// Public & Remote Methods\n`;
+                    for (const method of publicMethods) {
+                        this.output += this.indent() + this.visit(method) + '\n';
+                    }
                 }
+
+                if (privateMethods.length > 0) {
+                    this.output += `private:\n`;
+                    this.output += this.indent() + `// Private Methods\n`;
+                    for (const method of privateMethods) {
+                        this.output += this.indent() + this.visit(method) + '\n';
+                    }
+                }
+
+                this.output += `public:\n`;
+                this.output += this.indent() + `${node.name}* _start_behavior() {\n`;
+                this.indentLevel++;
+                this.output += this.indent() + `if (_is_singleton) return this;\n`;
+                this.output += this.emitBehaviors();
+                this.output += this.indent() + `return this;\n`;
+                this.indentLevel--;
+                this.output += this.indent() + `}\n`;
 
                 this.indentLevel--;
                 this.output += `};\n\n`;
@@ -319,20 +423,26 @@ class CppEmitter {
             }
             case 'ConstructorDeclaration': {
                 const params = node.parameters.map(p => {
-                    return `${this.mapType(p.type)} ${p.name}`;
+                    return `${this.mapType(p.type)} ${p.name} = {}`;
                 }).join(', ');
                 // Add parameters to declaredVars so they shadow member vars
                 const savedDeclaredVars = new Set(this.declaredVars);
                 for (const p of node.parameters) {
                     this.declaredVars.add(p.name);
                 }
-                let code = `${this.currentUnitName}(${params}) : BaseUnit("${this.currentUnitName}") {\n`;
+                const parentCtor = this._currentParentUnit || 'BaseUnit';
+                let code = `${this.currentUnitName}(${params}) : ${parentCtor}("${this.currentUnitName}") {\n`;
                 this.indentLevel++;
-                this.output += this.indent() + `Horizon::System::Distributed::Registry::get().registerInstance(this);\n`;
+                code += this.indent() + `Horizon::System::Distributed::Registry::get().registerInstance(this);\n`;
+                // Emit standalone unit statements (connections, onUpdate)
+                for (const stmt of this._currentInitStmts || []) {
+                    let s = this.visit(stmt);
+                    if (s) code += this.indent() + s + ';\n';
+                }
                 for (const stmt of node.body) {
                     code += this.indent() + this.visit(stmt) + ';\n';
                 }
-                code += this.emitBehaviors();
+                // Behaviors moved to _start_behavior()
                 this.indentLevel--;
                 code += this.indent() + `}`;
                 // Restore declaredVars (remove constructor params)
@@ -348,7 +458,9 @@ class CppEmitter {
                 for (const p of node.parameters) {
                     this.declaredVars.add(p.name);
                 }
-                let code = `${this.mapType(node.returnType)} ${node.name}(${params}) {\n`;
+                const overrideStr = node.isOverride ? ' override' : '';
+                const virtualStr = this.currentUnitName ? 'virtual ' : '';
+                let code = `${virtualStr}${this.mapType(node.returnType)} ${node.name}(${params})${overrideStr} {\n`;
                 this.indentLevel++;
                 for (const stmt of node.body) {
                     let s = this.visit(stmt);
@@ -358,6 +470,12 @@ class CppEmitter {
                 code += this.indent() + `}`;
                 this.declaredVars = savedMethodVars;
                 return code;
+            }
+            case 'ReturnStatement': {
+                if (node.argument) {
+                    return `return ${this.visit(node.argument)}`;
+                }
+                return `return`;
             }
             case 'LoopStatement': {
                 // Use _is_killed check if we're inside a unit behavior context
@@ -498,9 +616,13 @@ class CppEmitter {
                 return `${typeStr} ${node.name}`;
             }
             case 'OutletDeclaration': {
-                let typeStr = `Horizon::System::Dataflow::Outlet<${this.mapType(node.varType)}>`;
+                let typeStr = node.visibility === 'remote' 
+                    ? `Horizon::System::Dataflow::RemoteOutlet<${this.mapType(node.varType)}>`
+                    : `Horizon::System::Dataflow::Outlet<${this.mapType(node.varType)}>`;
                 this.declaredVars.add(node.name);
-                let init = node.value ? `{${this.visit(node.value)}}` : '';
+                let init = node.visibility === 'remote' 
+                    ? `{"${this.currentUnitName}", "${node.name}"}`
+                    : (node.value ? `{${this.visit(node.value)}}` : '');
                 return `${typeStr} ${node.name}${init}`;
             }
             case 'ConnectionStatement': {
@@ -553,7 +675,7 @@ class CppEmitter {
                     ? `<${node.genericArgs.map(arg => this.mapType(arg)).join(', ')}>` 
                     : '';
                 let argsStr = node.args.map(arg => this.visit(arg.value)).join(', ');
-                return `new ${calleeStr}${genericArgsStr}(${argsStr})`;
+                return `((new ${calleeStr}${genericArgsStr}(${argsStr}))->_start_behavior())`;
             }
             case 'FunctionCall': {
                 // Check for collection methods
@@ -614,6 +736,10 @@ class CppEmitter {
                 const resolved = ModuleRegistry.resolveCppNamespace(objStr);
                 if (resolved) {
                     return `${resolved}::${node.member}`;
+                }
+                // Check if the object is an implicit unit singleton
+                if (node.object.type === 'Identifier' && this.unitNames && this.unitNames.has(node.object.name) && !this.declaredVars.has(node.object.name)) {
+                    return `${node.object.name}::instance()->${node.member}`;
                 }
 
                 if (node.member === 'length') {

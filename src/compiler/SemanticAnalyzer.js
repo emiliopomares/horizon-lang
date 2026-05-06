@@ -3,6 +3,7 @@ import { SemanticError } from './errors.js';
 class SemanticAnalyzer {
     constructor() {
         this.units = new Map();
+        this.interfaces = new Map();
         this.fileScopes = new Map();
     }
 
@@ -12,16 +13,24 @@ class SemanticAnalyzer {
         // Pass 0: Build Global File Scopes
         this.buildFileScopes(ast.statements);
 
+        // Pass 0.5: Collect interfaces
+        for (const stmt of ast.statements) {
+            if (stmt.type === 'InterfaceDeclaration') {
+                this.interfaces.set(stmt.name, stmt);
+            }
+        }
+
         // Pass 1: Build State Trees & Check Units
         for (const stmt of ast.statements) {
             if (stmt.type === 'UnitDeclaration') {
                 this.analyzeUnit(stmt);
+                this.checkInheritance(stmt);
             }
         }
 
         // Pass 2: Check global statements outside units (e.g. `r:RunMe = new RunMe()`)
         for (const stmt of ast.statements) {
-            if (stmt.type !== 'UnitDeclaration' && stmt.type !== 'ImportDeclaration') {
+            if (stmt.type !== 'UnitDeclaration' && stmt.type !== 'ImportDeclaration' && stmt.type !== 'InterfaceDeclaration') {
                 const rootLexicalScope = { symbols: this.fileScopes.get(stmt._sourceFile) || new Set(), parent: null };
                 this.checkNode(stmt, {
                     unitName: null,
@@ -35,6 +44,52 @@ class SemanticAnalyzer {
         }
     }
 
+    checkInheritance(unit) {
+        if (!unit.baseTypes || unit.baseTypes.length === 0) return;
+
+        // Collect method signatures from all base types (parent unit + interfaces)
+        const inheritedMethods = new Map(); // methodName -> { from, params, returnType }
+        let parentUnitCount = 0;
+
+        for (const baseName of unit.baseTypes) {
+            if (this.interfaces.has(baseName)) {
+                const iface = this.interfaces.get(baseName);
+                for (const m of iface.methods) {
+                    inheritedMethods.set(m.name, { from: baseName, params: m.parameters, returnType: m.returnType });
+                }
+            } else {
+                // It's a parent unit
+                parentUnitCount++;
+                if (parentUnitCount > 1) {
+                    console.warn(`[horizon] Warning: Unit '${unit.name}' inherits from multiple units. Only single-parent inheritance is supported.`);
+                }
+                // Collect parent unit methods for override checking
+                const parentUnit = this.findUnit(baseName);
+                if (parentUnit) {
+                    const parentMethods = parentUnit.body.filter(e => e.type === 'MethodDeclaration');
+                    for (const m of parentMethods) {
+                        inheritedMethods.set(m.name, { from: baseName, params: m.parameters, returnType: m.returnType });
+                    }
+                }
+            }
+        }
+
+        // Check unit's methods against inherited signatures
+        const unitMethods = unit.body.filter(e => e.type === 'MethodDeclaration');
+        for (const m of unitMethods) {
+            if (inheritedMethods.has(m.name)) {
+                if (!m.isOverride) {
+                    console.warn(`[horizon] Warning: Method '${m.name}' in unit '${unit.name}' overrides '${inheritedMethods.get(m.name).from}.${m.name}' but is missing the 'override' keyword.`);
+                }
+            }
+        }
+    }
+
+    findUnit(name) {
+        // Search for unit declaration in registered units
+        return this.units.get(name)?.node || null;
+    }
+
     buildFileScopes(statements) {
         // Collect all declared units per file
         for (const stmt of statements) {
@@ -44,6 +99,9 @@ class SemanticAnalyzer {
             const fileScope = this.fileScopes.get(stmt._sourceFile);
             
             if (stmt.type === 'UnitDeclaration') {
+                fileScope.add(stmt.name);
+            }
+            if (stmt.type === 'InterfaceDeclaration') {
                 fileScope.add(stmt.name);
             }
             if (stmt.type === 'VariableDeclaration') {
@@ -115,8 +173,7 @@ class SemanticAnalyzer {
             }
         }
 
-        this.units.set(unit.name, threads);
-
+        this.units.set(unit.name, { threads, node: unit });
         // Build lexical scope for Unit
         const fileSymbolSet = this.fileScopes.get(unit._sourceFile) || new Set();
         // Add `this`

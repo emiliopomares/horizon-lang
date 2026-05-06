@@ -93,15 +93,17 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitInletDeclaration(ctx) {
         const name = ctx.IDENT().getText();
-        const varType = this.visit(ctx.type());
-        return AST.InletDeclaration(name, varType);
+        const type = this.visit(ctx.type());
+        const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
+        return AST.InletDeclaration(name, type, visibility);
     }
 
     visitOutletDeclaration(ctx) {
         const name = ctx.IDENT().getText();
-        const varType = this.visit(ctx.type());
+        const type = this.visit(ctx.type());
         const value = ctx.expression() ? this.visit(ctx.expression()) : null;
-        return AST.OutletDeclaration(name, varType, value);
+        const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
+        return AST.OutletDeclaration(name, type, value, visibility);
     }
 
     visitTypedDeclaration(ctx) {
@@ -133,17 +135,64 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitUnitDecl(ctx) {
-        const name = ctx.IDENT(0).getText(); // The first IDENT is the unit name
+        const idents = ctx.IDENT();
+        const name = idents[0].getText(); // The first IDENT is the unit name
         const genericParams = [];
-        // If there are more than 1 IDENT, they are generic params if LT exists
+        const baseTypes = [];
+
+        // Determine how many IDENTs belong to generic params vs base types
+        // Grammar: UNIT IDENT (LT IDENT (COMMA IDENT)* GT)? (COLON IDENT (COMMA IDENT)*)? LBRACE ...
+        let nextIdentIdx = 1;
+
         if (ctx.LT()) {
-            const idents = ctx.IDENT();
+            // Count IDENTs that appear between LT and GT by position
+            const ltPos = ctx.LT().symbol.tokenIndex;
+            const gtPos = ctx.GT().symbol.tokenIndex;
             for (let i = 1; i < idents.length; i++) {
-                genericParams.push(idents[i].getText());
+                const pos = idents[i].symbol.tokenIndex;
+                if (pos > ltPos && pos < gtPos) {
+                    genericParams.push(idents[i].getText());
+                    nextIdentIdx = i + 1;
+                }
             }
         }
+
+        // Remaining IDENTs after generic params are base types (from the COLON clause)
+        // ANTLR returns null if no COLON, a token if one, or array if multiple
+        const colons = ctx.COLON();
+        const hasInheritanceColon = colons && (Array.isArray(colons) ? colons.length > 0 : true);
+        if (hasInheritanceColon && nextIdentIdx < idents.length) {
+            for (let i = nextIdentIdx; i < idents.length; i++) {
+                baseTypes.push(idents[i].getText());
+            }
+        }
+
         const bodyElements = ctx.unitBodyElement().map(e => this.visit(e));
-        return AST.UnitDeclaration(name, bodyElements, genericParams);
+        return AST.UnitDeclaration(name, bodyElements, baseTypes, genericParams);
+    }
+
+    visitStmtInterfaceDecl(ctx) {
+        return this.visit(ctx.interfaceDecl());
+    }
+
+    visitInterfaceDecl(ctx) {
+        const name = ctx.IDENT().getText();
+        const methods = ctx.interfaceMethodDecl().map(m => this.visit(m));
+        return AST.InterfaceDeclaration(name, methods);
+    }
+
+    visitInterfaceMethodDecl(ctx) {
+        let visibility = 'public';
+        if (ctx.visibility()) {
+            visibility = this.visit(ctx.visibility());
+        }
+        const name = ctx.IDENT().getText();
+        const paramListCtx = ctx.parameterList();
+        const parameters = paramListCtx ? this.visit(paramListCtx) : [];
+        const returnTypeCtx = ctx.type();
+        const returnType = returnTypeCtx ? this.visit(returnTypeCtx) : 'void';
+        // Interface methods have no body
+        return AST.MethodDeclaration(name, parameters, returnType, [], visibility, false);
     }
 
     visitUnitBodyElement(ctx) {
@@ -173,6 +222,12 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitMethodDecl(ctx) {
+        let visibility = 'public';
+        if (ctx.visibility()) {
+            visibility = this.visit(ctx.visibility());
+        }
+        const isOverride = ctx.OVERRIDE() != null;
+
         if (ctx.CONSTRUCTOR()) {
             const paramListCtx = ctx.parameterList();
             const parameters = paramListCtx ? this.visit(paramListCtx) : [];
@@ -185,8 +240,14 @@ class ASTBuilder extends HorizonParserVisitor {
             const returnTypeCtx = ctx.type();
             const returnType = returnTypeCtx ? this.visit(returnTypeCtx) : 'void';
             const body = ctx.statement().map(stmt => this.visit(stmt));
-            return AST.MethodDeclaration(name, parameters, returnType, body);
+            return AST.MethodDeclaration(name, parameters, returnType, body, visibility, isOverride);
         }
+    }
+
+    visitVisibility(ctx) {
+        if (ctx.PLUS()) return 'remote';
+        if (ctx.MINUS()) return 'private';
+        return 'public';
     }
     visitStmtIf(ctx) {
         return this.visit(ctx.ifStmt());
@@ -249,7 +310,7 @@ class ASTBuilder extends HorizonParserVisitor {
     visitStmtFor(ctx) { return this.visit(ctx.forStmt()); }
     visitStmtForC(ctx) {
         let isParallel = !!ctx.PARALLEL();
-        let isDataIndependent = !!ctx.INDEPENDENT();
+        let isDataIndependent = false; // INDEPENDENT token removed from grammar
         let init = null, test = null, update = null;
         let c = 0;
         if (ctx.declaration()) init = this.visit(ctx.declaration());

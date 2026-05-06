@@ -38,6 +38,8 @@ AUTO        : 'auto' ;
 // ─── Future keywords (reserved) ────────────────────────────────────
 UNIT        : 'unit' ;
 CONSTRUCTOR : 'constructor' ;
+INTERFACE   : 'interface' ;
+OVERRIDE    : 'override' ;
 LOOP        : 'loop' ;
 FUTURE      : 'Future' ;
 STATE       : 'state' ;

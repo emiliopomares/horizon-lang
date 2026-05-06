@@ -48,6 +48,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#StmtInterfaceDecl.
+	visitStmtInterfaceDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#StmtReturn.
 	visitStmtReturn(ctx) {
 	  return this.visitChildren(ctx);
@@ -204,6 +210,18 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#interfaceDecl.
+	visitInterfaceDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#interfaceMethodDecl.
+	visitInterfaceMethodDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#unitBodyElement.
 	visitUnitBodyElement(ctx) {
 	  return this.visitChildren(ctx);
@@ -260,6 +278,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#methodDecl.
 	visitMethodDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#visibility.
+	visitVisibility(ctx) {
 	  return this.visitChildren(ctx);
 	}
 

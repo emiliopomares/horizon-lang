@@ -21,13 +21,20 @@ function VariableDeclaration(name, varType, value, mutable = false, constant = f
     return { type: 'VariableDeclaration', name, varType, value, mutable, constant };
 }
 
-function InletDeclaration(name, varType) {
-    return { type: 'InletDeclaration', name, varType };
-}
+const InletDeclaration = (name, varType, visibility = 'public') => ({
+    type: 'InletDeclaration',
+    name,
+    varType,
+    visibility
+});
 
-function OutletDeclaration(name, varType, value = null) {
-    return { type: 'OutletDeclaration', name, varType, value };
-}
+const OutletDeclaration = (name, varType, value = null, visibility = 'public') => ({
+    type: 'OutletDeclaration',
+    name,
+    varType,
+    value,
+    visibility
+});
 
 // ─── Assignment ─────────────────────────────────────────────────────
 
@@ -121,19 +128,28 @@ function ImportDeclaration(moduleName, imports = null) {
 
 // ─── Units ──────────────────────────────────────────────────────────
 
-const UnitDeclaration = (name, body, genericParams = []) => ({
+const UnitDeclaration = (name, body, baseTypes = [], genericParams = []) => ({
     type: 'UnitDeclaration',
     name,
     body,
+    baseTypes,
     genericParams
 });
 
-const MethodDeclaration = (name, parameters, returnType, body) => ({
+const InterfaceDeclaration = (name, methods) => ({
+    type: 'InterfaceDeclaration',
+    name,
+    methods
+});
+
+const MethodDeclaration = (name, parameters, returnType, body, visibility = 'public', isOverride = false) => ({
     type: 'MethodDeclaration',
     name,
     parameters,
     returnType,
-    body
+    body,
+    visibility,
+    isOverride
 });
 
 const ConstructorDeclaration = (parameters, body) => ({
@@ -275,6 +291,7 @@ export {
     ModuleDeclaration,
     ImportDeclaration,
     UnitDeclaration,
+    InterfaceDeclaration,
     MethodDeclaration,
     ConstructorDeclaration,
     BehaviorDeclaration,

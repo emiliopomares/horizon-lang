@@ -1,0 +1,46 @@
+#meta = { appid = "com.axioma.channels" }
+
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit MyChannel {
+   outlet data:string
+}
+
+unit MyConsumer {
+   name:string
+   inlet data:string
+
+   constructor(n:string) {
+       this.name = n
+   }
+
+   data.onUpdate(val:string) {
+       IO.Console.Log($"[{this.name}] Got data from subscription: {val}")
+   }
+}
+
+unit Main {
+    behavior {
+        IO.Console.Log("Initializing channel...")
+        c1:MyConsumer = new MyConsumer("C1")
+        c2:MyConsumer = new MyConsumer("C2")
+
+        IO.Console.Log("Connecting Singleton Outlet to Instance Inlets...")
+        MyChannel.data -> c1.data
+        MyChannel.data -> c2.data
+
+        IO.Console.Log("Sending 'hello' through channel...")
+        MyChannel.data = "hello"
+
+        await Async.delay(0.5)
+
+        IO.Console.Log("Sending 'world' through channel...")
+        MyChannel.data = "world"
+
+        await Async.delay(0.1)
+        IO.Console.Log("Done.")
+    }
+}
+
+m:Main = new Main()

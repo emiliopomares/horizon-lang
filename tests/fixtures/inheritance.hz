@@ -1,0 +1,66 @@
+#meta = { appid = "com.axioma.inheritance" }
+
+from Horizon.System import IO
+from Horizon.System import Async
+
+interface Mover {
+    +moveAround(distance:int32):bool
+    speak(msg:string)
+}
+
+unit Animal {
+    name:string = "Unknown"
+
+    constructor(n:string) {
+        this.name = n
+    }
+
+    describe() {
+        IO.Console.Log($"I am an Animal called {this.name}")
+    }
+
+    speak(msg:string) {
+        IO.Console.Log($"[{this.name}] says: {msg}")
+    }
+}
+
+unit Mouse:Animal, Mover {
+    speed:int32 = 5
+
+    constructor(n:string) {
+        this.name = n
+    }
+
+    override describe() {
+        IO.Console.Log($"I am a Mouse called {this.name}, speed={this.speed}")
+    }
+
+    override speak(msg:string) {
+        IO.Console.Log($"[Mouse:{this.name}] squeaks: {msg}")
+    }
+
+    override moveAround(distance:int32):bool {
+        IO.Console.Log($"[Mouse:{this.name}] scurries {distance} meters")
+        return true
+    }
+}
+
+unit Main {
+    behavior {
+        IO.Console.Log("=== Inheritance Test ===")
+
+        a:Animal = new Animal("GenericAnimal")
+        a.describe()
+        a.speak("Hello!")
+
+        IO.Console.Log("--- Mouse inherits Animal, implements Mover ---")
+        m:Mouse = new Mouse("Jerry")
+        m.describe()
+        m.speak("Squeak!")
+        m.moveAround(10)
+
+        IO.Console.Log("=== Done ===")
+    }
+}
+
+main:Main = new Main()

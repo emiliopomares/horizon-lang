@@ -1,0 +1,44 @@
+#meta = { appid = "com.axioma.singleton" }
+
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit SingletonTest {
+    counter:int32 = 0
+
+    publicMethod() {
+        IO.Console.Log($"[SingletonTest] Current counter value: {this.counter}")
+    }
+
+    behavior {
+        IO.Console.Log("[SingletonTest] Behavior running...")
+        loop {
+            this.counter = this.counter + 1
+            await Async.delay(1.0)
+            IO.Console.Log($"[SingletonTest] Auto-incremented counter to {this.counter}")
+        }
+    }
+}
+
+unit Main {
+    behavior {
+        IO.Console.Log("1. Creating instance manually")
+        t:SingletonTest = new SingletonTest()
+        
+        await Async.delay(2.5) // Allow behavior to tick twice
+        
+        IO.Console.Log("2. Instance counter should be > 0:")
+        t.publicMethod()
+
+        IO.Console.Log("3. Modifying singleton access (should have counter 0 since behavior is disabled)")
+        SingletonTest.counter = 99
+        SingletonTest.publicMethod()
+
+        IO.Console.Log("4. Verifying instance counter is untouched by singleton modification")
+        t.publicMethod()
+
+        IO.Console.Log("Done.")
+    }
+}
+
+m:Main = new Main()
