@@ -1,0 +1,18 @@
+#meta = {appid = "com.axioma.server"}
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit MyServer {
+    +signal(msg: string) {
+        IO.Console.Log($"Received msg: {msg}")
+    }
+
+    behavior {
+        IO.Console.Log("Server started, waiting for signals...")
+        while (true) {
+            Async.delay(1.0)
+        }
+    }
+}
+
+s: MyServer = new MyServer()

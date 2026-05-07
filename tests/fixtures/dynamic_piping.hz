@@ -1,31 +1,37 @@
+#meta = {appid = "com.axioma.dynamic_piping"}
 from Horizon.System import IO
-from Horizon.System.Piping import SwitchIn, FanOut, Conduit
+from Horizon.System import Async
+from Horizon.System.Piping import SwitchIn
 
-unit Main {
-    sw: SwitchIn<string> = new SwitchIn<string>(3)
-    out1: outlet string = ""
-    out2: outlet string = ""
-    out3: outlet string = ""
-    
-    // We need an inlet to observe the switch output
-    observe: inlet string
-    observe.onUpdate = (v: string) {
-        IO.Console.Log($"Main observed: {v}")
-    }
-
-    behavior {
-        this.sw.output -> this.observe
-        
-        IO.Console.Log("Setting channel 0")
-        this.sw.setChannel(0)
-        this.sw.inlets[0] = "A"
-        this.sw.inlets[1] = "B"
-        
-        IO.Console.Log("Setting channel 1")
-        this.sw.setChannel(1)
-        this.sw.inlets[1] = "C"
-        this.sw.inlets[0] = "D"
+unit Logger {
+    inlet msg: string
+    msg.onUpdate = (v: string) {
+        IO.Console.Log($"[LOG] {v}")
     }
 }
 
-m: Main = new Main()
+unit Controller {
+    sw: SwitchIn<string>
+    l: Logger
+    
+    behavior {
+        this.sw = new SwitchIn<string>(2)
+        this.l = new Logger()
+        
+        this.sw.output -> this.l.msg
+        
+        IO.Console.Log("Setting channel 0")
+        this.sw.setChannel(0)
+        this.sw.inputs[0] = "A"
+        this.sw.inputs[1] = "B"
+        
+        Async.delay(1.0)
+        
+        IO.Console.Log("Setting channel 1")
+        this.sw.setChannel(1)
+        this.sw.inputs[1] = "C"
+        this.sw.inputs[0] = "D"
+    }
+}
+
+c: Controller = new Controller()

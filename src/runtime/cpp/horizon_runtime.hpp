@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <map>
 #include <unordered_map>
+#include <queue>
 #include <random>
 #include <sstream>
 #include <iomanip>
@@ -329,7 +330,21 @@ namespace Horizon {
                 for (int i = 0; i < 12; i++) ss << dis(gen);
                 return ss.str();
             }
+
+            static std::string from_hash(uint64_t h) {
+                std::stringstream ss;
+                ss << std::hex << std::setfill('0') << std::setw(8) << (h & 0xFFFFFFFF)
+                   << "-0000-0000-0000-" 
+                   << std::setw(12) << h;
+                return ss.str();
+            }
         };
+
+        static uint64_t hash_str(const std::string& s) {
+            uint64_t hash = 5381;
+            for (char c : s) hash = ((hash << 5) + hash) + c;
+            return hash;
+        }
 
         namespace Distributed {
             struct AppDescriptor {
@@ -348,10 +363,21 @@ namespace Horizon {
                 char senderUuid[64];   // UUID of the originating Node (for loop suppression)
             };
 
+            struct TargetLocator {
+                std::string targetId; // UUID or hashed FQN
+                bool isBroadcast;
+                
+                static TargetLocator Instance(const std::string& uuid) { return {uuid, false}; }
+                static TargetLocator Broadcast(const std::string& fqn) { 
+                    return {UUID::from_hash(hash_str(fqn)), true}; 
+                }
+            };
+
             class BaseUnit {
             public:
                 std::string uuid;
                 std::string unitName;
+                std::string appId;
                 BaseUnit(std::string name) : unitName(name) {
                     uuid = UUID::generate();
                 }
@@ -359,7 +385,7 @@ namespace Horizon {
                 virtual void dispatchNotify(const std::string& method, const std::string& payload) = 0;
             };
 
-            class Registry {
+                        class Registry {
             public:
                 std::mutex mtx;
                 std::unordered_map<std::string, BaseUnit*> localInstances;
@@ -370,21 +396,11 @@ namespace Horizon {
                     return instance;
                 }
 
-                void registerInstance(BaseUnit* unit) {
-                    std::lock_guard<std::mutex> lock(mtx);
-                    localInstances[unit->uuid] = unit;
-                    localInstancesByType[unit->unitName].push_back(unit);
-                }
-
-                void unregisterInstance(BaseUnit* unit) {
-                    std::lock_guard<std::mutex> lock(mtx);
-                    localInstances.erase(unit->uuid);
-                    auto& vec = localInstancesByType[unit->unitName];
-                    vec.erase(std::remove(vec.begin(), vec.end(), unit), vec.end());
-                }
+                void registerInstance(BaseUnit* unit);
+                void unregisterInstance(BaseUnit* unit);
             };
 
-            class Node {
+                                    class Node {
             public:
                 std::string productId;
                 std::string nodeUuid;
@@ -392,11 +408,16 @@ namespace Horizon {
                 int sock;
                 std::thread listenThread;
                 std::thread heartbeatThread;
+                std::thread workerThread;
                 std::atomic<bool> running{false};
 
                 std::mutex discoveryMtx;
                 std::map<std::string, AppDescriptor> discoveredApps;
                 std::map<std::string, std::chrono::steady_clock::time_point> lastSeen;
+
+                std::mutex queueMtx;
+                std::condition_variable queueCv;
+                std::queue<Message> messageQueue;
 
                 static Node& get() {
                     static Node instance;
@@ -429,12 +450,9 @@ namespace Horizon {
                             if (n > 0) {
                                 if (n >= (int)sizeof(Message)) {
                                     Message* msg = (Message*)buffer;
-                                    // Drop packets we sent ourselves (network loopback)
                                     if (std::string(msg->senderUuid) == nodeUuid) continue;
-                                    handleMessage(*msg);
+                                    enqueueMessage(*msg);
                                 }
-                            } else if (n < 0) {
-                                // recv error
                             }
                         }
                     });
@@ -446,35 +464,55 @@ namespace Horizon {
                             std::this_thread::sleep_for(std::chrono::seconds(1));
                         }
                     });
+
+                    workerThread = std::thread([this]() {
+                        while (running || !messageQueue.empty()) {
+                            std::unique_lock<std::mutex> lock(queueMtx);
+                            queueCv.wait(lock, [this]() { return !messageQueue.empty() || !running; });
+                            if (messageQueue.empty() && !running) break;
+                            
+                            Message msg = messageQueue.front();
+                            messageQueue.pop();
+                            lock.unlock();
+                            processMessage(msg);
+                        }
+                    });
                 }
 
                 void stop() {
                     if (!running) return;
                     sendGoodbye();
                     running = false;
+                    queueCv.notify_all();
                     shutdown(sock, SHUT_RDWR);
                     close(sock);
-                    if (listenThread.joinable()) listenThread.join();
-                    if (heartbeatThread.joinable()) heartbeatThread.join();
+                    if (listenThread.joinable()) listenThread.detach();
+                    if (heartbeatThread.joinable()) heartbeatThread.detach();
+                    if (workerThread.joinable()) workerThread.join();
+                }
+
+                void enqueueMessage(const Message& msg) {
+                    std::lock_guard<std::mutex> lock(queueMtx);
+                    messageQueue.push(msg);
+                    queueCv.notify_one();
                 }
 
                 void sendGoodbye() {
                     Message msg;
-                    msg.type = 3; // goodbye
+                    msg.type = 3; 
                     strncpy(msg.target, productId.c_str(), sizeof(msg.target));
                     strncpy(msg.method, nodeUuid.c_str(), sizeof(msg.method));
-                    msg.payload[0] = '\0';
+                    msg.payload[0] = ' ';
                     strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
                     broadcastMessage(msg);
                 }
 
                 void sendHeartbeat() {
                     Message msg;
-                    msg.type = 2; // heartbeat
+                    msg.type = 2; 
                     strncpy(msg.target, productId.c_str(), sizeof(msg.target));
                     strncpy(msg.method, nodeUuid.c_str(), sizeof(msg.method));
                     strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
-                    
                     std::string ipList;
                     for (const auto& ip : getInterfaceIPs()) {
                         if (!ipList.empty()) ipList += ",";
@@ -506,7 +544,6 @@ namespace Horizon {
                         char host[NI_MAXHOST];
                         if (getnameinfo(ifa->ifa_addr, sizeof(struct sockaddr_in), host, NI_MAXHOST, NULL, 0, NI_NUMERICHOST) != 0) continue;
                         std::string ip(host);
-                        // Skip loopback addresses on any platform (lo on Linux, lo0 on macOS)
                         if (ip.substr(0, 4) == "127.") continue;
                         ips.push_back(ip);
                     }
@@ -514,14 +551,14 @@ namespace Horizon {
                     return ips;
                 }
 
-                void handleMessage(const Message& msg) {
-                    if (msg.type == 0) { // notify
+                void processMessage(const Message& msg) {
+                    if (msg.type == 0) { 
                         std::lock_guard<std::mutex> lock(Registry::get().mtx);
                         auto it = Registry::get().localInstances.find(msg.target);
                         if (it != Registry::get().localInstances.end()) {
                             it->second->dispatchNotify(msg.method, msg.payload);
                         }
-                    } else if (msg.type == 1) { // broadcast
+                    } else if (msg.type == 1) { 
                         std::lock_guard<std::mutex> lock(Registry::get().mtx);
                         auto it = Registry::get().localInstancesByType.find(msg.target);
                         if (it != Registry::get().localInstancesByType.end()) {
@@ -529,25 +566,20 @@ namespace Horizon {
                                 inst->dispatchNotify(msg.method, msg.payload);
                             }
                         }
-                    } else if (msg.type == 2) { // heartbeat
+                    } else if (msg.type == 2) { 
                         std::lock_guard<std::mutex> lock(discoveryMtx);
                         std::string appUuid = msg.method;
-                        if (appUuid == nodeUuid) return; // skip self
-                        
+                        if (appUuid == nodeUuid) return; 
                         AppDescriptor desc;
                         desc.isLocal = false;
                         desc.id = msg.target;
                         desc.uuid = appUuid;
-                        
                         std::stringstream ss(msg.payload);
                         std::string ip;
-                        while (std::getline(ss, ip, ',')) {
-                            desc.ports.push_back(ip);
-                        }
-                        
+                        while (std::getline(ss, ip, ',')) desc.ports.push_back(ip);
                         discoveredApps[appUuid] = desc;
                         lastSeen[appUuid] = std::chrono::steady_clock::now();
-                    } else if (msg.type == 3) { // goodbye
+                    } else if (msg.type == 3) { 
                         std::lock_guard<std::mutex> lock(discoveryMtx);
                         std::string appUuid = msg.method;
                         discoveredApps.erase(appUuid);
@@ -562,8 +594,7 @@ namespace Horizon {
                     strncpy(msg.method, method.c_str(), sizeof(msg.method));
                     strncpy(msg.payload, payload.c_str(), sizeof(msg.payload));
                     strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
-                    // Also dispatch to local instances directly
-                    handleMessage(msg);
+                    enqueueMessage(msg);
                     broadcastMessage(msg);
                 }
 
@@ -574,36 +605,92 @@ namespace Horizon {
                     strncpy(msg.method, method.c_str(), sizeof(msg.method));
                     strncpy(msg.payload, payload.c_str(), sizeof(msg.payload));
                     strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
-                    // Dispatch to local instances directly (not via network)
-                    handleMessage(msg);
+                    enqueueMessage(msg);
                     broadcastMessage(msg);
+                }
+
+                void sendSignal(BaseUnit* inst, const std::string& method, const std::string& payload) {
+                    if (!inst) return;
+                    sendSignal(TargetLocator::Instance(inst->uuid), method, payload);
+                }
+
+                void sendSignal(const TargetLocator& locator, const std::string& method, const std::string& payload) {
+                    Message msg;
+                    msg.type = locator.isBroadcast ? 1 : 0;
+                    strncpy(msg.target, locator.targetId.c_str(), sizeof(msg.target));
+                    strncpy(msg.method, method.c_str(), sizeof(msg.method));
+                    strncpy(msg.payload, payload.c_str(), sizeof(msg.payload));
+                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
+                    enqueueMessage(msg);
+                    broadcastMessage(msg);
+                }
+
+                void sendSignal(const std::vector<TargetLocator>& locators, const std::string& method, const std::string& payload) {
+                    for (const auto& loc : locators) {
+                        sendSignal(loc, method, payload);
+                    }
+                }
+
+                std::vector<TargetLocator> findInstances(const std::string& unitName, std::function<bool(BaseUnit*)> filter = nullptr) {
+                    std::vector<TargetLocator> results;
+                    std::lock_guard<std::mutex> lock(Registry::get().mtx);
+                    auto it = Registry::get().localInstancesByType.find(unitName);
+                    if (it != Registry::get().localInstancesByType.end()) {
+                        for (auto* inst : it->second) {
+                            if (!filter || filter(inst)) {
+                                results.push_back(TargetLocator::Instance(inst->uuid));
+                            }
+                        }
+                    }
+                    if (results.empty()) {
+                        results.push_back(TargetLocator::Broadcast(unitName));
+                    }
+                    return results;
                 }
 
                 void broadcastMessage(const Message& msg) {
                     int bsock = socket(AF_INET, SOCK_DGRAM, 0);
                     int opt = 1;
                     setsockopt(bsock, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));
-                    
                     sockaddr_in addr;
                     addr.sin_family = AF_INET;
                     addr.sin_port = htons(port);
-                    
-                    // Broadcast to the subnet — reaches all local processes and remote peers.
-                    // We do NOT send to 127.0.0.1 separately; local delivery is handled
-                    // by calling handleMessage() directly in sendNotify/sendBroadcast.
                     addr.sin_addr.s_addr = INADDR_BROADCAST;
                     sendto(bsock, &msg, sizeof(msg), 0, (struct sockaddr*)&addr, sizeof(addr));
-                    
                     close(bsock);
                 }
 
                 ~Node() {
                     running = false;
+                    queueCv.notify_all();
                     close(sock);
                     if (listenThread.joinable()) listenThread.detach();
                     if (heartbeatThread.joinable()) heartbeatThread.detach();
+                    if (workerThread.joinable()) workerThread.join();
                 }
             };
+            inline void Registry::registerInstance(BaseUnit* unit) {
+                std::lock_guard<std::mutex> lock(mtx);
+                localInstances[unit->uuid] = unit;
+                localInstancesByType[unit->unitName].push_back(unit);
+                
+                std::string fqn = Node::get().productId + "." + unit->unitName;
+                std::string fqnHash = UUID::from_hash(hash_str(fqn));
+                localInstancesByType[fqnHash].push_back(unit);
+            }
+
+            inline void Registry::unregisterInstance(BaseUnit* unit) {
+                std::lock_guard<std::mutex> lock(mtx);
+                localInstances.erase(unit->uuid);
+                auto& vec = localInstancesByType[unit->unitName];
+                vec.erase(std::remove(vec.begin(), vec.end(), unit), vec.end());
+
+                std::string fqn = Node::get().productId + "." + unit->unitName;
+                std::string fqnHash = UUID::from_hash(hash_str(fqn));
+                auto& vecFqn = localInstancesByType[fqnHash];
+                vecFqn.erase(std::remove(vecFqn.begin(), vecFqn.end(), unit), vecFqn.end());
+            }
+
 
             template<typename T>
             class RemoteOutlet : public ::Horizon::System::Dataflow::Outlet<T> {

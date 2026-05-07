@@ -11,6 +11,7 @@
   "scripts": {
     "antlr": "antlr4 -Dlanguage=JavaScript -visitor -no-listener -o src/parser grammar/HorizonLexer.g4 grammar/HorizonParser.g4",
     "test": "jest --verbose",
+    "test:distributed": "node tests/distributed_test_runner.cjs",
     "test:watch": "jest --watch",
     "start": "node src/index.js"
   },

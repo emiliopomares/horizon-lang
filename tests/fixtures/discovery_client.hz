@@ -1,0 +1,20 @@
+#meta = {appid = "com.axioma.client"}
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System.Runtime import Find
+
+unit ClientUnit {
+    behavior {
+        IO.Console.Log("Client started, waiting for discovery...")
+        Async.delay(2.0) // Wait for server heartbeat
+        
+        IO.Console.Log("Attempting to find server and send signal...")
+        // Using positional argument because 'unit' is a keyword
+        Find("com.axioma.server.MyServer")^signal("I see you")
+        
+        IO.Console.Log("Signal sent. Waiting 2s before exit.")
+        Async.delay(2.0)
+    }
+}
+
+c: ClientUnit = new ClientUnit()

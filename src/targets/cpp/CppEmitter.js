@@ -691,14 +691,15 @@ class CppEmitter {
                 let argsStr = node.args.length > 0 
                     ? node.args.map(arg => `Horizon::horizon_to_string(${this.visit(arg.value)})`).join(' + "," + ')
                     : `""`;
-                return `Horizon::System::Distributed::Node::get().sendNotify(${obj}->uuid, "${node.method}", ${argsStr})`;
+                return `Horizon::System::Distributed::Node::get().sendSignal(${obj}, "${node.method}", ${argsStr})`;
             }
             case 'BroadcastStatement': {
                 let unitName = node.unitName;
+                const fqn = (this.metadata.appid ? this.metadata.appid + "." : "") + unitName;
                 let argsStr = node.args.length > 0 
                     ? node.args.map(arg => `Horizon::horizon_to_string(${this.visit(arg.value)})`).join(' + "," + ')
                     : `""`;
-                return `Horizon::System::Distributed::Node::get().sendBroadcast("${unitName}", "${node.method}", ${argsStr})`;
+                return `Horizon::System::Distributed::Node::get().sendSignal(Horizon::System::Distributed::TargetLocator::Broadcast("${fqn}"), "${node.method}", ${argsStr})`;
             }
             case 'AwaitExpression': {
                 const expr = this.visit(node.expression);
@@ -753,6 +754,21 @@ class CppEmitter {
                 }
 
                 let calleeStr = this.visit(node.callee);
+                if (calleeStr === 'Find') {
+                    let unit = '""';
+                    let filter = 'nullptr';
+                    if (node.args.length > 0) {
+                        unit = this.visit(node.args[0].value);
+                        if (!unit.startsWith('"')) {
+                            unit = `"${this.metadata.appid ? this.metadata.appid + "." : ""}${unit}"`;
+                        }
+                        if (node.args.length > 1) {
+                            filter = this.visit(node.args[1].value);
+                        }
+                    }
+                    return `Horizon::System::Distributed::Node::get().findInstances(${unit}, ${filter})`;
+                }
+
                 let argsStr = node.args.map(arg => this.visit(arg.value)).join(', ');
                 if (calleeStr === 'Horizon::System::Async::delay') {
                     if (argsStr) argsStr += ', ';

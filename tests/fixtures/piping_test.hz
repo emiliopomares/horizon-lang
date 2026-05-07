@@ -1,3 +1,4 @@
+#meta = {appid = "com.axioma.piping_test"}
 from Horizon.System import IO
 from Horizon.System.Piping import Conduit, FanOut, SwitchIn, SwitchOut
 
@@ -30,24 +31,24 @@ s.input = void
 IO.Console.Log("--- Testing SwitchIn ---")
 sw: SwitchIn<string> = new SwitchIn<string>(3)
 sw.output -> l.msg
-sw.inlets[0] = "data from in0"
-sw.inlets[1] = "data from in1" // should not be logged yet because current=0
+sw.inputs[0] = "data from in0"
+sw.inputs[1] = "data from in1" // should not be logged yet because current=0
 
 sw.setChannel(1)
-sw.inlets[1] = "data from in1 (now active)"
-sw.inlets[0] = "data from in0 (now inactive)"
+sw.inputs[1] = "data from in1 (now active)"
+sw.inputs[0] = "data from in0 (now inactive)"
 
 IO.Console.Log("--- Testing FanOut ---")
 fo: FanOut<string> = new FanOut<string>(2)
-fo.outlets[0] -> l.msg
-fo.outlets[1] -> l.msg
+fo.outputs[0] -> l.msg
+fo.outputs[1] -> l.msg
 fo.input = "fanned data"
 
 IO.Console.Log("--- Testing SwitchOut ---")
 swo: SwitchOut<string> = new SwitchOut<string>(3)
-swo.outlets[0] -> l.msg
-swo.outlets[1] -> l.msg
-swo.outlets[2] -> l.msg
+swo.outputs[0] -> l.msg
+swo.outputs[1] -> l.msg
+swo.outputs[2] -> l.msg
 
 swo.setChannel(0)
 swo.input = "output to channel 0"

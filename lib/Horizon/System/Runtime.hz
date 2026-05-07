@@ -1,0 +1,6 @@
+// Standard Library: Runtime Discovery
+module Horizon.System.Runtime
+
+// Find(unit: any, filter: function) -> [TargetLocator]
+// The compiler will handle the actual implementation mapping
+// as it needs to know the unit type for filtering.

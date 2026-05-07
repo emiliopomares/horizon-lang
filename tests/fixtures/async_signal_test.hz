@@ -1,0 +1,27 @@
+#meta = {appid = "com.axioma.async_test"}
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit SlowReceiver {
+    +signal(msg: string) {
+        IO.Console.Log("Receiver: starting slow work (2s)...")
+        Async.delay(2.0)
+        IO.Console.Log($"Receiver: finished work: {msg}")
+    }
+}
+
+unit SenderUnit {
+    behavior {
+        r: SlowReceiver = new SlowReceiver()
+        Async.delay(0.5) // give it a moment
+        
+        IO.Console.Log("Sender: sending signal ^")
+        r^signal("Async Test")
+        IO.Console.Log("Sender: Signal sent! I should see this immediately.")
+        
+        Async.delay(3.0) // wait to see the receiver finish in the logs
+        IO.Console.Log("Sender: finished behavior.")
+    }
+}
+
+s: SenderUnit = new SenderUnit()
