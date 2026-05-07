@@ -1,0 +1,60 @@
+🌅 Horizon Test Runner
+Found 29 test fixtures.
+
+Testing async_lifecycle.hz... ❌ FAIL
+Testing channels.hz... ❌ FAIL
+Testing collections.hz... ✅ PASS
+Testing complex_hsm.hz... ✅ PASS
+Testing dataflow_pull.hz... ❌ FAIL
+Testing dataflow_push.hz... ❌ FAIL
+Testing discovery_test.hz... ❌ FAIL
+Testing distributed_event.hz... ❌ FAIL
+Testing dynamic_piping.hz... ✅ PASS
+Testing flow_control.hz... ✅ PASS
+Testing generic_units.hz... ✅ PASS
+Testing hsm_transitions.hz... ❌ FAIL
+Testing inheritance.hz... ❌ FAIL
+Testing lambda_test.hz... ✅ PASS
+Testing meta_identity.hz... ✅ PASS
+Testing module_fallback.hz... ✅ PASS
+Testing parallel_behaviors.hz... ❌ FAIL
+Testing parallel_for.hz... ✅ PASS
+Testing piping_test.hz... ❌ FAIL
+Testing poll_network.hz... ✅ PASS
+Testing runner_event.hz... ❌ FAIL
+Testing singleton.hz... ❌ FAIL
+Testing state_machine_basics.hz... ❌ FAIL
+Testing state_scoping.hz... ❌ FAIL
+Testing test_append.hz... ✅ PASS
+Testing unit_basics.hz... ❌ FAIL
+Testing user_imports.hz... ✅ PASS
+Testing user_imports_helper.hz... ✅ PASS
+Testing visibility.hz... ❌ FAIL
+
+Results: 13 passed, 16 failed.
+
+Failures Summary:
+- async_lifecycle.hz
+  (GCC Error)
+- channels.hz
+  (Syntax Error)
+- dataflow_pull.hz
+  (Syntax Error)
+- dataflow_push.hz
+  (Syntax Error)
+- discovery_test.hz
+- distributed_event.hz
+- hsm_transitions.hz
+  (GCC Error)
+- inheritance.hz
+  (GCC Error)
+- parallel_behaviors.hz
+- piping_test.hz
+  (Syntax Error)
+- runner_event.hz
+- singleton.hz
+- state_machine_basics.hz
+- state_scoping.hz
+- unit_basics.hz
+- visibility.hz
+  (GCC Error)

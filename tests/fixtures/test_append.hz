@@ -1,0 +1,6 @@
+from Horizon.System import IO
+
+let mut a:[int32] = [1, 2, 3]
+IO.Console.Log($"Before: [{a[0]}, {a[1]}, {a[2]}]")
+a.append(4)
+IO.Console.Log($"After append: [{a[0]}, {a[1]}, {a[2]}, {a[3]}]")

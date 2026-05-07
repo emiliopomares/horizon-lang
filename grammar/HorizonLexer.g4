@@ -34,6 +34,7 @@ BOOL        : 'bool' ;
 CHAR        : 'char' ;
 VOID        : 'void' ;
 AUTO        : 'auto' ;
+FUNCTION    : 'function' ;
 
 // ─── Future keywords (reserved) ────────────────────────────────────
 UNIT        : 'unit' ;
@@ -55,7 +56,6 @@ MATCH       : 'match' ;
 IN          : 'in' ;
 INLET       : 'inlet' | 'intlet' ;
 OUTLET      : 'outlet' ;
-ON_UPDATE   : 'onUpdate' ;
 META        : 'meta' ;
 
 // ─── Operators ──────────────────────────────────────────────────────

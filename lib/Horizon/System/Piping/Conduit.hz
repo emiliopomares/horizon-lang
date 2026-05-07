@@ -1,0 +1,8 @@
+unit Conduit<T> {
+    input: inlet T
+    output: outlet T
+
+    input.onUpdate = (val: T) {
+        this.output = val
+    }
+}

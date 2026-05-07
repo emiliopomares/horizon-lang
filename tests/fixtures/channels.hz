@@ -15,7 +15,7 @@ unit MyConsumer {
        this.name = n
    }
 
-   data.onUpdate(val:string) {
+   data.onUpdate = (val:string) {
        IO.Console.Log($"[{this.name}] Got data from subscription: {val}")
    }
 }

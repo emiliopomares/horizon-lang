@@ -17,8 +17,8 @@ function MetaDeclaration(entries) {
 
 // ─── Declarations ───────────────────────────────────────────────────
 
-function VariableDeclaration(name, varType, value, mutable = false, constant = false) {
-    return { type: 'VariableDeclaration', name, varType, value, mutable, constant };
+function VariableDeclaration(name, varType, value, mutable = false, constant = false, visibility = 'public') {
+    return { type: 'VariableDeclaration', name, varType, value, mutable, constant, visibility };
 }
 
 const InletDeclaration = (name, varType, visibility = 'public') => ({
@@ -69,6 +69,8 @@ function FloatLiteral(value) {
 function StringLiteral(value) {
     return { type: 'StringLiteral', value };
 }
+
+const VoidLiteral = () => ({ type: 'VoidLiteral' });
 
 function BooleanLiteral(value) {
     return { type: 'BooleanLiteral', value };
@@ -271,6 +273,19 @@ function CharacterLiteral(value) {
     return { type: 'CharacterLiteral', value };
 }
 
+const LambdaExpression = (parameters, body, returnType = null) => ({
+    type: 'LambdaExpression',
+    parameters,
+    body,
+    returnType
+});
+
+const FunctionType = (paramTypes, returnType) => ({
+    type: 'FunctionType',
+    paramTypes,
+    returnType
+});
+
 export {
     Program,
     VariableDeclaration,
@@ -320,5 +335,8 @@ export {
     RequestStatement,
     MetaDeclaration,
     ForInStatement,
-    CharacterLiteral
+    CharacterLiteral,
+    VoidLiteral,
+    LambdaExpression,
+    FunctionType
 };

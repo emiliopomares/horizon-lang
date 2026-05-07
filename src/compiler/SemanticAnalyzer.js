@@ -293,7 +293,11 @@ class SemanticAnalyzer {
             this.checkNode(node.right, ctx);
         } else if (node.type === 'OnUpdateStatement') {
             this.checkNode(node.object, ctx);
-            const blockLexicalScope = { symbols: new Set([node.parameter.name]), parent: ctx.lexicalScope };
+            const symbols = new Set(ctx.lexicalScope.symbols);
+            if (node.parameter) {
+                symbols.add(node.parameter.name);
+            }
+            const blockLexicalScope = { symbols: symbols, parent: ctx.lexicalScope };
             this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
         } else if (node.type === 'IfStatement') {
             this.checkNode(node.test, ctx);
@@ -320,6 +324,11 @@ class SemanticAnalyzer {
             if (!this.isSymbolDefined(node.name, ctx.lexicalScope)) {
                 throw new SemanticError(`Symbol '${node.name}' is not defined`);
             }
+        } else if (node.type === "IndexAccess") {
+            this.checkNode(node.object, ctx);
+            this.checkNode(node.index, ctx);
+        } else if (node.type === "UpdateExpression") {
+            this.checkNode(node.argument, ctx);
         } else if (node.type === 'MemberAccess') {
             this.checkNode(node.object, ctx);
             // We do not check node.member because it's a property of the object
@@ -342,6 +351,13 @@ class SemanticAnalyzer {
         } else if (node.type === 'BinaryExpression') {
             this.checkNode(node.left, ctx);
             this.checkNode(node.right, ctx);
+        } else if (node.type === 'LambdaExpression') {
+            const symbols = new Set(ctx.lexicalScope.symbols);
+            for (const p of node.parameters) {
+                symbols.add(p.name);
+            }
+            const blockLexicalScope = { symbols: symbols, parent: ctx.lexicalScope };
+            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
         } else if (node.type === 'InterpolatedStringLiteral') {
             for (const part of node.parts) {
                 if (part.type === 'expression') this.checkNode(part.value, ctx);

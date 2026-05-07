@@ -1,0 +1,22 @@
+unit SwitchIn<T> {
+    inputs: [inlet T] = []
+    output: outlet T
+
+    current: int32 = 0
+
+    constructor(n: int32) {
+        for (let i: int32 = 0; i < n; i = i + 1) {
+            inputs.append(new inlet T())
+            
+            inputs[i].onUpdate = (v: T) {
+                if (this.current == i) {
+                    this.output = v
+                }
+            }
+        }
+    }
+
+    setChannel(index: int32) {
+        this.current = index
+    }
+}

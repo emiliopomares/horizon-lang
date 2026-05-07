@@ -172,13 +172,64 @@ class NodeInterpreter {
                     for (const stmt of node.body) {
                         const result = await this.evaluate(stmt, localScope);
                         if (stmt.type === 'ReturnStatement') return result;
-                        // For full MVP, this needs to catch returns from nested blocks, 
-                        // but since Horizon Phase 1 has simple bodies, this works for now.
                     }
                 };
                 scope.set(node.name, { value: func, mutable: false });
                 return null;
             }
+            case 'LambdaExpression': {
+                return async (...args) => {
+                    const localScope = new Map(scope);
+                    node.parameters.forEach((param, i) => {
+                        localScope.set(param.name, { value: args[i], mutable: false });
+                    });
+                    for (const stmt of node.body) {
+                        const result = await this.evaluate(stmt, localScope);
+                        if (stmt.type === 'ReturnStatement') return result;
+                    }
+                };
+            }
+            case "IfStatement": {
+                const test = await this.evaluate(node.test, scope);
+                if (test) {
+                    for (const stmt of node.consequent) { await this.evaluate(stmt, scope); }
+                } else if (node.alternate) {
+                    for (const stmt of node.alternate) { await this.evaluate(stmt, scope); }
+                }
+                return null;
+            }
+            case "WhileStatement": {
+                while (await this.evaluate(node.test, scope)) {
+                    for (const stmt of node.body) { await this.evaluate(stmt, scope); }
+                }
+                return null;
+            }
+            case "ForStatement": {
+                const localScope = new Map(scope);
+                if (node.init) await this.evaluate(node.init, localScope);
+                while (node.test ? await this.evaluate(node.test, localScope) : true) {
+                    for (const stmt of node.body) { await this.evaluate(stmt, localScope); }
+                    if (node.update) await this.evaluate(node.update, localScope);
+                }
+                return null;
+            }
+            case "IndexAccess": {
+                const obj = await this.evaluate(node.object, scope);
+                const idx = await this.evaluate(node.index, scope);
+                return obj ? obj[idx] : null;
+            }
+            case "UpdateExpression": {
+                const name = node.argument.name;
+                const variable = scope.get(name);
+                if (variable) {
+                    if (node.operator === "++") return variable.value++;
+                    if (node.operator === "--") return variable.value--;
+                }
+                return null;
+            }
+            case "NewExpression": return { type: "NewInstance", callee: node.callee, args: node.args };
+            case "ConnectionStatement": return null;
+            case "OnUpdateStatement": return null;
             default:
                 console.warn(`[NodeInterpreter] Unhandled AST node type: ${node.type}`);
         }

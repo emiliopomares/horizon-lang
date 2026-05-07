@@ -1,0 +1,16 @@
+unit FanOut<T> {
+    input: inlet T
+    outlets: [outlet T] = []
+
+    constructor(n: int32) {
+        for (let i: int32 = 0; i < n; i = i + 1) {
+            outlets.append(new outlet T())
+        }
+
+        input.onUpdate = (v: T) {
+            for (let i: int32 = 0; i < outlets.length; i = i + 1) {
+                outlets[i] = v
+            }
+        }
+    }
+}

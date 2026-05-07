@@ -1,0 +1,25 @@
+from Horizon.System import IO
+
+IO.Console.Log("--- Testing Lambda Direct Call ---")
+// Direct call with explicit types
+IO.Console.Log($"Value is: {(a:int32, b:int32)->int32 { return a+b } (2,3)}")
+
+IO.Console.Log("--- Testing Lambda Assignment ---")
+// Assignment with explicit types
+let mut f:function<int32, int32>->string = (a:int32, b:int32)->string { 
+    return $"Result is {a + b}" 
+}
+
+IO.Console.Log(f(10, 20))
+
+// Example of what should work
+let mut g:function<string> = (a:string) { 
+    IO.Console.Log($"Lambda said: {a}") 
+}
+
+g("Hello from variable!")
+
+// Direct call of void lambda
+(a:string) { IO.Console.Log($"Immediate: {a}") } ("Hello")
+
+IO.Console.Log("Lambda test finished")

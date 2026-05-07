@@ -1,0 +1,49 @@
+from Horizon.System.Piping import SwitchOut
+from Horizon.System import IO
+
+unit Echoer {
+
+    name:string
+    input:inlet void
+
+    constructor(name:string) {
+        this.name = name
+    }
+
+    input.onUpdate = (v:void) {
+        IO.Console.Log(this.name + " received a key press")
+    }
+   
+}
+
+e1:Echoer = new Echoer("e1")
+e2:Echoer = new Echoer("e2")
+e3:Echoer = new Echoer("e3")
+
+sw:SwitchOut<void> = new SwitchOut<void>(3)
+
+sw.outputs[0] -> e1.input
+sw.outputs[1] -> e2.input
+sw.outputs[2] -> e3.input   
+
+IO.Console.Log("Press keys on the keyboard to test the echoers - c to switch channel")
+c:int32 = 0
+sw.setChannel(c)
+loop {
+    k:char .= IO.ReadKey()
+    if(k=='q') {
+        break
+    }
+    
+    if(k=='c') {
+        c = c + 1
+        if (c==3) {
+            c = 0
+        }
+        sw.setChannel(c)
+    }
+    else {
+        sw.input = void // emit event
+    }
+}
+

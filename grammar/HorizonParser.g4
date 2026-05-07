@@ -28,7 +28,6 @@ statement
     | BREAK                                         # StmtBreak
     | CONTINUE                                      # StmtContinue
     | expression (ARROW_LEFT | ARROW_RIGHT) expression     # StmtConnection
-    | expression DOT ON_UPDATE LPAREN parameter RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtOnUpdate
     | expression CARET IDENT LPAREN argumentList? RPAREN           # StmtNotify
     | IDENT DOT STAR CARET IDENT LPAREN argumentList? RPAREN       # StmtBroadcast
     | expression DOT_CARET IDENT LPAREN argumentList? RPAREN       # StmtRequest
@@ -47,11 +46,9 @@ metaItem
 declaration
     : LET MUT? IDENT (COLON type)? ASSIGN expression       # LetDeclaration
     | CONST IDENT (COLON type)? ASSIGN expression          # ConstDeclaration
-    | IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
-    | IDENT COLON type                                     # UninitializedDeclaration
+    | (visibility? (INLET | OUTLET)?) IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
+    | (visibility? (INLET | OUTLET)?) IDENT COLON type                                     # UninitializedDeclaration
     | IDENT AWAIT_ASSIGN expression                        # UntypedAwaitDeclaration
-    | visibility? INLET IDENT COLON type                    # InletDeclaration
-    | visibility? OUTLET IDENT COLON type (ASSIGN expression)? # OutletDeclaration
     ;
 
 // ─── Return Statement ───────────────────────────────────────────────
@@ -109,7 +106,7 @@ forStmt
     ;
 
 methodDecl
-    : visibility? OVERRIDE? IDENT LPAREN parameterList? RPAREN (COLON type)? LBRACE nl* (statement nl*)* RBRACE
+    : visibility? OVERRIDE? IDENT LPAREN parameterList? RPAREN (COLON type)? (LBRACE nl* (statement nl*)* RBRACE | ASSIGN expression)
     | visibility? CONSTRUCTOR LPAREN parameterList? RPAREN LBRACE nl* (statement nl*)* RBRACE
     ;
 
@@ -128,7 +125,7 @@ parameter
 
 // ─── Assignment ─────────────────────────────────────────────────────
 assignment
-    : (qualifiedName | indexAccess) assignOp expression    # AssignExpr
+    : expression assignOp expression    # AssignExpr
     ;
 
 indexAccess
@@ -190,8 +187,11 @@ expression
     | TRUE                                                 # TrueLitExpr
     | FALSE                                                # FalseLitExpr
     | NULL_LIT                                             # NullLitExpr
+    | VOID                                                 # VoidLitExpr
     | CHAR_LIT                                             # CharLitExpr
-    | NEW qualifiedName (LT type (COMMA type)* GT)? LPAREN argumentList? RPAREN        # NewExpr
+    | NEW type LPAREN argumentList? RPAREN                                             # NewExpr
+    | LPAREN parameterList? RPAREN (ARROW_RIGHT type)? LBRACE nl* (statement nl*)* RBRACE # LambdaExpression
+    | LPAREN IDENT (COMMA IDENT)* RPAREN LBRACE nl* (statement nl*)* RBRACE # UntypedLambdaExpression
     | qualifiedName                                        # QualifiedNameExpr
     ;
 
@@ -225,5 +225,8 @@ type
     | FUTURE LT type GT                                    # FutureType
     | LBRACKET type RBRACKET                                # ListType
     | LBRACE type COMMA type RBRACE                        # DictType
+    | INLET type                                            # InletType
+    | OUTLET type                                           # OutletType
     | IDENT (LT type (COMMA type)* GT)?                    # NamedType
+    | FUNCTION LT (type (COMMA type)*)? GT (ARROW_RIGHT type)? # TypeFunction
     ;

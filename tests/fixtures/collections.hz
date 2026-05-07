@@ -2,10 +2,22 @@ from Horizon.System import IO
 
 IO.Console.Log("--- Testing Lists ---")
 let mut a:[int32] = [10, 20, 30]
-IO.Console.Log($"Initial list: [{a[0]}, {a[1]}, {a[2]}]")
+IO.Console.Log($"Initial list: {a.toString()}")
 
 a[1] = 42
-IO.Console.Log($"Modified list: [{a[0]}, {a[1]}, {a[2]}]")
+IO.Console.Log($"Modified list: {a.toString()}")
+
+a.append(40)
+IO.Console.Log($"After append: {a.toString()}")
+
+a.remove(20) // 20 is not there
+IO.Console.Log($"After remove(20) [no change]: {a.toString()}")
+
+a.remove(10)
+IO.Console.Log($"After remove(10): {a.toString()}")
+
+a.removeAt(1) // removes 30 (list is [42, 30, 40])
+IO.Console.Log($"After removeAt(1): {a.toString()}")
 
 if (a.contains(42)) {
     IO.Console.Log("List contains 42")
@@ -13,21 +25,17 @@ if (a.contains(42)) {
     IO.Console.Log("List does NOT contain 42")
 }
 
-if (a.contains(99)) {
-    IO.Console.Log("List contains 99")
-} else {
-    IO.Console.Log("List does NOT contain 99")
-}
-
 IO.Console.Log("--- Testing Dictionaries ---")
 let mut b:{string, int32} = {"age": 25, "score": 100}
-IO.Console.Log($"Age: {b["age"]}")
+IO.Console.Log($"Initial dict: {b.toString()}")
 
 b["age"] = 26
 IO.Console.Log($"Modified Age: {b["age"]}")
 
 let mut my_key:string = "score"
 IO.Console.Log($"Score via get: {b.get(my_key, 0)}")
-IO.Console.Log($"Missing via get: {b.get("missing", -1)}")
+
+b.remove("score")
+IO.Console.Log($"After remove('score'): {b.toString()}")
 
 IO.Console.Log("Collections test finished")

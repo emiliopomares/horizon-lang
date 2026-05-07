@@ -117,28 +117,61 @@ namespace Horizon {
             }
         }
 
+        struct Signal {};
+
         namespace Dataflow {
             template<typename T> class Outlet;
 
             template<typename T>
+            struct InletState {
+                std::function<void(const T&)> callback;
+                Outlet<T>* connectedOutlet = nullptr;
+                T lastValue = T();
+                std::mutex mtx;
+
+                void setValue(const T& val) {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    lastValue = val;
+                    if (callback) callback(val);
+                }
+            };
+
+            template<typename T>
+            struct OutletState {
+                T value = T();
+                std::vector<std::shared_ptr<InletState<T>>> connections;
+                std::mutex mtx;
+            };
+
+            template<typename T>
             class Inlet {
             public:
-                std::function<void(const T&)> callback;
-                Outlet<T>* _connectedOutlet = nullptr;
-                T _lastValue = T();
-                
+                std::shared_ptr<InletState<T>> _state;
+
+                Inlet() : _state(std::make_shared<InletState<T>>()) {}
+
                 void onUpdate(std::function<void(const T&)> cb) {
-                    callback = cb;
+                    std::lock_guard<std::mutex> lock(_state->mtx);
+                    _state->callback = cb;
+                }
+
+                Inlet& operator=(std::function<void(const T&)> cb) {
+                    onUpdate(cb);
+                    return *this;
                 }
 
                 void setValue(const T& val) {
-                    _lastValue = val;
-                    if (callback) callback(val);
+                    _state->setValue(val);
+                }
+
+                Inlet& operator=(const T& val) {
+                    setValue(val);
+                    return *this;
                 }
 
                 operator T() const {
-                    if (_connectedOutlet) return (T)*_connectedOutlet;
-                    return _lastValue;
+                    std::lock_guard<std::mutex> lock(_state->mtx);
+                    return _state->lastValue;
                 }
 
                 T getValue() const {
@@ -148,43 +181,50 @@ namespace Horizon {
 
             template<typename T>
             class Outlet {
-            private:
-                T _value;
-                std::vector<Inlet<T>*> _connections;
-                std::mutex _mtx;
-
             public:
-                Outlet() : _value(T()) {}
-                Outlet(T initial) : _value(initial) {}
+                std::shared_ptr<OutletState<T>> _state;
+
+                Outlet() : _state(std::make_shared<OutletState<T>>()) {}
+                Outlet(T initial) : _state(std::make_shared<OutletState<T>>()) {
+                    _state->value = initial;
+                }
+
+                void connect(Inlet<T>& inlet) {
+                    std::lock_guard<std::mutex> lock(_state->mtx);
+                    _state->connections.push_back(inlet._state);
+                    std::lock_guard<std::mutex> istate_lock(inlet._state->mtx);
+                    inlet._state->connectedOutlet = this;
+                }
 
                 void connect(Inlet<T>* inlet) {
-                    std::lock_guard<std::mutex> lock(_mtx);
-                    _connections.push_back(inlet);
-                    inlet->_connectedOutlet = this;
-                    // Initial propagation removed to ensure only explicit assignments trigger updates
+                    if (inlet) connect(*inlet);
                 }
 
                 Outlet& operator=(const T& newVal) {
-                    std::lock_guard<std::mutex> lock(_mtx);
-                    _value = newVal;
-                    for (auto* inlet : _connections) {
-                        inlet->setValue(_value);
+                    std::lock_guard<std::mutex> lock(_state->mtx);
+                    _state->value = newVal;
+                    for (auto& s : _state->connections) {
+                        s->setValue(newVal);
                     }
                     return *this;
                 }
 
                 operator T() const {
-                    return _value;
+                    std::lock_guard<std::mutex> lock(_state->mtx);
+                    return _state->value;
                 }
             };
-
         }
     }
 
     // Generic to_string for interpolated strings
     template<typename T>
     std::string horizon_to_string(const T& val) {
-        return std::to_string(val);
+        if constexpr (std::is_arithmetic_v<T>) {
+            return std::to_string(val);
+        } else {
+            return std::string(val);
+        }
     }
 
     inline std::string horizon_to_string(const std::string& val) {
@@ -199,12 +239,14 @@ namespace Horizon {
         return val ? "true" : "false";
     }
 
+    inline std::string horizon_to_string(const System::Signal&) {
+        return "signal";
+    }
+
     template<typename T>
     std::string horizon_to_string(const System::Dataflow::Inlet<T>& val) {
         return horizon_to_string((T)val);
     }
-
-
 
     inline std::vector<std::string> horizon_split(const std::string& s, char delimiter) {
         std::vector<std::string> tokens;
@@ -222,11 +264,47 @@ namespace Horizon {
         return std::find(list.begin(), list.end(), element) != list.end();
     }
 
+    template<typename T>
+    void horizon_list_append(std::vector<T>& list, const T& element) {
+        list.push_back(element);
+    }
+
+    template<typename T>
+    void horizon_remove(std::vector<T>& list, const T& element) {
+        auto it = std::find(list.begin(), list.end(), element);
+        if (it != list.end()) list.erase(it);
+    }
+
+    template<typename T>
+    void horizon_remove_at(std::vector<T>& list, int32_t index) {
+        if (index >= 0 && index < (int32_t)list.size()) {
+            list.erase(list.begin() + index);
+        }
+    }
+
     template<typename K, typename V, typename Key, typename DefaultV>
     V horizon_dict_get(const std::unordered_map<K, V>& dict, const Key& key, const DefaultV& defaultValue) {
         auto it = dict.find(key);
         if (it != dict.end()) return it->second;
         return (V)defaultValue;
+    }
+
+    template<typename K, typename V, typename KeyT>
+    void horizon_remove(std::unordered_map<K, V>& dict, const KeyT& key) {
+        dict.erase(key);
+    }
+
+    template<typename K, typename V>
+    std::string horizon_to_string(const std::unordered_map<K, V>& dict) {
+        std::stringstream ss;
+        ss << "{";
+        size_t i = 0;
+        for (const auto& [k, v] : dict) {
+            ss << "\"" << k << "\": " << v;
+            if (++i < dict.size()) ss << ", ";
+        }
+        ss << "}";
+        return ss.str();
     }
 
     namespace System {
@@ -527,6 +605,19 @@ namespace Horizon {
                 }
             };
 
+            template<typename T>
+            class RemoteOutlet : public ::Horizon::System::Dataflow::Outlet<T> {
+                std::string unitName;
+                std::string outletName;
+            public:
+                RemoteOutlet(std::string u, std::string o) : unitName(u), outletName(o) {}
+                RemoteOutlet& operator=(const T& newVal) {
+                    ::Horizon::System::Dataflow::Outlet<T>::operator=(newVal);
+                    Node::get().sendBroadcast(unitName, outletName, ::Horizon::horizon_to_string(newVal));
+                    return *this;
+                }
+            };
+
             inline AppDescriptorPtr getLocalApp() {
                 auto& node = Node::get();
                 auto desc = std::make_shared<AppDescriptor>();
@@ -572,24 +663,5 @@ namespace Horizon {
     inline std::string horizon_to_string(const System::Distributed::AppDescriptorPtr& val) {
         if (!val) return "null";
         return horizon_to_string(*val);
-    }
-}
-
-namespace Horizon {
-    namespace System {
-        namespace Dataflow {
-            template<typename T>
-            class RemoteOutlet : public Outlet<T> {
-                std::string unitName;
-                std::string outletName;
-            public:
-                RemoteOutlet(std::string u, std::string o) : unitName(u), outletName(o) {}
-                RemoteOutlet& operator=(const T& newVal) {
-                    Outlet<T>::operator=(newVal);
-                    Horizon::System::Distributed::Node::get().sendBroadcast(unitName, outletName, Horizon::horizon_to_string(newVal));
-                    return *this;
-                }
-            };
-        }
     }
 }

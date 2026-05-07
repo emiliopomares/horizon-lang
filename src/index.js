@@ -10,6 +10,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
 import antlr4 from 'antlr4';
 import HorizonLexer from './parser/HorizonLexer.js';
@@ -166,10 +167,43 @@ function loadAst(filePath, loadedFiles = new Set(), statements = []) {
             
             stmt.resolvedModuleName = modNameStr;
 
-            if (!modNameStr.startsWith('Horizon')) {
-                // Local import
-                const importPath = path.join(baseDir, modNameStr);
-                loadAst(importPath, loadedFiles, statements);
+            if (true) {
+                // Try local first
+                let importPath = path.join(baseDir, modNameStr);
+                let found = fs.existsSync(importPath) || fs.existsSync(importPath + '.hz');
+                
+                const __filename = fileURLToPath(import.meta.url);
+                const projectRoot = path.resolve(path.dirname(__filename), '..');
+
+                if (!found) {
+                    const libRelativePath = modNameStr.replace(/\./g, '/');
+                    importPath = path.join(projectRoot, 'lib', libRelativePath);
+                    found = fs.existsSync(importPath) || fs.existsSync(importPath + '.hz');
+                }
+
+                let isDir = false;
+                if (found) {
+                    const actualPath = fs.existsSync(importPath) ? importPath : importPath + '.hz';
+                    isDir = fs.lstatSync(actualPath).isDirectory();
+                }
+
+                if ((!found || isDir) && stmt.imports && stmt.imports.length > 0) {
+                    const libRelativePath = modNameStr.replace(/\./g, '/');
+                    let anyFound = false;
+                    for (const imp of stmt.imports) {
+                        const impPath = path.join(projectRoot, 'lib', libRelativePath, imp.name);
+                        if (fs.existsSync(impPath) || fs.existsSync(impPath + '.hz')) {
+                            loadAst(impPath, loadedFiles, statements);
+                            anyFound = true;
+                        }
+                    }
+                    if (!anyFound && isDir) {
+                        const modHz = path.join(importPath, 'mod.hz');
+                        if (fs.existsSync(modHz)) loadAst(modHz, loadedFiles, statements);
+                    }
+                } else if (found && !isDir) {
+                    loadAst(importPath, loadedFiles, statements);
+                }
             }
         }
         // Add all statements (including imports so analyzer can use them)
@@ -193,15 +227,20 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
     const emitter = new CppEmitter(metaOverrides);
     const cppCode = emitter.emit(ast);
 
-    const cppOutputPath = outputPath ? `${outputPath}.cpp` : 'out.cpp';
-    const binaryOutputPath = outputPath || 'out';
+    const cppOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath : `${outputPath}.cpp`) : 'out.cpp';
+    const binaryOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath.slice(0, -4) : outputPath) : 'out';
 
     fs.writeFileSync(cppOutputPath, cppCode);
     console.log(`[hzc] Generated C++ source -> ${cppOutputPath}`);
 
+    // Determine runtime include path
+    const __filename = fileURLToPath(import.meta.url);
+    const projectRoot = path.resolve(path.dirname(__filename), '..');
+    const runtimePath = path.join(projectRoot, 'src', 'runtime', 'cpp');
+
     try {
         console.log(`[hzc] Compiling with g++...`);
-        execSync(`g++ -std=c++20 ${cppOutputPath} -o ${binaryOutputPath}`, { stdio: 'inherit' });
+        execSync(`g++ -std=c++20 -O3 -I "${runtimePath}" "${cppOutputPath}" -o "${binaryOutputPath}"`, { stdio: 'inherit' });
         console.log(`[hzc] Build successful -> ${binaryOutputPath}`);
     } catch (e) {
         console.error(`[hzc] GCC Compilation failed!`);

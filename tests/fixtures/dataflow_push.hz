@@ -26,7 +26,7 @@ unit Doubler {
   inlet in_a:int32
   outlet out_a:int32 = 0
 
-  in_a.onUpdate(newval:int32) {
+  in_a.onUpdate = (newval:int32) {
        out_a = newval * 2
   }
 }
@@ -34,7 +34,7 @@ unit Doubler {
 unit Consumer {
    inlet a:int32
 
-   a.onUpdate(value:int32) {
+   a.onUpdate = (value:int32) {
          IO.Console.Log($" I got this value: {value}")
    }
 }
