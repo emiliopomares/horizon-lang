@@ -4,6 +4,7 @@ class SemanticAnalyzer {
     constructor() {
         this.units = new Map();
         this.interfaces = new Map();
+        this.structs = new Map();
         this.fileScopes = new Map();
     }
 
@@ -13,10 +14,12 @@ class SemanticAnalyzer {
         // Pass 0: Build Global File Scopes
         this.buildFileScopes(ast.statements);
 
-        // Pass 0.5: Collect interfaces
+        // Pass 0.5: Collect interfaces and structs
         for (const stmt of ast.statements) {
             if (stmt.type === 'InterfaceDeclaration') {
                 this.interfaces.set(stmt.name, stmt);
+            } else if (stmt.type === 'StructDeclaration') {
+                this.structs.set(stmt.name, stmt);
             }
         }
 
@@ -102,6 +105,9 @@ class SemanticAnalyzer {
                 fileScope.add(stmt.name);
             }
             if (stmt.type === 'InterfaceDeclaration') {
+                fileScope.add(stmt.name);
+            }
+            if (stmt.type === 'StructDeclaration') {
                 fileScope.add(stmt.name);
             }
             if (stmt.type === 'VariableDeclaration') {
@@ -270,22 +276,12 @@ class SemanticAnalyzer {
             this.checkNode(node.test, ctx);
             const blockLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
             this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
-        } else if (node.type === 'ForStatement') {
-            const forLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
-            const forCtx = { ...ctx, lexicalScope: forLexicalScope };
-            if (node.init) this.checkNode(node.init, forCtx);
-            if (node.test) this.checkNode(node.test, forCtx);
-            if (node.update) this.checkNode(node.update, forCtx);
-            this.checkNodeBlock(node.body, forCtx);
-            
-            // Perform Data Independence Analysis
-            node.isDataIndependent = this.analyzeForIndependence(node, forCtx);
-            if (node.isParallelRequested && !node.isDataIndependent) {
-                // If parallel requested but not independent, we can either throw error or warn.
-                // User asked to "detect", so let's warn/error for safety.
-                console.warn(`[semantic] Warning: Loop at line ${node.line || '?'} requested as parallel but has data dependencies.`);
-            }
-        } else if (node.type === 'InletDeclaration' || node.type === 'OutletDeclaration') {
+        } else if (node.type === 'ForInStatement') {
+            this.checkNode(node.iterable, ctx);
+            const forInLexicalScope = { symbols: new Set([node.id]), parent: ctx.lexicalScope };
+            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: forInLexicalScope });
+        }
+ else if (node.type === 'InletDeclaration' || node.type === 'OutletDeclaration') {
             ctx.lexicalScope.symbols.add(node.name);
             if (node.value) this.checkNode(node.value, ctx);
         } else if (node.type === 'ConnectionStatement') {
@@ -330,13 +326,25 @@ class SemanticAnalyzer {
         } else if (node.type === "UpdateExpression") {
             this.checkNode(node.argument, ctx);
         } else if (node.type === 'MemberAccess') {
-            this.checkNode(node.object, ctx);
-            // We do not check node.member because it's a property of the object
+            const objType = this.checkNode(node.object, ctx);
+            if (objType && typeof objType === 'string' && objType.startsWith('Future<')) {
+                if (node.member === 'get') {
+                    throw new SemanticError(`Cannot call '.get()' on a Future. Use the '.=' operator for synchronous wait or 'await' for asynchronous wait.`);
+                }
+            }
+            return null;
         } else if (node.type === 'FunctionCall') {
-            this.checkNode(node.callee, ctx);
+            const calleeType = this.checkNode(node.callee, ctx);
             for (const arg of node.args) {
                 this.checkNode(arg.value, ctx);
             }
+            
+            // Special cases for system calls
+            const calleeStr = this.getCalleeString(node.callee);
+            if (calleeStr === 'IO.ReadKey') return 'Future<char>';
+            if (calleeStr === 'Async.delay') return 'Future<void>';
+            
+            return calleeType;
         } else if (node.type === 'NewExpression') {
             this.checkNode(node.callee, ctx);
             for (const arg of node.args) {
@@ -477,6 +485,15 @@ class SemanticAnalyzer {
         }
         
         return true;
+    }
+
+    getCalleeString(node) {
+        if (node.type === 'Identifier') return node.name;
+        if (node.type === 'MemberAccess') {
+            const obj = this.getCalleeString(node.object);
+            if (obj) return obj + '.' + node.member;
+        }
+        return null;
     }
 }
 

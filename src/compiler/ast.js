@@ -138,6 +138,12 @@ const UnitDeclaration = (name, body, baseTypes = [], genericParams = []) => ({
     genericParams
 });
 
+const StructDeclaration = (name, members) => ({
+    type: 'StructDeclaration',
+    name,
+    members
+});
+
 const InterfaceDeclaration = (name, methods) => ({
     type: 'InterfaceDeclaration',
     name,
@@ -338,5 +344,6 @@ export {
     CharacterLiteral,
     VoidLiteral,
     LambdaExpression,
-    FunctionType
+    FunctionType,
+    StructDeclaration
 };

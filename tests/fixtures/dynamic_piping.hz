@@ -25,7 +25,7 @@ unit Controller {
         this.sw.inputs[0] = "A"
         this.sw.inputs[1] = "B"
         
-        Async.delay(1.0)
+        await Async.delay(1.0)
         
         IO.Console.Log("Setting channel 1")
         this.sw.setChannel(1)

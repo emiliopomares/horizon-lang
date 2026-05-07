@@ -9,746 +9,438 @@
 #include <algorithm>
 #include <map>
 #include <unordered_map>
+#include <vector>
 #include <queue>
 #include <random>
 #include <sstream>
 #include <iomanip>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <onnxruntime_cxx_api.h>
 #include <termios.h>
 #include <cstring>
-#include <algorithm>
-#include <functional>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <chrono>
-#include <sstream>
 #include <netdb.h>
+#include <future>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <sys/ioctl.h>
+#include <linux/videodev2.h>
+#include <cmath>
 
 namespace Horizon {
     namespace System {
-        namespace IO {
-            namespace Console {
-                namespace Colors {
-                    static constexpr const char* Cyan = "\033[36m";
-                    static constexpr const char* Red = "\033[31m";
-                    static constexpr const char* Purple = "\033[35m";
-                    static constexpr const char* Orange = "\033[33m"; // ANSI yellow/orange
-                    static constexpr const char* Grey = "\033[90m";
-                    static constexpr const char* Reset = "\033[0m";
-                }
+        struct Signal {};
 
-                namespace Level {
-                    static constexpr const char* Info = "[INFO] ";
-                    static constexpr const char* Warn = "[WARN] ";
-                    static constexpr const char* Error = "[ERROR] ";
-                    static constexpr const char* Debug = "[DEBUG] ";
-                }
-
-                // Log with optional color
-                inline void Log(const std::string& text, const std::string& color = "") {
-                    std::cout << color << text << Colors::Reset << std::endl;
-                }
-
-                // Log with named-argument style: color + level
-                // The emitter flattens named args so we accept positional overloads
-                inline void Log(const std::string& text, const std::string& color, const std::string& level) {
-                    std::cout << color << level << text << Colors::Reset << std::endl;
-                }
+        class UUID {
+        public:
+            static std::string generate() {
+                static std::random_device rd; static std::mt19937 gen(rd());
+                static std::uniform_int_distribution<> dis(0, 15);
+                std::stringstream ss; ss << std::hex;
+                for (int i = 0; i < 8; i++) ss << dis(gen); ss << "-";
+                for (int i = 0; i < 4; i++) ss << dis(gen); ss << "-4";
+                for (int i = 0; i < 3; i++) ss << dis(gen); ss << "-";
+                for (int i = 0; i < 12; i++) ss << dis(gen);
+                return ss.str();
             }
-
-            inline char ReadKey() {
-                struct termios oldt, newt;
-                tcgetattr(STDIN_FILENO, &oldt);
-                newt = oldt;
-                newt.c_lflag &= ~(ICANON | ECHO);
-                tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-                char c = getchar();
-                tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
-                return c;
-            }
-        }
+        };
 
         class InterruptContext {
         public:
             std::atomic<bool> is_interrupted{false};
             std::mutex mtx;
             std::condition_variable cv;
-
-            void interrupt_all() {
-                is_interrupted = true;
-                cv.notify_all();
-            }
-
-            void reset() {
-                is_interrupted = false;
-            }
+            void interrupt_all() { is_interrupted = true; cv.notify_all(); }
+            void reset() { is_interrupted = false; }
         };
 
-        namespace Async {
-            inline bool delay(float seconds, InterruptContext* ctx = nullptr) {
-                if (ctx) {
-                    std::unique_lock<std::mutex> lock(ctx->mtx);
-                    return ctx->cv.wait_for(lock, std::chrono::milliseconds(static_cast<int>(seconds * 1000)), [ctx]() {
-                        return ctx->is_interrupted.load();
-                    }); // Returns true if interrupted early
-                } else {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(seconds * 1000)));
-                    return false;
-                }
-            }
+        namespace Distributed {
+            class BaseUnit {
+            public:
+                std::string uuid; std::string unitName; std::string appId;
+                BaseUnit(std::string name) : unitName(name) { uuid = UUID::generate(); }
+                virtual ~BaseUnit() {}
+                virtual void dispatchNotify(const std::string& method, const std::string& payload) = 0;
+                virtual BaseUnit* _start_behavior() { return this; }
+            };
+
+            class Registry {
+            public:
+                static Registry& get() { static Registry r; return r; }
+                std::unordered_map<std::string, BaseUnit*> instances;
+                void registerInstance(BaseUnit* u) { instances[u->unitName] = u; }
+                void unregisterInstance(BaseUnit* u) { instances.erase(u->unitName); }
+            };
         }
-
-        namespace Random {
-            inline int32_t Uniform(int32_t from, int32_t to) {
-                static std::random_device rd;
-                static std::mt19937 gen(rd());
-                std::uniform_int_distribution<int32_t> dist(from, to);
-                return dist(gen);
-            }
-
-            inline float Uniform(float from, float to) {
-                static std::random_device rd;
-                static std::mt19937 gen(rd());
-                std::uniform_real_distribution<float> dist(from, to);
-                return dist(gen);
-            }
-        }
-
-        struct Signal {};
 
         namespace Dataflow {
             template<typename T> class Outlet;
-
-            template<typename T>
-            struct InletState {
+            template<typename T> struct InletState {
                 std::function<void(const T&)> callback;
                 Outlet<T>* connectedOutlet = nullptr;
                 T lastValue = T();
                 std::mutex mtx;
-
                 void setValue(const T& val) {
                     std::lock_guard<std::mutex> lock(mtx);
-                    lastValue = val;
-                    if (callback) callback(val);
+                    lastValue = val; if (callback) callback(val);
                 }
             };
-
-            template<typename T>
-            struct OutletState {
+            template<typename T> struct OutletState {
                 T value = T();
                 std::vector<std::shared_ptr<InletState<T>>> connections;
                 std::mutex mtx;
             };
-
-            template<typename T>
-            class Inlet {
+            template<typename T> class Inlet {
             public:
                 std::shared_ptr<InletState<T>> _state;
-
                 Inlet() : _state(std::make_shared<InletState<T>>()) {}
-
-                void onUpdate(std::function<void(const T&)> cb) {
-                    std::lock_guard<std::mutex> lock(_state->mtx);
-                    _state->callback = cb;
-                }
-
-                Inlet& operator=(std::function<void(const T&)> cb) {
-                    onUpdate(cb);
-                    return *this;
-                }
-
-                void setValue(const T& val) {
-                    _state->setValue(val);
-                }
-
-                Inlet& operator=(const T& val) {
-                    setValue(val);
-                    return *this;
-                }
-
-                operator T() const {
-                    std::lock_guard<std::mutex> lock(_state->mtx);
-                    return _state->lastValue;
-                }
-
-                T getValue() const {
-                    return (T)*this;
-                }
+                void onUpdate(std::function<void(const T&)> cb) { std::lock_guard<std::mutex> lock(_state->mtx); _state->callback = cb; }
+                void setValue(const T& val) { _state->setValue(val); }
+                operator T() const { std::lock_guard<std::mutex> lock(_state->mtx); return _state->lastValue; }
             };
-
-            template<typename T>
-            class Outlet {
+            template<typename T> class Outlet {
             public:
                 std::shared_ptr<OutletState<T>> _state;
-
                 Outlet() : _state(std::make_shared<OutletState<T>>()) {}
-                Outlet(T initial) : _state(std::make_shared<OutletState<T>>()) {
-                    _state->value = initial;
-                }
-
                 void connect(Inlet<T>& inlet) {
                     std::lock_guard<std::mutex> lock(_state->mtx);
                     _state->connections.push_back(inlet._state);
                     std::lock_guard<std::mutex> istate_lock(inlet._state->mtx);
                     inlet._state->connectedOutlet = this;
                 }
-
-                void connect(Inlet<T>* inlet) {
-                    if (inlet) connect(*inlet);
+                void onUpdate(std::function<void(const T&)> cb) {
+                    auto in = new Inlet<T>();
+                    in->onUpdate(cb);
+                    this->connect(*in);
                 }
-
                 Outlet& operator=(const T& newVal) {
                     std::lock_guard<std::mutex> lock(_state->mtx);
                     _state->value = newVal;
-                    for (auto& s : _state->connections) {
-                        s->setValue(newVal);
-                    }
+                    for (auto& s : _state->connections) s->setValue(newVal);
                     return *this;
                 }
+                operator T() const { std::lock_guard<std::mutex> lock(_state->mtx); return _state->value; }
+            };
+        }
 
-                operator T() const {
-                    std::lock_guard<std::mutex> lock(_state->mtx);
-                    return _state->value;
+        namespace Vision {
+            struct Image {
+                int32_t width = 0;
+                int32_t height = 0;
+                std::vector<uint8_t> data;
+            };
+        }
+
+        namespace IO {
+            namespace Console {
+                namespace Colors {
+                    static constexpr const char* Cyan = "\033[36m";
+                    static constexpr const char* Red = "\033[31m";
+                    static constexpr const char* Purple = "\033[35m";
+                    static constexpr const char* Orange = "\033[33m";
+                    static constexpr const char* Grey = "\033[90m";
+                    static constexpr const char* Reset = "\033[0m";
                 }
-            };
-        }
-    }
-
-    // Generic to_string for interpolated strings
-    template<typename T>
-    std::string horizon_to_string(const T& val) {
-        if constexpr (std::is_arithmetic_v<T>) {
-            return std::to_string(val);
-        } else {
-            return std::string(val);
-        }
-    }
-
-    inline std::string horizon_to_string(const std::string& val) {
-        return val;
-    }
-
-    inline std::string horizon_to_string(const char* val) {
-        return std::string(val);
-    }
-
-    inline std::string horizon_to_string(bool val) {
-        return val ? "true" : "false";
-    }
-
-    inline std::string horizon_to_string(const System::Signal&) {
-        return "signal";
-    }
-
-    template<typename T>
-    std::string horizon_to_string(const System::Dataflow::Inlet<T>& val) {
-        return horizon_to_string((T)val);
-    }
-
-    inline std::vector<std::string> horizon_split(const std::string& s, char delimiter) {
-        std::vector<std::string> tokens;
-        std::string token;
-        std::istringstream tokenStream(s);
-        while (std::getline(tokenStream, token, delimiter)) {
-            tokens.push_back(token);
-        }
-        return tokens;
-    }
-
-    // Collection Helpers
-    template<typename T>
-    bool horizon_list_contains(const std::vector<T>& list, const T& element) {
-        return std::find(list.begin(), list.end(), element) != list.end();
-    }
-
-    template<typename T>
-    void horizon_list_append(std::vector<T>& list, const T& element) {
-        list.push_back(element);
-    }
-
-    template<typename T>
-    void horizon_remove(std::vector<T>& list, const T& element) {
-        auto it = std::find(list.begin(), list.end(), element);
-        if (it != list.end()) list.erase(it);
-    }
-
-    template<typename T>
-    void horizon_remove_at(std::vector<T>& list, int32_t index) {
-        if (index >= 0 && index < (int32_t)list.size()) {
-            list.erase(list.begin() + index);
-        }
-    }
-
-    template<typename K, typename V, typename Key, typename DefaultV>
-    V horizon_dict_get(const std::unordered_map<K, V>& dict, const Key& key, const DefaultV& defaultValue) {
-        auto it = dict.find(key);
-        if (it != dict.end()) return it->second;
-        return (V)defaultValue;
-    }
-
-    template<typename K, typename V, typename KeyT>
-    void horizon_remove(std::unordered_map<K, V>& dict, const KeyT& key) {
-        dict.erase(key);
-    }
-
-    template<typename K, typename V>
-    std::string horizon_to_string(const std::unordered_map<K, V>& dict) {
-        std::stringstream ss;
-        ss << "{";
-        size_t i = 0;
-        for (const auto& [k, v] : dict) {
-            ss << "\"" << k << "\": " << v;
-            if (++i < dict.size()) ss << ", ";
-        }
-        ss << "}";
-        return ss.str();
-    }
-
-    namespace System {
-        class UUID {
-        public:
-            static std::string generate() {
-                static std::random_device rd;
-                static std::mt19937 gen(rd());
-                static std::uniform_int_distribution<> dis(0, 15);
-                static std::uniform_int_distribution<> dis2(8, 11);
-                std::stringstream ss;
-                ss << std::hex;
-                for (int i = 0; i < 8; i++) ss << dis(gen);
-                ss << "-";
-                for (int i = 0; i < 4; i++) ss << dis(gen);
-                ss << "-4";
-                for (int i = 0; i < 3; i++) ss << dis(gen);
-                ss << "-";
-                ss << dis2(gen);
-                for (int i = 0; i < 3; i++) ss << dis(gen);
-                ss << "-";
-                for (int i = 0; i < 12; i++) ss << dis(gen);
-                return ss.str();
+                inline void Log(const std::string& text, const std::string& color = "") {
+                    std::cout << color << text << Colors::Reset << std::endl;
+                }
             }
-
-            static std::string from_hash(uint64_t h) {
-                std::stringstream ss;
-                ss << std::hex << std::setfill('0') << std::setw(8) << (h & 0xFFFFFFFF)
-                   << "-0000-0000-0000-" 
-                   << std::setw(12) << h;
-                return ss.str();
+            inline std::future<char> ReadKey() {
+                return std::async(std::launch::async, []() {
+                    struct termios oldt, newt;
+                    tcgetattr(STDIN_FILENO, &oldt);
+                    newt = oldt;
+                    newt.c_lflag &= ~(ICANON | ECHO);
+                    tcsetattr(STDIN_FILENO, TCSANOW, &newt);
+                    char c = getchar();
+                    tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+                    return c;
+                });
             }
-        };
-
-        static uint64_t hash_str(const std::string& s) {
-            uint64_t hash = 5381;
-            for (char c : s) hash = ((hash << 5) + hash) + c;
-            return hash;
         }
 
-        namespace Distributed {
-            struct AppDescriptor {
-                bool isLocal;
-                std::string id;
-                std::string uuid;
-                std::vector<std::string> ports;
-            };
-            using AppDescriptorPtr = std::shared_ptr<AppDescriptor>;
+        namespace Vision {
+            class ImageProcessor : public Distributed::BaseUnit {
+            public:
+                int32_t width = 640;
+                int32_t height = 640;
+                Dataflow::Inlet<Image> input;
+                Dataflow::Outlet<Image> output;
 
-            struct Message {
-                uint8_t type;          // 0:notify, 1:broadcast, 2:heartbeat, 3:goodbye
-                char target[64];       // UUID or UnitName or AppID
-                char method[64];       // Method name
-                char payload[256];     // Serialized args or IP list
-                char senderUuid[64];   // UUID of the originating Node (for loop suppression)
+                ImageProcessor(int32_t w = 640, int32_t h = 640) 
+                    : BaseUnit("ImageProcessor"), width(w), height(h) {
+                    input.onUpdate([this](const Image& img) {
+                        this->process(img);
+                    });
+                }
+
+                void process(const Image& src) {
+                    if (src.data.empty()) return;
+                    Image dst; dst.width = width; dst.height = height; dst.data.resize(width * height * 3);
+                    float scaleX = (float)src.width / width;
+                    float scaleY = (float)src.height / height;
+                    for (int y = 0; y < height; ++y) {
+                        for (int x = 0; x < width; ++x) {
+                            int x0 = (int)(x * scaleX); int y0 = (int)(y * scaleY);
+                            int srcIdx = (y0 * src.width + x0) * 3;
+                            int dstIdx = (y * width + x) * 3;
+                            if (srcIdx + 2 < src.data.size()) {
+                                dst.data[dstIdx] = src.data[srcIdx];
+                                dst.data[dstIdx+1] = src.data[srcIdx+1];
+                                dst.data[dstIdx+2] = src.data[srcIdx+2];
+                            }
+                        }
+                    }
+                    output = dst;
+                }
+                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+            };
+        }
+
+        namespace ML {
+            struct VisionDetection {
+                std::string label; float confidence; float x, y, width, height;
+                VisionDetection() {}
+                VisionDetection(std::string l, float c, float _x, float _y, float _w, float _h)
+                    : label(l), confidence(c), x(_x), y(_y), width(_w), height(_h) {}
             };
 
-            struct TargetLocator {
-                std::string targetId; // UUID or hashed FQN
-                bool isBroadcast;
+            class Model : public Distributed::BaseUnit {
+            private:
+                std::unique_ptr<Ort::Session> session;
+                Ort::Env env;
+                std::vector<const char*> inputNames;
+                std::vector<const char*> outputNames;
                 
-                static TargetLocator Instance(const std::string& uuid) { return {uuid, false}; }
-                static TargetLocator Broadcast(const std::string& fqn) { 
-                    return {UUID::from_hash(hash_str(fqn)), true}; 
-                }
-            };
+                // YOLO specific
+                const int numClasses = 20; // VOC classes for TinyYOLOv2
+                const std::vector<std::string> classNames = {
+                    "aeroplane", "bicycle", "bird", "boat", "bottle", "bus", "car", "cat", "chair", "cow",
+                    "diningtable", "dog", "horse", "motorbike", "person", "pottedplant", "sheep", "sofa", "train", "tvmonitor"
+                };
+                const std::vector<float> anchors = {1.08f, 1.19f, 3.42f, 4.41f, 6.63f, 11.38f, 9.42f, 5.11f, 16.62f, 10.52f};
 
-            class BaseUnit {
             public:
-                std::string uuid;
-                std::string unitName;
-                std::string appId;
-                BaseUnit(std::string name) : unitName(name) {
-                    uuid = UUID::generate();
+                Dataflow::Inlet<Vision::Image> input;
+                Dataflow::Outlet<std::vector<VisionDetection>> detections;
+
+                Model(std::string path = "") : BaseUnit("Model"), env(ORT_LOGGING_LEVEL_WARNING, "HorizonVision") {
+                    if (!path.empty()) {
+                        try {
+                            Ort::SessionOptions sessionOptions;
+                            session = std::make_unique<Ort::Session>(env, path.c_str(), sessionOptions);
+                            IO::Console::Log("ONNX Model Loaded: " + path, IO::Console::Colors::Cyan);
+                            Ort::AllocatorWithDefaultOptions allocator;
+                            for (size_t i = 0; i < session->GetInputCount(); i++) {
+                                auto name = session->GetInputNameAllocated(i, allocator);
+                                inputNames.push_back(strdup(name.get()));
+                            }
+                            for (size_t i = 0; i < session->GetOutputCount(); i++) {
+                                auto name = session->GetOutputNameAllocated(i, allocator);
+                                outputNames.push_back(strdup(name.get()));
+                            }
+                        } catch (...) {}
+                    }
+                    input.onUpdate([this](const Vision::Image& img) { this->runInference(img); });
                 }
-                virtual ~BaseUnit() {}
-                virtual void dispatchNotify(const std::string& method, const std::string& payload) = 0;
-            };
-
-                        class Registry {
-            public:
-                std::mutex mtx;
-                std::unordered_map<std::string, BaseUnit*> localInstances;
-                std::unordered_map<std::string, std::vector<BaseUnit*>> localInstancesByType;
-
-                static Registry& get() {
-                    static Registry instance;
-                    return instance;
-                }
-
-                void registerInstance(BaseUnit* unit);
-                void unregisterInstance(BaseUnit* unit);
-            };
-
-                                    class Node {
-            public:
-                std::string productId;
-                std::string nodeUuid;
-                int port = 9999;
-                int sock;
-                std::thread listenThread;
-                std::thread heartbeatThread;
-                std::thread workerThread;
-                std::atomic<bool> running{false};
-
-                std::mutex discoveryMtx;
-                std::map<std::string, AppDescriptor> discoveredApps;
-                std::map<std::string, std::chrono::steady_clock::time_point> lastSeen;
-
-                std::mutex queueMtx;
-                std::condition_variable queueCv;
-                std::queue<Message> messageQueue;
-
-                static Node& get() {
-                    static Node instance;
-                    return instance;
-                }
-
-                void start(const std::string& id) {
-                    if (running) return;
-                    productId = id;
-                    nodeUuid = UUID::generate();
-                    running = true;
-
-                    sock = socket(AF_INET, SOCK_DGRAM, 0);
-                    int opt = 1;
-                    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-                    setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
-                    
-                    sockaddr_in addr;
-                    addr.sin_family = AF_INET;
-                    addr.sin_addr.s_addr = INADDR_ANY;
-                    addr.sin_port = htons(port);
-                    bind(sock, (struct sockaddr*)&addr, sizeof(addr));
-
-                    listenThread = std::thread([this]() {
-                        char buffer[1024];
-                        sockaddr_in clientAddr;
-                        socklen_t clientLen = sizeof(clientAddr);
-                        while (running) {
-                            int n = recvfrom(sock, buffer, sizeof(buffer), 0, (struct sockaddr*)&clientAddr, &clientLen);
-                            if (n > 0) {
-                                if (n >= (int)sizeof(Message)) {
-                                    Message* msg = (Message*)buffer;
-                                    if (std::string(msg->senderUuid) == nodeUuid) continue;
-                                    enqueueMessage(*msg);
+                
+                inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
+                
+                void runInference(const Vision::Image& img) {
+                    if (!session || img.data.empty()) return;
+                    try {
+                        int64_t W = img.width, H = img.height;
+                        std::vector<int64_t> inputDims = {1, 3, H, W};
+                        std::vector<float> inputTensorValues(1 * 3 * H * W);
+                        for (int i = 0; i < H * W; ++i) {
+                            inputTensorValues[i] = img.data[i * 3] / 255.0f;
+                            inputTensorValues[H * W + i] = img.data[i * 3 + 1] / 255.0f;
+                            inputTensorValues[2 * H * W + i] = img.data[i * 3 + 2] / 255.0f;
+                        }
+                        Ort::MemoryInfo memoryInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+                        Ort::Value inputTensor = Ort::Value::CreateTensor<float>(memoryInfo, inputTensorValues.data(), inputTensorValues.size(), inputDims.data(), inputDims.size());
+                        auto outputTensors = session->Run(Ort::RunOptions{nullptr}, inputNames.data(), &inputTensor, 1, outputNames.data(), outputNames.size());
+                        
+                        float* outputData = outputTensors[0].GetTensorMutableData<float>();
+                        auto outputShape = outputTensors[0].GetTensorTypeAndShapeInfo().GetShape();
+                        
+                        // TinyYOLOv2 Output: [1, 125, 13, 13]
+                        // 125 = 5 anchors * (5 coords + 20 classes)
+                        int gridH = 13, gridW = 13;
+                        int numAnchors = 5;
+                        std::vector<VisionDetection> res;
+                        
+                        float maxConfidenceSeen = 0.0f;
+                        for (int y = 0; y < gridH; ++y) {
+                            for (int x = 0; x < gridW; ++x) {
+                                for (int a = 0; a < numAnchors; ++a) {
+                                    // Try alternate indexing: [1, 13, 13, 125]
+                                    int offset = (y * gridW + x) * numAnchors * (5 + numClasses) + a * (5 + numClasses);
+                                    
+                                    float confidence = sigmoid(outputData[offset + 4]);
+                                    if (confidence > maxConfidenceSeen) maxConfidenceSeen = confidence;
+                                    if (confidence < 0.1f) continue;
+                                    
+                                    float tx = outputData[offset + 0];
+                                    float ty = outputData[offset + 1];
+                                    float tw = outputData[offset + 2];
+                                    float th = outputData[offset + 3];
+                                    
+                                    // Softmax on classes
+                                    int bestClass = -1;
+                                    float maxProb = 0.0f;
+                                    for (int c = 0; c < numClasses; ++c) {
+                                        float prob = outputData[offset + 5 + c];
+                                        if (prob > maxProb) { maxProb = prob; bestClass = c; }
+                                    }
+                                    
+                                    float finalScore = confidence * maxProb;
+                                    if (finalScore < 0.2f) continue;
+                                    
+                                    float cx = (x + sigmoid(tx)) / gridW;
+                                    float cy = (y + sigmoid(ty)) / gridH;
+                                    float cw = (exp(tw) * anchors[a * 2]) / gridW;
+                                    float ch = (exp(th) * anchors[a * 2 + 1]) / gridH;
+                                    
+                                    res.push_back(VisionDetection(
+                                        classNames[bestClass], finalScore,
+                                        cx - cw/2.0f, cy - ch/2.0f, cw, ch
+                                    ));
                                 }
                             }
                         }
-                    });
-
-                    heartbeatThread = std::thread([this]() {
-                        while (running) {
-                            sendHeartbeat();
-                            cleanupStaleNodes();
-                            std::this_thread::sleep_for(std::chrono::seconds(1));
+                        static int frameCount = 0;
+                        if (frameCount++ % 30 == 0) {
+                            IO::Console::Log("Inference pass. Max confidence: " + std::to_string(maxConfidenceSeen), IO::Console::Colors::Grey);
                         }
-                    });
-
-                    workerThread = std::thread([this]() {
-                        while (running || !messageQueue.empty()) {
-                            std::unique_lock<std::mutex> lock(queueMtx);
-                            queueCv.wait(lock, [this]() { return !messageQueue.empty() || !running; });
-                            if (messageQueue.empty() && !running) break;
-                            
-                            Message msg = messageQueue.front();
-                            messageQueue.pop();
-                            lock.unlock();
-                            processMessage(msg);
-                        }
-                    });
+                        detections = res;
+                    } catch (...) {}
                 }
-
-                void stop() {
-                    if (!running) return;
-                    sendGoodbye();
-                    running = false;
-                    queueCv.notify_all();
-                    shutdown(sock, SHUT_RDWR);
-                    close(sock);
-                    if (listenThread.joinable()) listenThread.detach();
-                    if (heartbeatThread.joinable()) heartbeatThread.detach();
-                    if (workerThread.joinable()) workerThread.join();
-                }
-
-                void enqueueMessage(const Message& msg) {
-                    std::lock_guard<std::mutex> lock(queueMtx);
-                    messageQueue.push(msg);
-                    queueCv.notify_one();
-                }
-
-                void sendGoodbye() {
-                    Message msg;
-                    msg.type = 3; 
-                    strncpy(msg.target, productId.c_str(), sizeof(msg.target));
-                    strncpy(msg.method, nodeUuid.c_str(), sizeof(msg.method));
-                    msg.payload[0] = ' ';
-                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
-                    broadcastMessage(msg);
-                }
-
-                void sendHeartbeat() {
-                    Message msg;
-                    msg.type = 2; 
-                    strncpy(msg.target, productId.c_str(), sizeof(msg.target));
-                    strncpy(msg.method, nodeUuid.c_str(), sizeof(msg.method));
-                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
-                    std::string ipList;
-                    for (const auto& ip : getInterfaceIPs()) {
-                        if (!ipList.empty()) ipList += ",";
-                        ipList += ip;
-                    }
-                    strncpy(msg.payload, ipList.c_str(), sizeof(msg.payload));
-                    broadcastMessage(msg);
-                }
-
-                void cleanupStaleNodes() {
-                    std::lock_guard<std::mutex> lock(discoveryMtx);
-                    auto now = std::chrono::steady_clock::now();
-                    for (auto it = lastSeen.begin(); it != lastSeen.end(); ) {
-                        if (std::chrono::duration_cast<std::chrono::seconds>(now - it->second).count() > 5) {
-                            discoveredApps.erase(it->first);
-                            it = lastSeen.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                }
-
-                std::vector<std::string> getInterfaceIPs() {
-                    std::vector<std::string> ips;
-                    struct ifaddrs *ifaddr, *ifa;
-                    if (getifaddrs(&ifaddr) == -1) return ips;
-                    for (ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
-                        if (ifa->ifa_addr == NULL || ifa->ifa_addr->sa_family != AF_INET) continue;
-                        char host[NI_MAXHOST];
-                        if (getnameinfo(ifa->ifa_addr, sizeof(struct sockaddr_in), host, NI_MAXHOST, NULL, 0, NI_NUMERICHOST) != 0) continue;
-                        std::string ip(host);
-                        if (ip.substr(0, 4) == "127.") continue;
-                        ips.push_back(ip);
-                    }
-                    freeifaddrs(ifaddr);
-                    return ips;
-                }
-
-                void processMessage(const Message& msg) {
-                    if (msg.type == 0) { 
-                        std::lock_guard<std::mutex> lock(Registry::get().mtx);
-                        auto it = Registry::get().localInstances.find(msg.target);
-                        if (it != Registry::get().localInstances.end()) {
-                            it->second->dispatchNotify(msg.method, msg.payload);
-                        }
-                    } else if (msg.type == 1) { 
-                        std::lock_guard<std::mutex> lock(Registry::get().mtx);
-                        auto it = Registry::get().localInstancesByType.find(msg.target);
-                        if (it != Registry::get().localInstancesByType.end()) {
-                            for (auto* inst : it->second) {
-                                inst->dispatchNotify(msg.method, msg.payload);
-                            }
-                        }
-                    } else if (msg.type == 2) { 
-                        std::lock_guard<std::mutex> lock(discoveryMtx);
-                        std::string appUuid = msg.method;
-                        if (appUuid == nodeUuid) return; 
-                        AppDescriptor desc;
-                        desc.isLocal = false;
-                        desc.id = msg.target;
-                        desc.uuid = appUuid;
-                        std::stringstream ss(msg.payload);
-                        std::string ip;
-                        while (std::getline(ss, ip, ',')) desc.ports.push_back(ip);
-                        discoveredApps[appUuid] = desc;
-                        lastSeen[appUuid] = std::chrono::steady_clock::now();
-                    } else if (msg.type == 3) { 
-                        std::lock_guard<std::mutex> lock(discoveryMtx);
-                        std::string appUuid = msg.method;
-                        discoveredApps.erase(appUuid);
-                        lastSeen.erase(appUuid);
-                    }
-                }
-
-                void sendNotify(const std::string& targetUuid, const std::string& method, const std::string& payload) {
-                    Message msg;
-                    msg.type = 0;
-                    strncpy(msg.target, targetUuid.c_str(), sizeof(msg.target));
-                    strncpy(msg.method, method.c_str(), sizeof(msg.method));
-                    strncpy(msg.payload, payload.c_str(), sizeof(msg.payload));
-                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
-                    enqueueMessage(msg);
-                    broadcastMessage(msg);
-                }
-
-                void sendBroadcast(const std::string& unitName, const std::string& method, const std::string& payload) {
-                    Message msg;
-                    msg.type = 1;
-                    strncpy(msg.target, unitName.c_str(), sizeof(msg.target));
-                    strncpy(msg.method, method.c_str(), sizeof(msg.method));
-                    strncpy(msg.payload, payload.c_str(), sizeof(msg.payload));
-                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
-                    enqueueMessage(msg);
-                    broadcastMessage(msg);
-                }
-
-                void sendSignal(BaseUnit* inst, const std::string& method, const std::string& payload) {
-                    if (!inst) return;
-                    sendSignal(TargetLocator::Instance(inst->uuid), method, payload);
-                }
-
-                void sendSignal(const TargetLocator& locator, const std::string& method, const std::string& payload) {
-                    Message msg;
-                    msg.type = locator.isBroadcast ? 1 : 0;
-                    strncpy(msg.target, locator.targetId.c_str(), sizeof(msg.target));
-                    strncpy(msg.method, method.c_str(), sizeof(msg.method));
-                    strncpy(msg.payload, payload.c_str(), sizeof(msg.payload));
-                    strncpy(msg.senderUuid, nodeUuid.c_str(), sizeof(msg.senderUuid));
-                    enqueueMessage(msg);
-                    broadcastMessage(msg);
-                }
-
-                void sendSignal(const std::vector<TargetLocator>& locators, const std::string& method, const std::string& payload) {
-                    for (const auto& loc : locators) {
-                        sendSignal(loc, method, payload);
-                    }
-                }
-
-                std::vector<TargetLocator> findInstances(const std::string& unitName, std::function<bool(BaseUnit*)> filter = nullptr) {
-                    std::vector<TargetLocator> results;
-                    std::lock_guard<std::mutex> lock(Registry::get().mtx);
-                    auto it = Registry::get().localInstancesByType.find(unitName);
-                    if (it != Registry::get().localInstancesByType.end()) {
-                        for (auto* inst : it->second) {
-                            if (!filter || filter(inst)) {
-                                results.push_back(TargetLocator::Instance(inst->uuid));
-                            }
-                        }
-                    }
-                    if (results.empty()) {
-                        results.push_back(TargetLocator::Broadcast(unitName));
-                    }
-                    return results;
-                }
-
-                void broadcastMessage(const Message& msg) {
-                    int bsock = socket(AF_INET, SOCK_DGRAM, 0);
-                    int opt = 1;
-                    setsockopt(bsock, SOL_SOCKET, SO_BROADCAST, &opt, sizeof(opt));
-                    sockaddr_in addr;
-                    addr.sin_family = AF_INET;
-                    addr.sin_port = htons(port);
-                    addr.sin_addr.s_addr = INADDR_BROADCAST;
-                    sendto(bsock, &msg, sizeof(msg), 0, (struct sockaddr*)&addr, sizeof(addr));
-                    close(bsock);
-                }
-
-                ~Node() {
-                    running = false;
-                    queueCv.notify_all();
-                    close(sock);
-                    if (listenThread.joinable()) listenThread.detach();
-                    if (heartbeatThread.joinable()) heartbeatThread.detach();
-                    if (workerThread.joinable()) workerThread.join();
-                }
+                ~Model() { for (auto n : inputNames) free((void*)n); for (auto n : outputNames) free((void*)n); }
+                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
             };
-            inline void Registry::registerInstance(BaseUnit* unit) {
-                std::lock_guard<std::mutex> lock(mtx);
-                localInstances[unit->uuid] = unit;
-                localInstancesByType[unit->unitName].push_back(unit);
-                
-                std::string fqn = Node::get().productId + "." + unit->unitName;
-                std::string fqnHash = UUID::from_hash(hash_str(fqn));
-                localInstancesByType[fqnHash].push_back(unit);
+        }
+
+        namespace Devices {
+            inline std::vector<std::string> FindDevices() {
+                std::vector<std::string> devices;
+                for (int i = 0; i < 16; ++i) {
+                    std::string path = "/dev/video" + std::to_string(i);
+                    int fd = open(path.c_str(), O_RDWR);
+                    if (fd != -1) {
+                        v4l2_capability cap;
+                        if (ioctl(fd, VIDIOC_QUERYCAP, &cap) == 0) {
+                            if (cap.capabilities & V4L2_CAP_VIDEO_CAPTURE) devices.push_back(path);
+                        }
+                        close(fd);
+                    }
+                }
+                return devices;
             }
 
-            inline void Registry::unregisterInstance(BaseUnit* unit) {
-                std::lock_guard<std::mutex> lock(mtx);
-                localInstances.erase(unit->uuid);
-                auto& vec = localInstancesByType[unit->unitName];
-                vec.erase(std::remove(vec.begin(), vec.end(), unit), vec.end());
-
-                std::string fqn = Node::get().productId + "." + unit->unitName;
-                std::string fqnHash = UUID::from_hash(hash_str(fqn));
-                auto& vecFqn = localInstancesByType[fqnHash];
-                vecFqn.erase(std::remove(vecFqn.begin(), vecFqn.end(), unit), vecFqn.end());
-            }
-
-
-            template<typename T>
-            class RemoteOutlet : public ::Horizon::System::Dataflow::Outlet<T> {
-                std::string unitName;
-                std::string outletName;
+            struct V4L2Buffer { void* start; size_t length; };
+            class Camera : public Distributed::BaseUnit {
             public:
-                RemoteOutlet(std::string u, std::string o) : unitName(u), outletName(o) {}
-                RemoteOutlet& operator=(const T& newVal) {
-                    ::Horizon::System::Dataflow::Outlet<T>::operator=(newVal);
-                    Node::get().sendBroadcast(unitName, outletName, ::Horizon::horizon_to_string(newVal));
-                    return *this;
+                Dataflow::Outlet<Vision::Image> stream;
+                std::thread pumpThread; std::atomic<bool> active{true}; std::string devicePath;
+                Camera(std::string path = "/dev/video0") : BaseUnit("Camera"), devicePath(path) {
+                    pumpThread = std::thread([this]() {
+                        int fd = open(devicePath.c_str(), O_RDWR);
+                        if (fd == -1) { runSimulation(); return; }
+                        v4l2_format fmt = {0}; fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+                        fmt.fmt.pix.width = 640; fmt.fmt.pix.height = 480; fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
+                        if (ioctl(fd, VIDIOC_S_FMT, &fmt) == -1) { close(fd); runSimulation(); return; }
+                        v4l2_requestbuffers req = {0}; req.count = 4; req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; req.memory = V4L2_MEMORY_MMAP;
+                        ioctl(fd, VIDIOC_REQBUFS, &req);
+                        std::vector<V4L2Buffer> buffers(req.count);
+                        for (int i = 0; i < req.count; ++i) {
+                            v4l2_buffer buf = {0}; buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; buf.memory = V4L2_MEMORY_MMAP; buf.index = i;
+                            ioctl(fd, VIDIOC_QUERYBUF, &buf);
+                            buffers[i].length = buf.length;
+                            buffers[i].start = mmap(NULL, buf.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, buf.m.offset);
+                            ioctl(fd, VIDIOC_QBUF, &buf);
+                        }
+                        v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE; ioctl(fd, VIDIOC_STREAMON, &type);
+                        while (active) {
+                            v4l2_buffer buf = {0}; buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; buf.memory = V4L2_MEMORY_MMAP;
+                            if (ioctl(fd, VIDIOC_DQBUF, &buf) != -1) {
+                                Vision::Image img; img.width = 640; img.height = 480; img.data.resize(img.width * img.height * 3);
+                                unsigned char* src = (unsigned char*)buffers[buf.index].start;
+                                unsigned char* dst = img.data.data();
+                                for (int i = 0, j = 0; i < img.width * img.height * 2; i += 4, j += 6) {
+                                    int y0 = src[i], u = src[i+1] - 128, y1 = src[i+2], v = src[i+3] - 128;
+                                    auto clamp = [](double v) { return (unsigned char)(v < 0 ? 0 : (v > 255 ? 255 : v)); };
+                                    dst[j] = clamp(y0 + 1.402 * v); dst[j+1] = clamp(y0 - 0.344136 * u - 0.714136 * v); dst[j+2] = clamp(y0 + 1.772 * u);
+                                    dst[j+3] = clamp(y1 + 1.402 * v); dst[j+4] = clamp(y1 - 0.344136 * u - 0.714136 * v); dst[j+5] = clamp(y1 + 1.772 * u);
+                                }
+                                stream = img; ioctl(fd, VIDIOC_QBUF, &buf);
+                            }
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                        ioctl(fd, VIDIOC_STREAMOFF, &type);
+                        for (auto& b : buffers) munmap(b.start, b.length); close(fd);
+                    });
                 }
+                void runSimulation() {
+                    while (active) {
+                        Vision::Image img; img.width = 320; img.height = 240; img.data.resize(img.width * img.height * 3);
+                        static int f = 0; f += 5;
+                        for(int i=0; i<img.data.size(); ++i) img.data[i] = (i + f) % 256;
+                        stream = img; std::this_thread::sleep_for(std::chrono::milliseconds(33));
+                    }
+                }
+                ~Camera() { active = false; if (pumpThread.joinable()) pumpThread.join(); }
+                void wait() {} void kill() { active = false; }
+                void dispatchNotify(const std::string&, const std::string&) override {}
             };
+            inline Camera* GetCamera(std::string id) { auto c = new Camera(id); c->unitName = "Camera:" + id; return c; }
+        }
 
-            inline AppDescriptorPtr getLocalApp() {
-                auto& node = Node::get();
-                auto desc = std::make_shared<AppDescriptor>();
-                desc->isLocal = true;
-                desc->id = node.productId;
-                desc->uuid = node.nodeUuid;
-                desc->ports = node.getInterfaceIPs();
-                return desc;
-            }
+        namespace UI {
+            class AppWindow : public Distributed::BaseUnit {
+            public:
+                Dataflow::Inlet<Vision::Image> input;
+                Display* display = nullptr; ::Window x11_window; GC gc; XImage* ximage = nullptr; std::vector<uint8_t> buffer;
+                int currentW = 0, currentH = 0;
 
-            inline std::vector<AppDescriptorPtr> getNetworkApps() {
-                auto& node = Node::get();
-                std::lock_guard<std::mutex> lock(node.discoveryMtx);
-                std::vector<AppDescriptorPtr> apps;
-                for (const auto& pair : node.discoveredApps) {
-                    apps.push_back(std::make_shared<AppDescriptor>(pair.second));
+                AppWindow(std::string title = "Horizon View") : BaseUnit("Window") {
+                    XInitThreads(); display = XOpenDisplay(NULL);
+                    if (!display) return;
+                    int s = DefaultScreen(display);
+                    x11_window = XCreateSimpleWindow(display, RootWindow(display, s), 10, 10, 640, 480, 1, BlackPixel(display, s), WhitePixel(display, s));
+                    XStoreName(display, x11_window, title.c_str()); XMapWindow(display, x11_window);
+                    gc = DefaultGC(display, s);
+                    input.onUpdate([this](const Vision::Image& img) {
+                        if (!display || img.data.empty()) return;
+                        int d = DefaultDepth(display, DefaultScreen(display));
+                        if (img.width != currentW || img.height != currentH) {
+                            if (ximage) { ximage->data = nullptr; XDestroyImage(ximage); }
+                            currentW = img.width; currentH = img.height;
+                            buffer.resize(currentW * currentH * 4);
+                            ximage = XCreateImage(display, DefaultVisual(display, DefaultScreen(display)), d, ZPixmap, 0, (char*)buffer.data(), currentW, currentH, 32, 0);
+                            XResizeWindow(display, x11_window, currentW, currentH);
+                        }
+                        for (int i = 0, j = 0; i < currentW * currentH * 3; i += 3, j += 4) {
+                            buffer[j] = img.data[i+2]; buffer[j+1] = img.data[i+1]; buffer[j+2] = img.data[i]; buffer[j+3] = 0;
+                        }
+                        XPutImage(display, x11_window, gc, ximage, 0, 0, 0, 0, currentW, currentH); XFlush(display);
+                    });
                 }
-                return apps;
-            }
+                ~AppWindow() { if (display) XCloseDisplay(display); }
+                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+            };
         }
     }
 
-    template<typename T>
-    std::string horizon_to_string(const System::Dataflow::Outlet<T>& val) {
-        return horizon_to_string((T)val);
-    }
-
-    template<typename T>
-    std::string horizon_to_string(const std::vector<T>& val) {
-        std::string res = "[";
-        for (size_t i = 0; i < (size_t)val.size(); ++i) {
-            if (i > 0) res += ", ";
-            res += horizon_to_string(val[i]);
-        }
-        res += "]";
-        return res;
-    }
-
-    inline std::string horizon_to_string(const System::Distributed::AppDescriptor& val) {
-        return "AppDescriptor{id=\"" + val.id + "\", uuid=\"" + val.uuid + "\"}";
-    }
-
-    inline std::string horizon_to_string(const System::Distributed::AppDescriptorPtr& val) {
-        if (!val) return "null";
-        return horizon_to_string(*val);
-    }
+    template<typename T> std::string horizon_to_string(const T& val) { return "obj"; }
+    inline std::string horizon_to_string(const std::string& v) { return v; }
+    inline std::string horizon_to_string(int v) { return std::to_string(v); }
+    inline std::string horizon_to_string(float v) { return std::to_string(v); }
 }

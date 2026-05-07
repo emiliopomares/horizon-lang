@@ -1,0 +1,8 @@
+from Horizon.System import IO
+
+unit TestFuture {
+    behavior {
+        IO.ReadKey().get()
+    }
+}
+app: TestFuture = new TestFuture()

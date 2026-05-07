@@ -46,8 +46,9 @@ public:
         _threads.emplace_back([this]() {
             Horizon::System::IO::Console::Log("Client started, waiting for discovery...");
             Horizon::System::Async::delay(2.0f, &this->_interrupt_ctx);
-            Horizon::System::IO::Console::Log("Attempting to find server and send signal...");
-            Horizon::System::Distributed::Node::get().sendSignal(Horizon::System::Distributed::Node::get().findInstances("com.axioma.server.MyServer", nullptr), "signal", Horizon::horizon_to_string("I see you"));
+            Horizon::System::IO::Console::Log("Press a key to send...");
+            char k = Horizon::System::IO::ReadKey();
+            Horizon::System::Distributed::Node::get().sendSignal(Horizon::System::Distributed::Node::get().findInstances("com.axioma.server.MyServer", nullptr), "signal", Horizon::horizon_to_string(std::string("I'm receiving the key: ") + Horizon::horizon_to_string(k)));
             Horizon::System::IO::Console::Log("Signal sent. Waiting 2s before exit.");
             Horizon::System::Async::delay(2.0f, &this->_interrupt_ctx);
         });

@@ -1,0 +1,33 @@
+#meta = {appid = "com.axioma.video_test"}
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System.Devices import FindDevices, GetCamera
+from Horizon.System.UI import Window
+
+unit Main {
+    
+    // 1. Discover devices
+    devs = FindDevices()
+    for d in devs {
+        IO.Console.Log($"Found device: {d}")
+    }
+
+    if (devs.length > 0) {
+        // 2. Get the first camera
+        cam = GetCamera(devs[0])
+
+        // 3. Create a window
+        win = new Window("Webcam Stream")
+
+        // 4. Pipe the stream to the window
+        win.input <- cam.stream
+
+        IO.Console.Log("Piping webcam stream to window...")
+    } else {
+        IO.Console.Log("No webcams found!")
+    }
+    
+}
+
+m: Main = new Main()
+.= Async.delay(10.0) // wait 10 seconds and exit

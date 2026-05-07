@@ -46,4 +46,3 @@ loop {
         sw.input = void // emit event
     }
 }
-

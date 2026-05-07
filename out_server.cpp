@@ -58,7 +58,7 @@ public:
         _threads.emplace_back([this]() {
             Horizon::System::IO::Console::Log("Server started, waiting for signals...");
             while (true) {
-                Horizon::System::Async::delay(1.0f, &this->_interrupt_ctx);
+                (Horizon::System::Async::delay(1.0f, &this->_interrupt_ctx)).get();
             };
         });
         return this;

@@ -162,7 +162,7 @@ public:
             this->sw->setChannel(0);
             this->sw->inputs[0] = "A";
             this->sw->inputs[1] = "B";
-            Horizon::System::Async::delay(1.0f, &this->_interrupt_ctx);
+            (Horizon::System::Async::delay(1.0f, &this->_interrupt_ctx)).get();
             Horizon::System::IO::Console::Log("Setting channel 1");
             this->sw->setChannel(1);
             this->sw->inputs[1] = "C";

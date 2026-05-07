@@ -117,6 +117,16 @@ async function main() {
         ]);
         results.push({ name: 'Asynchronous Signaling', passed: asyncPassed });
 
+        // Test 3: Asynchronous Lifecycle
+        const lifecyclePassed = await runTest('Asynchronous Lifecycle', [
+            { 
+                fixture: 'tests/fixtures/async_lifecycle.hz', 
+                output: 'lifecycle_test', 
+                finalExpect: 'prints after two seconds' 
+            }
+        ]);
+        results.push({ name: 'Asynchronous Lifecycle', passed: lifecyclePassed });
+
         console.log('\n' + '='.repeat(40));
         console.log('SUMMARY:');
         for (const r of results) {

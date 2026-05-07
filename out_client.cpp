@@ -45,11 +45,11 @@ public:
         if (_is_singleton) return this;
         _threads.emplace_back([this]() {
             Horizon::System::IO::Console::Log("Client started, waiting for discovery...");
-            Horizon::System::Async::delay(2.0f, &this->_interrupt_ctx);
+            (Horizon::System::Async::delay(2.0f, &this->_interrupt_ctx)).get();
             Horizon::System::IO::Console::Log("Attempting to find server and send signal...");
-            Horizon::System::Distributed::Node::get().sendSignal(Horizon::System::Distributed::Node::get().findInstances("com.axioma.server.MyServer", nullptr), "signal", Horizon::horizon_to_string("I see you"));
+            Horizon::System::Distributed::Node::get().sendSignal(Horizon::System::Distributed::Node::get().findInstances("com.axioma.server.MyServer"), "signal", Horizon::horizon_to_string("I see you"));
             Horizon::System::IO::Console::Log("Signal sent. Waiting 2s before exit.");
-            Horizon::System::Async::delay(2.0f, &this->_interrupt_ctx);
+            (Horizon::System::Async::delay(2.0f, &this->_interrupt_ctx)).get();
         });
         return this;
     }

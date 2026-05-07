@@ -138,7 +138,10 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitUnitDecl(ctx) {
         const idents = ctx.IDENT();
-        const name = idents[0].getText(); // The first IDENT is the unit name
+        let name = idents[0].getText();
+        const isStruct = name.startsWith('__struct_');
+        if (isStruct) name = name.substring(9);
+
         const genericParams = [];
         const baseTypes = [];
 
@@ -170,6 +173,14 @@ class ASTBuilder extends HorizonParserVisitor {
         }
 
         const bodyElements = ctx.unitBodyElement().map(e => this.visit(e));
+        
+        if (isStruct) {
+            // Struct members should only be VariableDeclarations
+            // We'll ignore other things for now or let them be.
+            const members = bodyElements.filter(e => e.type === 'VariableDeclaration');
+            return AST.StructDeclaration(name, members);
+        }
+
         return AST.UnitDeclaration(name, bodyElements, baseTypes, genericParams);
     }
 
@@ -411,13 +422,13 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitFromImport(ctx) {
-        const moduleName = this.visit(ctx.qualifiedName());
+        const moduleName = ctx.qualifiedName().IDENT().map(id => id.getText()).join('.');
         const imports = this.visit(ctx.importList());
         return AST.ImportDeclaration(moduleName, imports);
     }
 
     visitFromSimpleImport(ctx) {
-        const moduleName = this.visit(ctx.qualifiedName());
+        const moduleName = ctx.qualifiedName().IDENT().map(id => id.getText()).join('.');
         const imports = [{ name: ctx.IDENT().getText(), alias: null }];
         return AST.ImportDeclaration(moduleName, imports);
     }

@@ -1,73 +1,15 @@
+#meta = {appid = "com.axioma.lifecycle_test"}
 from Horizon.System import IO
 from Horizon.System import Async
-from Horizon.System import Random
 
-unit Sleeper {
-
-	noiseCount:int32 = 0
-
-	noise() {
-		if (noiseCount<4) {
-			IO.Console.Log(" Uhu??? ... ", color=IO.Console.Colors.Grey)
-			noiseCount++
-		}
-		else {
-			IO.Console.Log(" What is that noise? ... ", color=IO.Console.Colors.Grey)
-			goto cycles.awake
-		}
-	}
-
-	behavior: parallel {
-	
-		cycles: exclusive: {
-	
-			goto sleeping
-			
-			sleeping: {
-				noiseCount = 0
-				IO.Console.Log("I'm sleeping, ZZZZZ", color=IO.Console.Colors.Cyan)
-				// The state is expected to just sit there when there are no more instructions
-			}
-			
-			awake: {
-				awakeTime:float32 = Random.Uniform(from=6.0, to=9.0)
-				IO.Console.Log($"I'm awake!! (will sleep in {awakeTime} seconds)", color=IO.Console.Colors.Orange)
-				await Async.delay(awakeTime)
-				goto parent.sleeping
-			}
-			
-		}
-		
-		counter: {
-			totalRunTime:float32 = 15.0
-			.= Async.delay(totalRunTime)
-			this.kill()	
-		}
-	
-	}
-
+unit LifecycleTest {
+    behavior {
+        IO.Console.Log("start")
+        f: Future<void> = Async.delay(2.0)
+        IO.Console.Log("prints immediately")
+        .= f
+        IO.Console.Log("prints after two seconds")
+    }
 }
 
-unit NoisyNeighbor {
-
-	s:Sleeper
-
-	constructor(s:Sleeper) {
-		this.s = s
-	}
-	
-	makeNoise() {
-		s.noise()
-	}
-	
-	behavior: {
-		loop {
-			key:char .= IO.ReadKey()
-			makeNoise()
-		}
-	}
-
-}
-
-s:Sleeper = new Sleeper()
-n:NoisyNeighbor = new NoisyNeighbor(s)
+t: LifecycleTest = new LifecycleTest()

@@ -1,0 +1,32 @@
+from Horizon.System.Devices import Camera, FindDevices, GetCamera
+from Horizon.System.UI import Window
+from Horizon.System.ML import Model, VisionDetection
+from Horizon.System.Vision import ImageProcessor
+from Horizon.System import IO
+
+// Find cameras
+cams: [string] = FindDevices()
+let mut cam_path: string = "/dev/video0"
+if (cams.length > 0) { cam_path = cams[0] }
+let cam: Camera = GetCamera(cam_path)
+
+let win: Window = new Window(title="Horizon AI Vision")
+let ml: Model = new Model(fromPath="./onnx/yolo.onnx")
+
+// Create a processor to resize frames for the model (TinyYOLO expects 416x416)
+let proc: ImageProcessor = new ImageProcessor(width=416, height=416)
+
+// Connections
+cam.stream -> win.input   // Full res to window
+cam.stream -> proc.input  // Stream to processor
+proc.output -> ml.input   // Resized to model
+
+// Handle detections
+ml.detections.onUpdate = (results: [VisionDetection]) {
+    for det in results {
+        IO.Console.Log($"Detected: {det.label} ({det.confidence}) at [{det.x}, {det.y}, {det.width}, {det.height}]", IO.Console.Colors.Purple)
+    }
+}
+
+IO.Console.Log("Vision System Active (Native ONNX). Press any key to exit.", IO.Console.Colors.Orange)
+.= IO.ReadKey()

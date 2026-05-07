@@ -50,7 +50,7 @@ public:
     // Public & Remote Methods
     std::function<Horizon::System::Signal(std::string)> signal = [=, this](std::string msg) {
         Horizon::System::IO::Console::Log("Receiver: starting slow work (2s)...");
-        Horizon::System::Async::delay(2.0f, &this->_interrupt_ctx);
+        (Horizon::System::Async::delay(2.0f, &this->_interrupt_ctx)).get();
         Horizon::System::IO::Console::Log(std::string("Receiver: finished work: ") + Horizon::horizon_to_string(msg));
         return Horizon::System::Signal{};
     };
@@ -101,11 +101,11 @@ public:
         if (_is_singleton) return this;
         _threads.emplace_back([this]() {
             SlowReceiver* r = ((new SlowReceiver())->_start_behavior());
-            Horizon::System::Async::delay(0.5f, &this->_interrupt_ctx);
+            (Horizon::System::Async::delay(0.5f, &this->_interrupt_ctx)).get();
             Horizon::System::IO::Console::Log("Sender: sending signal ^");
             Horizon::System::Distributed::Node::get().sendSignal(r, "signal", Horizon::horizon_to_string("Async Test"));
             Horizon::System::IO::Console::Log("Sender: Signal sent! I should see this immediately.");
-            Horizon::System::Async::delay(3.0f, &this->_interrupt_ctx);
+            (Horizon::System::Async::delay(3.0f, &this->_interrupt_ctx)).get();
             Horizon::System::IO::Console::Log("Sender: finished behavior.");
         });
         return this;

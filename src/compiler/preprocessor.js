@@ -34,6 +34,10 @@ function preprocess(source) {
     // Strip `export` keyword before `unit` or `struct` since parser doesn't support it yet
     result = result.replace(/^(\s*)export\s+unit\b/gm, '$1unit');
     result = result.replace(/^(\s*)export\s+struct\b/gm, '$1struct');
+    
+    // Transform struct IDENT { ... } to unit __struct_IDENT { ... }
+    result = result.replace(/^(\s*)struct\s+([A-Za-z_][A-Za-z0-9_]*)/gm, '$1unit __struct_$2');
+    
     result = expandGuardGoto(result);
     return result;
 }

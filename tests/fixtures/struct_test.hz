@@ -1,0 +1,18 @@
+from Horizon.System import IO
+
+struct Point {
+    x: int32
+    y: int32
+}
+
+unit Main {
+    behavior {
+        p: Point = Point(10, 20)
+        IO.Console.Log($"Point: {p.x}, {p.y}")
+        
+        p.x = 100
+        IO.Console.Log($"Point updated: {p.x}, {p.y}")
+    }
+}
+
+m: Main = new Main()

@@ -10,7 +10,7 @@ unit MyServer {
     behavior {
         IO.Console.Log("Server started, waiting for signals...")
         while (true) {
-            Async.delay(1.0)
+            await Async.delay(1.0)
         }
     }
 }
