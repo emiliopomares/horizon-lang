@@ -23,7 +23,7 @@ handler:DiscoveryHandler = new DiscoveryHandler()
 
 loop {
     IO.Console.Log("Press any key to broadcast (or 'q' to quit)...")
-    key:char = IO.ReadKey()
+    key:char .= IO.ReadKey()
     if (key == 'q') {
         break
     }

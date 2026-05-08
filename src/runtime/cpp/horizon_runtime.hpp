@@ -38,6 +38,18 @@ namespace Horizon {
     template<typename T> class HorizonList : public std::vector<T> {
     public:
         using std::vector<T>::vector;
+        HorizonList& operator=(const HorizonList& other) {
+            std::vector<T>::operator=(other);
+            return *this;
+        }
+        HorizonList& operator=(const std::vector<T>& other) {
+            std::vector<T>::operator=(other);
+            return *this;
+        }
+        HorizonList& operator=(std::initializer_list<T> list) {
+            std::vector<T>::operator=(list);
+            return *this;
+        }
         void append(const T& val) { this->push_back(val); }
         void remove(const T& val) { auto it = std::find(this->begin(), this->end(), val); if (it != this->end()) this->erase(it); }
         void removeAt(size_t index) { if (index < this->size()) this->erase(this->begin() + index); }
@@ -101,6 +113,12 @@ namespace Horizon {
         };
 
         namespace Distributed {
+            struct AppDescriptor {
+                std::string id;
+                std::string uuid;
+                HorizonList<std::string> ports;
+            };
+
             class BaseUnit;
             inline thread_local BaseUnit* current_unit = nullptr;
 
@@ -139,6 +157,17 @@ namespace Horizon {
                 void unregisterInstance(BaseUnit* u) { std::lock_guard<std::mutex> lock(mtx); instances.erase(u->uuid); }
             };
 
+            inline AppDescriptor getLocalApp() {
+                AppDescriptor d;
+                d.id = "local";
+                d.uuid = "0000-0000-0000-0000";
+                return d;
+            }
+
+            inline HorizonList<AppDescriptor> getNetworkApps() {
+                return HorizonList<AppDescriptor>();
+            }
+
             inline void BaseUnit::kill() { 
                 if (_is_killed) return; 
                 _is_killed = true; 
@@ -173,7 +202,11 @@ namespace Horizon {
             public:
                 std::shared_ptr<InletState<T>> _state;
                 Inlet() : _state(std::make_shared<InletState<T>>()) {}
-                void onUpdate(std::function<void(const T&)> cb) { std::lock_guard<std::mutex> lock(_state->mtx); _state->callback = cb; }
+                template<typename F>
+                void onUpdate(F cb) { 
+                    std::lock_guard<std::mutex> lock(_state->mtx); 
+                    _state->callback = [cb](const T& v) { cb(v); }; 
+                }
                 void setValue(const T& val) { _state->setValue(val); }
                 Inlet& operator=(const T& val) { setValue(val); return *this; }
                 operator T() const { std::lock_guard<std::mutex> lock(_state->mtx); return _state->lastValue; }
@@ -181,6 +214,7 @@ namespace Horizon {
             template<typename T> class Outlet {
             public:
                 std::shared_ptr<OutletState<T>> _state;
+                std::vector<std::shared_ptr<Inlet<T>>> _internal_inlets;
                 Outlet() : _state(std::make_shared<OutletState<T>>()) {}
                 void connect(Inlet<T>& inlet) {
                     std::lock_guard<std::mutex> lock(_state->mtx);
@@ -191,10 +225,12 @@ namespace Horizon {
                     std::lock_guard<std::mutex> istate_lock(inlet._state->mtx);
                     inlet._state->connectedOutlet = this;
                 }
-                void onUpdate(std::function<void(const T&)> cb) {
-                    auto in = new Inlet<T>();
+                template<typename F>
+                void onUpdate(F cb) {
+                    auto in = std::make_shared<Inlet<T>>();
                     in->onUpdate(cb);
                     this->connect(*in);
+                    _internal_inlets.push_back(in);
                 }
                 Outlet& operator=(const T& newVal) {
                     std::lock_guard<std::mutex> lock(_state->mtx);
@@ -321,11 +357,94 @@ namespace Horizon {
         }
 
         namespace ML {
+            class ITensorBridge {
+            public:
+                virtual ~ITensorBridge() = default;
+                virtual std::vector<float> pack() = 0;
+                virtual void unpack(const std::vector<float>& data) = 0;
+            };
+
+            class ImageTensorBridge : public ITensorBridge {
+            private:
+                Vision::Image lastImage;
+                std::function<void(const Vision::Image&)> onUpdate;
+                bool rgb = false; float scale = 255.0f; float offset = 0.0f;
+            public:
+                Dataflow::Inlet<Vision::Image> input;
+                Dataflow::Outlet<Vision::Image> output;
+
+                ImageTensorBridge(bool rgbOrder = true, float s = 255.0f, float o = 0.0f) 
+                    : rgb(rgbOrder), scale(s), offset(o) {
+                    input.onUpdate([this](const Vision::Image& img) {
+                        lastImage = img;
+                        if (onUpdate) onUpdate(img);
+                    });
+                }
+
+                void setOnUpdate(std::function<void(const Vision::Image&)> cb) { onUpdate = cb; }
+
+                std::vector<float> pack() override {
+                    if (lastImage.data.empty()) return {};
+                    std::vector<float> tensor(3 * lastImage.height * lastImage.width);
+                    int h = lastImage.height, w = lastImage.width;
+                    for (int i = 0; i < h * w; ++i) {
+                        for (int c = 0; c < 3; ++c) {
+                            int srcIdx = i * 3 + (rgb ? c : (2 - c));
+                            tensor[c * h * w + i] = (lastImage.data[srcIdx] / scale) + offset;
+                        }
+                    }
+                    return tensor;
+                }
+
+                void unpack(const std::vector<float>& data) override {
+                    // Vision model output (e.g. segmentation)
+                    Vision::Image img; img.width = lastImage.width; img.height = lastImage.height;
+                    img.data.resize(img.width * img.height * 3);
+                    int h = img.height, w = img.width;
+                    for (int i = 0; i < h * w; ++i) {
+                        for (int c = 0; c < 3; ++c) {
+                            int dstIdx = i * 3 + (rgb ? c : (2 - c));
+                            float val = (data[c * h * w + i] - offset) * scale;
+                            img.data[dstIdx] = (uint8_t)std::clamp((float)val, 0.0f, 255.0f);
+                        }
+                    }
+                    output = img;
+                }
+            };
+
             struct VisionDetection {
                 std::string label; float confidence; float x, y, width, height;
                 VisionDetection() {}
                 VisionDetection(std::string l, float c, float _x, float _y, float _w, float _h)
                     : label(l), confidence(c), x(_x), y(_y), width(_w), height(_h) {}
+            };
+
+            class GenericTensorBridge : public ITensorBridge {
+            private:
+                HorizonList<float> lastList;
+                std::function<void()> onUpdate;
+            public:
+                Dataflow::Inlet<HorizonList<float>> input;
+                Dataflow::Outlet<HorizonList<float>> output;
+
+                GenericTensorBridge() {
+                    input.onUpdate([this](const HorizonList<float>& list) {
+                        lastList = list;
+                        if (onUpdate) onUpdate();
+                    });
+                }
+
+                void setOnUpdate(std::function<void()> cb) { onUpdate = cb; }
+
+                std::vector<float> pack() override {
+                    return std::vector<float>(lastList.begin(), lastList.end());
+                }
+
+                void unpack(const std::vector<float>& data) override {
+                    HorizonList<float> hl;
+                    hl.assign(data.begin(), data.end());
+                    output = hl;
+                }
             };
 
             class Model : public Distributed::BaseUnit {
@@ -335,18 +454,11 @@ namespace Horizon {
                 std::vector<const char*> inputNames;
                 std::vector<const char*> outputNames;
                 
-                // YOLO specific
-                const int numClasses = 20; // VOC classes for TinyYOLOv2
-                const std::vector<std::string> classNames = {
-                    "aeroplane", "bicycle", "bird", "boat", "bottle", "bus", "car", "cat", "chair", "cow",
-                    "diningtable", "dog", "horse", "motorbike", "person", "pottedplant", "sheep", "sofa", "train", "tvmonitor"
-                };
-                const std::vector<float> anchors = {1.08f, 1.19f, 3.42f, 4.41f, 6.63f, 11.38f, 9.42f, 5.11f, 16.62f, 10.52f};
+                std::map<std::string, std::shared_ptr<ITensorBridge>> inputBridges;
+                std::map<std::string, std::shared_ptr<ITensorBridge>> outputBridges;
+                std::vector<std::shared_ptr<void>> _mapped_resources;
 
             public:
-                Dataflow::Inlet<Vision::Image> input;
-                Dataflow::Outlet<std::vector<VisionDetection>> detections;
-
                 Model(std::string path = "") : BaseUnit("Model"), env(ORT_LOGGING_LEVEL_WARNING, "HorizonVision") {
                     if (!path.empty()) {
                         try {
@@ -356,97 +468,168 @@ namespace Horizon {
                             Ort::AllocatorWithDefaultOptions allocator;
                             for (size_t i = 0; i < session->GetInputCount(); i++) {
                                 auto name = session->GetInputNameAllocated(i, allocator);
-                                inputNames.push_back(strdup(name.get()));
+                                std::string n = name.get();
+                                inputNames.push_back(strdup(n.c_str()));
+                                auto shape = session->GetInputTypeInfo(i).GetTensorTypeAndShapeInfo().GetShape();
+                                std::string sh = "[";
+                                for(auto s : shape) sh += std::to_string(s) + ",";
+                                sh += "]";
+                                IO::Console::Log("  Input [" + std::to_string(i) + "]: " + n + " shape " + sh, IO::Console::Colors::Grey);
                             }
                             for (size_t i = 0; i < session->GetOutputCount(); i++) {
                                 auto name = session->GetOutputNameAllocated(i, allocator);
-                                outputNames.push_back(strdup(name.get()));
+                                std::string n = name.get();
+                                outputNames.push_back(strdup(n.c_str()));
+                                auto shape = session->GetOutputTypeInfo(i).GetTensorTypeAndShapeInfo().GetShape();
+                                std::string sh = "[";
+                                for(auto s : shape) sh += std::to_string(s) + ",";
+                                sh += "]";
+                                IO::Console::Log("  Output [" + std::to_string(i) + "]: " + n + " shape " + sh, IO::Console::Colors::Grey);
+                                auto metadata = session->GetModelMetadata();
+                                auto producer = metadata.GetProducerNameAllocated(allocator);
+                                if (producer) IO::Console::Log("  Producer: " + std::string(producer.get()), IO::Console::Colors::Grey);
                             }
                         } catch (...) {}
                     }
-                    input.onUpdate([this](const Vision::Image& img) { this->runInference(img); });
                 }
-                
-                inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
-                
-                void runInference(const Vision::Image& img) {
-                    if (!session || img.data.empty()) return;
+
+                void mapInput(std::string name, Dataflow::Outlet<Vision::Image>& outlet) {
+                    auto bridge = std::make_shared<ImageTensorBridge>();
+                    bridge->setOnUpdate([this](const Vision::Image& img) { this->runInference(); });
+                    outlet.connect(bridge->input);
+                    inputBridges[name] = bridge;
+                }
+
+                void mapInput(std::string name, Dataflow::Outlet<HorizonList<float>>& outlet) {
+                    auto bridge = std::make_shared<GenericTensorBridge>();
+                    bridge->setOnUpdate([this]() { this->runInference(); });
+                    outlet.connect(bridge->input);
+                    inputBridges[name] = bridge;
+                }
+
+                void mapOutput(std::string name, Dataflow::Inlet<HorizonList<float>>& inlet) {
+                    auto bridge = std::make_shared<GenericTensorBridge>();
+                    bridge->output.connect(inlet);
+                    outputBridges[name] = bridge;
+                }
+
+                void runInference() {
+                    if (!session || inputBridges.empty()) return;
                     try {
-                        int64_t W = img.width, H = img.height;
-                        std::vector<int64_t> inputDims = {1, 3, H, W};
-                        std::vector<float> inputTensorValues(1 * 3 * H * W);
-                        for (int i = 0; i < H * W; ++i) {
-                            inputTensorValues[i] = img.data[i * 3] / 255.0f;
-                            inputTensorValues[H * W + i] = img.data[i * 3 + 1] / 255.0f;
-                            inputTensorValues[2 * H * W + i] = img.data[i * 3 + 2] / 255.0f;
+                        std::vector<Ort::Value> inputTensors;
+                        std::vector<const char*> activeInputNames;
+                        Ort::MemoryInfo mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+
+                        for (auto const& [name, bridge] : inputBridges) {
+                            auto buf = bridge->pack();
+                            if (buf.empty()) return;
+
+                            // Find shape in session
+                            std::vector<int64_t> dims;
+                            for (size_t i = 0; i < session->GetInputCount(); i++) {
+                                auto inName = session->GetInputNameAllocated(i, Ort::AllocatorWithDefaultOptions());
+                                if (name == inName.get()) {
+                                    auto shape = session->GetInputTypeInfo(i).GetTensorTypeAndShapeInfo().GetShape();
+                                    for (auto s : shape) dims.push_back(s < 0 ? 1 : s);
+                                    // Hack for YOLO if shape is dynamic
+                                    if (dims.size() >= 4 && dims[2] == 0) { dims[2] = 416; dims[3] = 416; }
+                                    break;
+                                }
+                            }
+                            if (dims.empty()) continue;
+
+                            inputTensors.push_back(Ort::Value::CreateTensor<float>(mem, (float*)buf.data(), buf.size(), dims.data(), dims.size()));
+                            activeInputNames.push_back(name.c_str());
                         }
-                        Ort::MemoryInfo memoryInfo = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-                        Ort::Value inputTensor = Ort::Value::CreateTensor<float>(memoryInfo, inputTensorValues.data(), inputTensorValues.size(), inputDims.data(), inputDims.size());
-                        auto outputTensors = session->Run(Ort::RunOptions{nullptr}, inputNames.data(), &inputTensor, 1, outputNames.data(), outputNames.size());
+
+                        if (inputTensors.size() < inputBridges.size()) return;
+
+                        auto outputTensors = session->Run(Ort::RunOptions{nullptr}, activeInputNames.data(), inputTensors.data(), inputTensors.size(), outputNames.data(), outputNames.size());
+
+                        for (size_t i = 0; i < outputTensors.size(); i++) {
+                            std::string name = outputNames[i];
+                            if (outputBridges.count(name)) {
+                                float* data = outputTensors[i].GetTensorMutableData<float>();
+                                size_t count = outputTensors[i].GetTensorTypeAndShapeInfo().GetElementCount();
+                                std::vector<float> vec(data, data + count);
+                                outputBridges[name]->unpack(vec);
+                            }
+                        }
+                    } catch (...) {}
+                }
+
+                ~Model() { for (auto n : inputNames) free((void*)n); for (auto n : outputNames) free((void*)n); }
+                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+            };
+
+            class YoloDecoder : public Distributed::BaseUnit {
+            private:
+                const int numClasses = 20;
+                const std::vector<std::string> classNames = {
+                    "aeroplane", "bicycle", "bird", "boat", "bottle", "bus", "car", "cat", "chair", "cow",
+                    "diningtable", "dog", "horse", "motorbike", "person", "pottedplant", "sheep", "sofa", "train", "tvmonitor"
+                };
+                const std::vector<float> anchors = {1.08f, 1.19f, 3.42f, 4.41f, 6.63f, 11.38f, 9.42f, 5.11f, 16.62f, 10.52f};
+                inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
+
+            public:
+                Dataflow::Inlet<HorizonList<float>> input;
+                Dataflow::Outlet<HorizonList<VisionDetection>> outputs;
+
+                YoloDecoder() : BaseUnit("YoloDecoder") {
+                    input.onUpdate([this](const HorizonList<float>& data) {
+                        static int frameCount = 0;
+                        int gridH = 13, gridW = 13, numAnchors = 5;
+                        float maxConf = 0;
+                        HorizonList<VisionDetection> res;
                         
-                        float* outputData = outputTensors[0].GetTensorMutableData<float>();
-                        auto outputShape = outputTensors[0].GetTensorTypeAndShapeInfo().GetShape();
-                        
-                        // TinyYOLOv2 Output: [1, 125, 13, 13]
-                        // 125 = 5 anchors * (5 coords + 20 classes)
-                        int gridH = 13, gridW = 13;
-                        int numAnchors = 5;
-                        std::vector<VisionDetection> res;
-                        
-                        float maxConfidenceSeen = 0.0f;
                         for (int y = 0; y < gridH; ++y) {
                             for (int x = 0; x < gridW; ++x) {
                                 for (int a = 0; a < numAnchors; ++a) {
-                                    // Try alternate indexing: [1, 13, 13, 125]
-                                    int offset = (y * gridW + x) * numAnchors * (5 + numClasses) + a * (5 + numClasses);
+                                    int featureOffset = a * (5 + numClasses);
+                                    auto getVal = [&](int f) {
+                                        int idx = (featureOffset + f) * gridH * gridW + y * gridW + x;
+                                        return (idx < (int)data.size()) ? data[idx] : -10.0f;
+                                    };
+
+                                    float confidence = sigmoid(getVal(4));
+                                    if (confidence > maxConf) maxConf = confidence;
+                                    if (confidence < 0.3f) continue;
                                     
-                                    float confidence = sigmoid(outputData[offset + 4]);
-                                    if (confidence > maxConfidenceSeen) maxConfidenceSeen = confidence;
-                                    if (confidence < 0.1f) continue;
-                                    
-                                    float tx = outputData[offset + 0];
-                                    float ty = outputData[offset + 1];
-                                    float tw = outputData[offset + 2];
-                                    float th = outputData[offset + 3];
-                                    
-                                    // Softmax on classes
-                                    int bestClass = -1;
-                                    float maxProb = 0.0f;
+                                    int bestClass = -1; float maxLogit = -1e9;
                                     for (int c = 0; c < numClasses; ++c) {
-                                        float prob = outputData[offset + 5 + c];
-                                        if (prob > maxProb) { maxProb = prob; bestClass = c; }
+                                        float p = getVal(5 + c);
+                                        if (p > maxLogit) { maxLogit = p; bestClass = c; }
                                     }
                                     
-                                    float finalScore = confidence * maxProb;
-                                    if (finalScore < 0.2f) continue;
+                                    // Softmax for classes
+                                    float sum = 0;
+                                    for (int c = 0; c < numClasses; ++c) sum += exp(getVal(5 + c) - maxLogit);
+                                    float prob = exp(getVal(5 + bestClass) - maxLogit) / sum;
                                     
-                                    float cx = (x + sigmoid(tx)) / gridW;
-                                    float cy = (y + sigmoid(ty)) / gridH;
-                                    float cw = (exp(tw) * anchors[a * 2]) / gridW;
-                                    float ch = (exp(th) * anchors[a * 2 + 1]) / gridH;
+                                    float finalScore = confidence * prob;
+                                    if (finalScore < 0.35f) continue;
                                     
-                                    res.push_back(VisionDetection(
-                                        classNames[bestClass], finalScore,
-                                        cx - cw/2.0f, cy - ch/2.0f, cw, ch
-                                    ));
+                                    float cx = (x + sigmoid(getVal(0))) / gridW;
+                                    float cy = (y + sigmoid(getVal(1))) / gridH;
+                                    float cw = (exp(getVal(2)) * anchors[a * 2]) / gridW;
+                                    float ch = (exp(getVal(3)) * anchors[a * 2 + 1]) / gridH;
+                                    
+                                    auto clamp = [](float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); };
+                                    res.push_back(VisionDetection(classNames[bestClass], finalScore, clamp(cx-cw/2), clamp(cy-ch/2), clamp(cw), clamp(ch)));
                                 }
                             }
                         }
-                        static int frameCount = 0;
-                        if (frameCount++ % 30 == 0) {
-                            IO::Console::Log("Inference pass. Max confidence: " + std::to_string(maxConfidenceSeen), IO::Console::Colors::Grey);
-                        }
-                        detections = res;
-                    } catch (...) {}
+                        outputs = res;
+                    });
                 }
-                ~Model() { for (auto n : inputNames) free((void*)n); for (auto n : outputNames) free((void*)n); }
                 void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
             };
         }
 
         namespace Devices {
-            inline std::vector<std::string> FindDevices() {
-                std::vector<std::string> devices;
+            inline HorizonList<std::string> FindDevices() {
+                HorizonList<std::string> devices;
                 for (int i = 0; i < 16; ++i) {
                     std::string path = "/dev/video" + std::to_string(i);
                     int fd = open(path.c_str(), O_RDWR);
@@ -468,11 +651,32 @@ namespace Horizon {
                 std::thread pumpThread; std::atomic<bool> active{true}; std::string devicePath;
                 Camera(std::string path = "/dev/video0") : BaseUnit("Camera"), devicePath(path) {
                     pumpThread = std::thread([this]() {
-                        int fd = open(devicePath.c_str(), O_RDWR);
-                        if (fd == -1) { runSimulation(); return; }
+                        IO::Console::Log("Camera thread started for " + devicePath, IO::Console::Colors::Grey);
+                        int fd = -1;
+                        for (int retry = 0; retry < 5; ++retry) {
+                            fd = open(devicePath.c_str(), O_RDWR);
+                            if (fd != -1) break;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                        }
+                        if (fd == -1) { 
+                            IO::Console::Log("Failed to open camera " + devicePath + ": " + strerror(errno), IO::Console::Colors::Red);
+                            runSimulation(); return; 
+                        }
                         v4l2_format fmt = {0}; fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
                         fmt.fmt.pix.width = 640; fmt.fmt.pix.height = 480; fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
-                        if (ioctl(fd, VIDIOC_S_FMT, &fmt) == -1) { close(fd); runSimulation(); return; }
+                        if (ioctl(fd, VIDIOC_S_FMT, &fmt) == -1) { 
+                            // Try MJPEG if YUYV fails
+                            fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
+                            if (ioctl(fd, VIDIOC_S_FMT, &fmt) == -1) {
+                                IO::Console::Log("Failed to set V4L2 format: " + std::string(strerror(errno)), IO::Console::Colors::Orange);
+                                close(fd); runSimulation(); return; 
+                            }
+                        }
+                        // Check if we actually got what we wanted
+                        if (fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_YUYV && fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_MJPEG) {
+                             IO::Console::Log("Unsupported pixel format", IO::Console::Colors::Orange);
+                             close(fd); runSimulation(); return;
+                        }
                         v4l2_requestbuffers req = {0}; req.count = 4; req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; req.memory = V4L2_MEMORY_MMAP;
                         ioctl(fd, VIDIOC_REQBUFS, &req);
                         std::vector<V4L2Buffer> buffers(req.count);
@@ -484,20 +688,25 @@ namespace Horizon {
                             ioctl(fd, VIDIOC_QBUF, &buf);
                         }
                         v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE; ioctl(fd, VIDIOC_STREAMON, &type);
+                        IO::Console::Log("Camera " + devicePath + " streaming started.", IO::Console::Colors::Cyan);
                         while (active) {
                             v4l2_buffer buf = {0}; buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; buf.memory = V4L2_MEMORY_MMAP;
-                            if (ioctl(fd, VIDIOC_DQBUF, &buf) != -1) {
-                                Vision::Image img; img.width = 640; img.height = 480; img.data.resize(img.width * img.height * 3);
-                                unsigned char* src = (unsigned char*)buffers[buf.index].start;
-                                unsigned char* dst = img.data.data();
-                                for (int i = 0, j = 0; i < img.width * img.height * 2; i += 4, j += 6) {
-                                    int y0 = src[i], u = src[i+1] - 128, y1 = src[i+2], v = src[i+3] - 128;
-                                    auto clamp = [](double v) { return (unsigned char)(v < 0 ? 0 : (v > 255 ? 255 : v)); };
-                                    dst[j] = clamp(y0 + 1.402 * v); dst[j+1] = clamp(y0 - 0.344136 * u - 0.714136 * v); dst[j+2] = clamp(y0 + 1.772 * u);
-                                    dst[j+3] = clamp(y1 + 1.402 * v); dst[j+4] = clamp(y1 - 0.344136 * u - 0.714136 * v); dst[j+5] = clamp(y1 + 1.772 * u);
+                                if (ioctl(fd, VIDIOC_DQBUF, &buf) != -1) {
+                                    Vision::Image img; img.width = 640; img.height = 480; img.data.resize(img.width * img.height * 3);
+                                    unsigned char* src = (unsigned char*)buffers[buf.index].start;
+                                    unsigned char* dst = img.data.data();
+                                    int maxVal = 0;
+                                    for (int i = 0, j = 0; i < img.width * img.height * 2; i += 4, j += 6) {
+                                        int y0 = src[i], u = src[i+1] - 128, y1 = src[i+2], v = src[i+3] - 128;
+                                        auto clamp = [](double v) { return (unsigned char)(v < 0 ? 0 : (v > 255 ? 255 : v)); };
+                                        dst[j] = clamp(y0 + 1.402 * v); dst[j+1] = clamp(y0 - 0.344136 * u - 0.714136 * v); dst[j+2] = clamp(y0 + 1.772 * u);
+                                        dst[j+3] = clamp(y1 + 1.402 * v); dst[j+4] = clamp(y1 - 0.344136 * u - 0.714136 * v); dst[j+5] = clamp(y1 + 1.772 * u);
+                                        if (dst[j] > maxVal) maxVal = dst[j];
+                                    }
+                                    static int frameCount = 0;
+                                    if (frameCount++ % 60 == 0) IO::Console::Log("Cam frame: MaxPixel=" + std::to_string(maxVal), IO::Console::Colors::Grey);
+                                    stream = img; ioctl(fd, VIDIOC_QBUF, &buf);
                                 }
-                                stream = img; ioctl(fd, VIDIOC_QBUF, &buf);
-                            }
                             std::this_thread::sleep_for(std::chrono::milliseconds(10));
                         }
                         ioctl(fd, VIDIOC_STREAMOFF, &type);
@@ -506,9 +715,16 @@ namespace Horizon {
                 }
                 void runSimulation() {
                     while (active) {
-                        Vision::Image img; img.width = 320; img.height = 240; img.data.resize(img.width * img.height * 3);
-                        static int f = 0; f += 5;
-                        for(int i=0; i<img.data.size(); ++i) img.data[i] = (i + f) % 256;
+                        Vision::Image img; img.width = 640; img.height = 480; img.data.resize(img.width * img.height * 3);
+                        static int f = 0; f++;
+                        for (int y = 0; y < img.height; ++y) {
+                            for (int x = 0; x < img.width; ++x) {
+                                int i = (y * img.width + x) * 3;
+                                img.data[i] = (x + f) % 256;         // R
+                                img.data[i+1] = (y + f) % 256;       // G
+                                img.data[i+2] = (x + y + f) % 256;   // B
+                            }
+                        }
                         stream = img; std::this_thread::sleep_for(std::chrono::milliseconds(33));
                     }
                 }
@@ -516,7 +732,12 @@ namespace Horizon {
                 void wait() {} void kill() { active = false; }
                 void dispatchNotify(const std::string&, const std::string&) override {}
             };
-            inline Camera* GetCamera(std::string id) { auto c = new Camera(id); c->unitName = "Camera:" + id; return c; }
+            inline Camera* GetCamera(std::string id) { 
+                auto c = new Camera(id); 
+                c->unitName = "Camera:" + id; 
+                c->_start_behavior();
+                return c; 
+            }
         }
 
         namespace UI {

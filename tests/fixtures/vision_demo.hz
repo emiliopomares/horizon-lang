@@ -1,32 +1,54 @@
 from Horizon.System.Devices import Camera, FindDevices, GetCamera
 from Horizon.System.UI import Window
-from Horizon.System.ML import Model, VisionDetection
+from Horizon.System.ML import Model, VisionDetection, YoloDecoder
 from Horizon.System.Vision import ImageProcessor
 from Horizon.System import IO
+from Horizon.System import Async
 
-// Find cameras
-cams: [string] = FindDevices()
-let mut cam_path: string = "/dev/video0"
-if (cams.length > 0) { cam_path = cams[0] }
-let cam: Camera = GetCamera(cam_path)
+unit VisionSystem {
+    cams: [string] = []
+    cam: Camera = null
+    win: Window = null
+    ml: Model = null
+    decoder: YoloDecoder = null
+    proc: ImageProcessor = null
 
-let win: Window = new Window(title="Horizon AI Vision")
-let ml: Model = new Model(fromPath="./onnx/yolo.onnx")
+    behavior {
+        init: {
+            IO.Console.Log("Initializing Vision System...", color=IO.Console.Colors.Cyan)
+            
+            this.cams = FindDevices()
+            let mut path: string = "/dev/video0"
+            if (this.cams.length > 0) { path = this.cams[0] }
+            
+            this.cam = GetCamera(path)
+            this.win = new Window("Horizon AI Vision")
+            this.ml = new Model("./onnx/yolo.onnx")
+            this.decoder = new YoloDecoder()
+            this.proc = new ImageProcessor(416, 416)
 
-// Create a processor to resize frames for the model (TinyYOLO expects 416x416)
-let proc: ImageProcessor = new ImageProcessor(width=416, height=416)
+            // Connections
+            this.cam.stream -> this.win.input
+            this.cam.stream -> this.proc.input
 
-// Connections
-cam.stream -> win.input   // Full res to window
-cam.stream -> proc.input  // Stream to processor
-proc.output -> ml.input   // Resized to model
+            this.ml.mapInput("image", this.proc.output)
+            this.ml.mapOutput("grid", this.decoder.input)
 
-// Handle detections
-ml.detections.onUpdate = (results: [VisionDetection]) {
-    for det in results {
-        IO.Console.Log($"Detected: {det.label} ({det.confidence}) at [{det.x}, {det.y}, {det.width}, {det.height}]", IO.Console.Colors.Purple)
+            this.decoder.outputs.onUpdate = (results: [VisionDetection]) {
+                for det in results {
+                    IO.Console.Log($"Detected: {det.label} ({det.confidence})", color=IO.Console.Colors.Purple)
+                }
+            }
+
+            IO.Console.Log("Vision System Active. Press any key to exit.", color=IO.Console.Colors.Orange)
+            goto parent.running
+        }
+
+        running: {
+            // Idle state
+        }
     }
 }
 
-IO.Console.Log("Vision System Active (Native ONNX). Press any key to exit.", IO.Console.Colors.Orange)
-.= IO.ReadKey()
+system: VisionSystem = new VisionSystem()
+.= Async.delay(10.0) // wait 10 seconds and exit

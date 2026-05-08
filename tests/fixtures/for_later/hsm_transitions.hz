@@ -20,7 +20,7 @@ unit Sleeper {
 
 	behavior: parallel {
 	
-		cycles: exclusive: {
+		cycles: exclusive {
 	
 			goto sleeping
 			

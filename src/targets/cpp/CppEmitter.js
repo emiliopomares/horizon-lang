@@ -13,6 +13,7 @@ export class CppEmitter {
         this.unitNames = new Set();
         this._memberVars = new Set();
         this.varTypeMap = new Map(); // varName -> mapped C++ type string
+        this.currentPath = [];
     }
 
     emit(ast) {
@@ -367,6 +368,19 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 const targetNode = node.target;
                 const target = this.visit(targetNode);
                 const value = this.visit(node.value);
+                
+                if (node.value.type === 'FunctionCall') {
+                    const callee = node.value.callee.name || (node.value.callee.member);
+                    if (callee === 'getLocalApp') this.varTypeMap.set(targetNode.name, 'AppDescriptor');
+                    else if (callee === 'getNetworkApps') this.varTypeMap.set(targetNode.name, 'HorizonList<AppDescriptor>');
+                    else if (callee === 'GetCamera') this.varTypeMap.set(targetNode.name, 'Camera*');
+                } else if (node.value.type === 'NewExpression') {
+                    const typeStr = this.mapType(node.value.callee);
+                    if (typeStr.endsWith('*')) {
+                        this.varTypeMap.set(targetNode.name, typeStr);
+                    }
+                }
+
                 if (target.endsWith('.onUpdate') || target.endsWith('->onUpdate')) return `${target}(${value})`;
                 if (node.operator === '->' || node.isDataflow) return `${target}.connect(${value})`;
                 if (node.operator === '.=') return `(${value}).get()`;
@@ -421,18 +435,33 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 let objStr = this.visit(node.object);
                 if (this.unitNames.has(objStr)) objStr += '::instance()';
                 if (node.member === 'length') return `${objStr}.size()`;
-                const objName = node.object.name;
-                const objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
-                let op = '->';
-                if (objType && (objType.startsWith('__struct__') || 
-                               objType.startsWith('Horizon::HorizonList') || 
-                               objType.startsWith('Horizon::HorizonMap') || 
-                               objType.startsWith('Horizon::System::Dataflow::Outlet') || 
-                               objType.startsWith('Horizon::System::Dataflow::Inlet'))) {
-                    op = '.';
-                } else if (objStr.endsWith(')') && !objStr.includes('GetCamera') && !objStr.includes('instance()')) {
-                    op = '.';
+                const objName = node.object.name || (node.object.type === 'IndexAccess' ? node.object.object.name : null);
+                let objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
+                
+                if (node.object.type === 'IndexAccess' && objType && objType.startsWith('HorizonList<')) {
+                    objType = objType.slice(12, -1);
                 }
+
+                let op = '.';
+                if (objType) {
+                    const isSystemValue = objType.startsWith('Horizon::System') && 
+                                       !objType.includes('Dataflow::Inlet') && 
+                                       !objType.includes('Dataflow::Outlet');
+                    if (objType.endsWith('*') || this.unitNames.has(objType.replace('*', '')) || isSystemValue) op = '->';
+                    else op = '.';
+                } else {
+                    if (objStr === 'this' || objStr.startsWith('this->') || this.unitNames.has(objStr) || objStr.endsWith('instance()')) {
+                         // Double check if it's an indexed member access or a known struct member access
+                         if (objStr.includes('[') && !objStr.includes('GetCamera')) op = '.';
+                         else if (objStr.endsWith('.input') || objStr.endsWith('->input') || 
+                                  objStr.endsWith('.output') || objStr.endsWith('->output') || 
+                                  objStr.endsWith('.outputs') || objStr.endsWith('->outputs') ||
+                                  objStr.endsWith('.detections') || objStr.endsWith('->detections')) op = '.';
+                         else op = '->';
+                    }
+                    else op = '.';
+                }
+
                 if (ModuleRegistry.isCppNamespace(objStr)) return `${objStr}::${node.member}`;
                 return `${objStr}${op}${node.member}`;
             }
@@ -484,6 +513,19 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             case 'ForInStatement': {
                 const oldDeclared = new Set(this.declaredVars);
                 this.declaredVars.add(node.id);
+                let iterType = null;
+                if (node.iterable.type === 'Identifier') {
+                    iterType = this.varTypeMap.get(node.iterable.name) || this.varTypeMap.get(`${this.currentUnitName}.${node.iterable.name}`);
+                } else if (node.iterable.type === 'FunctionCall') {
+                    const callee = node.iterable.callee.name || (node.iterable.callee.member);
+                    if (callee === 'getNetworkApps') iterType = 'HorizonList<AppDescriptor>';
+                }
+
+                if (iterType && iterType.startsWith('HorizonList<')) {
+                    const elementType = iterType.slice(12, -1);
+                    this.varTypeMap.set(node.id, elementType);
+                }
+
                 let code = `for (auto& ${node.id} : ${this.visit(node.iterable)}) {\n`;
                 this.indentLevel++; code += this.visit(node.body); this.indentLevel--;
                 code += this.indent() + '}\n';
@@ -579,13 +621,15 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                         if (sc) code += this.indent() + sc.trim() + (sc.trim().endsWith(';') ? '' : ';') + '\n';
                     }
                     for (const state of subStates) {
-                        const flatName = state.name;
+                        this.currentPath.push(state.name);
+                        const flatName = this.currentPath.join('_');
                         code += this.indent() + `_state_${flatName}: { if (_is_killed) return; \n`;
                         this.indentLevel++;
                         const bodyCode = this.visit(state.body);
                         code += bodyCode;
                         this.indentLevel--;
                         code += this.indent() + '}\n';
+                        this.currentPath.pop();
                     }
                     this.indentLevel--;
                     return code;

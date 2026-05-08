@@ -10,6 +10,6 @@ export const IdModule = {
     symbols: {
         "getLocalApp": { type: "function", cppName: "getLocalApp" },
         "getNetworkApps": { type: "function", cppName: "getNetworkApps" },
-        "AppDescriptor": { type: "type", cppName: "AppDescriptor" }
+        "AppDescriptor": { type: "Struct", cppName: "AppDescriptor" }
     }
 };

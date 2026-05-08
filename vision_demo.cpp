@@ -5,42 +5,79 @@
 #include <thread>
 #include <atomic>
 
-class Main : public Horizon::System::Distributed::BaseUnit {
+class VisionSystem : public Horizon::System::Distributed::BaseUnit {
 public:
-    std::atomic<bool> _is_killed{false}; bool _is_singleton = false; Horizon::System::InterruptContext _interrupt_ctx; std::vector<std::thread> _threads;
-    static Main* instance() { static Main* inst = []() { auto u = new Main(); u->_is_singleton = true; return u; }(); return inst; }
-    void wait() { for (auto& t : _threads) { if (t.joinable()) t.join(); } }
-    void kill() { if (_is_killed) return; _is_killed = true; _interrupt_ctx.interrupt_all(); Horizon::System::Distributed::Registry::get().unregisterInstance(this); auto self_id = std::this_thread::get_id(); for (auto& t : _threads) { if (t.joinable() && t.get_id() != self_id) t.join(); else if (t.joinable()) t.detach(); } }
-    void dispatchNotify(const std::string& method, const std::string& payload) override {}
-    ~Main() { kill(); }
-std::vector<std::string> cams;
-std::string cam_path;
+    static VisionSystem* instance() { static VisionSystem* inst = []() { auto u = new VisionSystem(); u->_is_singleton = true; return u; }(); return inst; }
+    void dispatchNotify(const std::string& method, const std::string& payload) override {
+        try {
+        } catch (...) {}
+    }
+    virtual ~VisionSystem() {} 
+Horizon::HorizonList<std::string> cams;
 Horizon::System::Devices::Camera* cam;
 Horizon::System::UI::AppWindow* win;
 Horizon::System::ML::Model* ml;
+Horizon::System::ML::YoloDecoder* decoder;
 Horizon::System::Vision::ImageProcessor* proc;
-    Main() : BaseUnit("Main") { Horizon::System::Distributed::Registry::get().registerInstance(this); }
-    Main* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([this]() {
-this->cams = Horizon::System::Devices::FindDevices();
-this->cam_path = "/dev/video0";
-if ((cams.size() > 0)) {
-    cam_path = cams[0];
-}
-this->cam = Horizon::System::Devices::GetCamera(cam_path);
-this->win = static_cast<Horizon::System::UI::AppWindow*>((new Horizon::System::UI::AppWindow("Horizon AI Vision"))->_start_behavior());
-this->ml = static_cast<Horizon::System::ML::Model*>((new Horizon::System::ML::Model("./onnx/yolo.onnx"))->_start_behavior());
-this->proc = static_cast<Horizon::System::Vision::ImageProcessor*>((new Horizon::System::Vision::ImageProcessor(416, 416))->_start_behavior());
-cam->stream.connect(win->input);
-cam->stream.connect(proc->input);
-proc->output.connect(ml->input);
-ml->detections.onUpdate(([=, this](std::vector<Horizon::System::ML::VisionDetection> results) -> Horizon::System::Signal {
-    for (auto& det : results) {
-        Horizon::System::IO::Console::Log(std::string("Detected: ") + det.label + std::string(" (") + std::to_string(det.confidence) + std::string(") at [") + std::to_string(det.x) + std::string(", ") + std::to_string(det.y) + std::string(", ") + std::to_string(det.width) + std::string(", ") + std::to_string(det.height) + std::string("]"), Horizon::System::IO::Console::Colors::Purple);
+    VisionSystem() : BaseUnit("VisionSystem") {
+        this->cams = {};
+        this->cam = nullptr;
+        this->win = nullptr;
+        this->ml = nullptr;
+        this->decoder = nullptr;
+        this->proc = nullptr;
+        Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    return {};
-}));
-Horizon::System::IO::Console::Log("Vision System Active (Native ONNX). Press any key to exit.", Horizon::System::IO::Console::Colors::Orange);
-(Horizon::System::IO::ReadKey()).get();
+    VisionSystem* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([this]() {
+        Horizon::System::Distributed::current_unit = this;
+_state_init: { if (_is_killed) return; 
+    Horizon::System::IO::Console::Log("Initializing Vision System...", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Cyan);
+    this->cams = Horizon::System::Devices::FindDevices();
+    std::string path = "/dev/video0";
+    if ((this->cams.size() > 0)) {
+        path = this->cams[0];
+    };
+    this->cam = Horizon::System::Devices::GetCamera(path);
+    this->win = static_cast<Horizon::System::UI::AppWindow*>((new Horizon::System::UI::AppWindow("Horizon AI Vision"))->_start_behavior());
+    this->ml = static_cast<Horizon::System::ML::Model*>((new Horizon::System::ML::Model("./onnx/yolo.onnx"))->_start_behavior());
+    this->decoder = static_cast<Horizon::System::ML::YoloDecoder*>((new Horizon::System::ML::YoloDecoder())->_start_behavior());
+    this->proc = static_cast<Horizon::System::Vision::ImageProcessor*>((new Horizon::System::Vision::ImageProcessor(416, 416))->_start_behavior());
+    this->cam->stream.connect(this->win->input);
+    this->cam->stream.connect(this->proc->input);
+    this->ml->mapInput("image", this->proc->output);
+    this->ml->mapOutput("grid", this->decoder->input);
+    this->decoder->outputs.onUpdate(([=, this](Horizon::HorizonList<Horizon::System::ML::VisionDetection> results) -> Horizon::System::Signal {
+        for (auto& det : results) {
+            Horizon::System::IO::Console::Log(std::string("Detected: ") + Horizon::horizon_to_string(det.label) + std::string(" (") + Horizon::horizon_to_string(det.confidence) + std::string(")"), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Purple);
+        }
+        return {};
+    }));
+    Horizon::System::IO::Console::Log("Vision System Active. Press any key to exit.", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Orange);
+    goto _state_running;
+}
+_state_running: { if (_is_killed) return; 
+
+}
+        }); return this; }
+};
+
+class Main : public Horizon::System::Distributed::BaseUnit {
+public:
+    static Main* instance() { static Main* inst = []() { auto u = new Main(); u->_is_singleton = true; return u; }(); return inst; }
+    void dispatchNotify(const std::string& method, const std::string& payload) override {
+        try {
+        } catch (...) {}
+    }
+    virtual ~Main() {} 
+VisionSystem* system;
+    Main() : BaseUnit("Main") {
+        this->system = static_cast<VisionSystem*>((new VisionSystem())->_start_behavior());
+        Horizon::System::Distributed::Registry::get().registerInstance(this);
+    }
+    Main* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([this]() {
+        Horizon::System::Distributed::current_unit = this;
+(Horizon::System::Async::delay(10.0f)).get();
+if (this->system) { this->system->wait(); this->system->kill(); }
         }); return this; }
 };
 

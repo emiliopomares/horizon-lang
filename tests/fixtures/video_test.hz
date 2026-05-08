@@ -3,14 +3,18 @@ from Horizon.System import IO
 from Horizon.System import Async
 from Horizon.System.Devices import FindDevices, GetCamera
 from Horizon.System.UI import Window
+from Horizon.System.Vision import ImageProcessor
 
 unit Main {
-    
+
+    proc: ImageProcessor = new ImageProcessor(320,240)
+
     // 1. Discover devices
     devs = FindDevices()
     for d in devs {
         IO.Console.Log($"Found device: {d}")
     }
+
 
     if (devs.length > 0) {
         // 2. Get the first camera
@@ -20,7 +24,8 @@ unit Main {
         win = new Window("Webcam Stream")
 
         // 4. Pipe the stream to the window
-        win.input <- cam.stream
+        proc.input <- cam.stream
+        win.input <- proc.output
 
         IO.Console.Log("Piping webcam stream to window...")
     } else {
