@@ -8,7 +8,7 @@ unit TestUnit {
 
 	behavior: parallel {
 	
-		cycles: exclusive: {
+		cycles: exclusive {
 	
 			goto sleeping
 			

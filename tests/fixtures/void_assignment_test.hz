@@ -2,7 +2,7 @@ from Horizon.System import IO
 from Horizon.System import Async
 
 unit SignalLogger {
-    inlet sig: void
+    sig: inlet void
     received: bool = false
 
     sig.onUpdate = (v: void) {

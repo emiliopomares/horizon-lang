@@ -3,7 +3,7 @@ from Horizon.System import Async
 
 export unit RunMe {
 
-    behavior: {
+    behavior {
 
         goto A
 

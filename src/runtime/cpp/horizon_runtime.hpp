@@ -35,12 +35,51 @@
 #include <cmath>
 
 namespace Horizon {
+    template<typename T> class HorizonList : public std::vector<T> {
+    public:
+        using std::vector<T>::vector;
+        void append(const T& val) { this->push_back(val); }
+        void remove(const T& val) { auto it = std::find(this->begin(), this->end(), val); if (it != this->end()) this->erase(it); }
+        void removeAt(size_t index) { if (index < this->size()) this->erase(this->begin() + index); }
+        bool contains(const T& val) const { return std::find(this->begin(), this->end(), val) != this->end(); }
+        std::string toString() const {
+            std::stringstream ss; ss << "[";
+            for (size_t i = 0; i < this->size(); ++i) {
+                ss << (*this)[i] << (i == this->size() - 1 ? "" : ", ");
+            }
+            ss << "]";
+            return ss.str();
+        }
+    };
+
+    template<typename K, typename V> class HorizonMap : public std::map<K, V> {
+    public:
+        using std::map<K, V>::map;
+        void remove(const K& key) { this->erase(key); }
+        bool contains(const K& key) const { return this->find(key) != this->end(); }
+        V get(const K& key, const V& defaultVal) const {
+            auto it = this->find(key);
+            return (it != this->end()) ? it->second : defaultVal;
+        }
+        std::string toString() const {
+            std::stringstream ss; ss << "{";
+            for (auto it = this->begin(); it != this->end(); ++it) {
+                ss << it->first << ": " << it->second << (std::next(it) == this->end() ? "" : ", ");
+            }
+            ss << "}";
+            return ss.str();
+        }
+    };
+
+
     namespace System {
         struct Signal {};
 
         class UUID {
         public:
             static std::string generate() {
+                static std::mutex mtx;
+                std::lock_guard<std::mutex> lock(mtx);
                 static std::random_device rd; static std::mt19937 gen(rd());
                 static std::uniform_int_distribution<> dis(0, 15);
                 std::stringstream ss; ss << std::hex;
@@ -62,22 +101,55 @@ namespace Horizon {
         };
 
         namespace Distributed {
+            class BaseUnit;
+            inline thread_local BaseUnit* current_unit = nullptr;
+
             class BaseUnit {
             public:
                 std::string uuid; std::string unitName; std::string appId;
+                std::atomic<bool> _is_killed{false};
+                bool _is_singleton = false;
+                Horizon::System::InterruptContext _interrupt_ctx;
+                std::vector<std::thread> _threads;
+
                 BaseUnit(std::string name) : unitName(name) { uuid = UUID::generate(); }
-                virtual ~BaseUnit() {}
+                virtual ~BaseUnit() { kill(); }
+
+                static BaseUnit* current() { return current_unit; }
+
+                void wait() { for (auto& t : _threads) { if (t.joinable()) t.join(); } }
+                void kill();
+
                 virtual void dispatchNotify(const std::string& method, const std::string& payload) = 0;
                 virtual BaseUnit* _start_behavior() { return this; }
+            };
+
+            class Node {
+            public:
+                static Node& get() { static Node inst; return inst; }
+                BaseUnit* findInstances(const std::string& appId) { return nullptr; }
             };
 
             class Registry {
             public:
                 static Registry& get() { static Registry r; return r; }
                 std::unordered_map<std::string, BaseUnit*> instances;
-                void registerInstance(BaseUnit* u) { instances[u->unitName] = u; }
-                void unregisterInstance(BaseUnit* u) { instances.erase(u->unitName); }
+                std::mutex mtx;
+                void registerInstance(BaseUnit* u) { std::lock_guard<std::mutex> lock(mtx); instances[u->uuid] = u; }
+                void unregisterInstance(BaseUnit* u) { std::lock_guard<std::mutex> lock(mtx); instances.erase(u->uuid); }
             };
+
+            inline void BaseUnit::kill() { 
+                if (_is_killed) return; 
+                _is_killed = true; 
+                _interrupt_ctx.interrupt_all(); 
+                Registry::get().unregisterInstance(this); 
+                auto self_id = std::this_thread::get_id(); 
+                for (auto& t : _threads) { 
+                    if (t.joinable() && t.get_id() != self_id) t.join(); 
+                    else if (t.joinable()) t.detach(); 
+                } 
+            }
         }
 
         namespace Dataflow {
@@ -103,6 +175,7 @@ namespace Horizon {
                 Inlet() : _state(std::make_shared<InletState<T>>()) {}
                 void onUpdate(std::function<void(const T&)> cb) { std::lock_guard<std::mutex> lock(_state->mtx); _state->callback = cb; }
                 void setValue(const T& val) { _state->setValue(val); }
+                Inlet& operator=(const T& val) { setValue(val); return *this; }
                 operator T() const { std::lock_guard<std::mutex> lock(_state->mtx); return _state->lastValue; }
             };
             template<typename T> class Outlet {
@@ -112,6 +185,9 @@ namespace Horizon {
                 void connect(Inlet<T>& inlet) {
                     std::lock_guard<std::mutex> lock(_state->mtx);
                     _state->connections.push_back(inlet._state);
+                    if constexpr (!std::is_same_v<T, Horizon::System::Signal>) {
+                        inlet.setValue(_state->value); // Synchronize current value
+                    }
                     std::lock_guard<std::mutex> istate_lock(inlet._state->mtx);
                     inlet._state->connectedOutlet = this;
                 }
@@ -128,6 +204,15 @@ namespace Horizon {
                 }
                 operator T() const { std::lock_guard<std::mutex> lock(_state->mtx); return _state->value; }
             };
+
+            template<> class Inlet<void> : public Inlet<Signal> {
+            public:
+                using Inlet<Signal>::Inlet;
+            };
+            template<> class Outlet<void> : public Outlet<Signal> {
+            public:
+                using Outlet<Signal>::Outlet;
+            };
         }
 
         namespace Vision {
@@ -138,7 +223,32 @@ namespace Horizon {
             };
         }
 
+        namespace Async {
+            inline std::future<void> delay(float seconds) {
+                auto ctx_ptr = Distributed::current_unit ? &Distributed::current_unit->_interrupt_ctx : nullptr;
+                return std::async(std::launch::async, [seconds, ctx_ptr]() {
+                    if (ctx_ptr) {
+                        std::unique_lock<std::mutex> lock(ctx_ptr->mtx);
+                        ctx_ptr->cv.wait_for(lock, std::chrono::duration<float>(seconds), [ctx_ptr]() { return ctx_ptr->is_interrupted.load(); });
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::duration<float>(seconds));
+                    }
+                });
+            }
+        }
+
+        namespace Random {
+            inline float Uniform(float from, float to) {
+                static std::random_device rd;
+                static std::mt19937 gen(rd());
+                std::uniform_real_distribution<float> dis(from, to);
+                return dis(gen);
+            }
+        }
+
         namespace IO {
+
+
             namespace Console {
                 namespace Colors {
                     static constexpr const char* Cyan = "\033[36m";
@@ -148,8 +258,14 @@ namespace Horizon {
                     static constexpr const char* Grey = "\033[90m";
                     static constexpr const char* Reset = "\033[0m";
                 }
-                inline void Log(const std::string& text, const std::string& color = "") {
+                namespace Level {
+                    enum Type { Info, Warning, Error };
+                }
+                inline void Log(const std::string& text, Level::Type level = Level::Info, const std::string& color = "") {
                     std::cout << color << text << Colors::Reset << std::endl;
+                }
+                inline void Log(const std::string& text, const std::string& color) {
+                    Log(text, Level::Info, color);
                 }
             }
             inline std::future<char> ReadKey() {
@@ -437,6 +553,15 @@ namespace Horizon {
                 void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
             };
         }
+    }
+
+    template<typename T>
+    inline T horizon_from_string(const std::string& s) {
+        if constexpr (std::is_same_v<T, std::string>) return s;
+        else if constexpr (std::is_same_v<T, int32_t>) return s.empty() ? 0 : std::stoi(s);
+        else if constexpr (std::is_same_v<T, float>) return s.empty() ? 0.0f : std::stof(s);
+        else if constexpr (std::is_same_v<T, bool>) return s == "true" || s == "1";
+        return T();
     }
 
     template<typename T> std::string horizon_to_string(const T& val) { return "obj"; }

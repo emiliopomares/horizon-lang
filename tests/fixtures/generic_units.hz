@@ -12,7 +12,7 @@ unit MySwitch<T> {
         IO.Console.Log($"Data is {this.data}")
     }
 
-    behavior: {
+    behavior {
         IO.Console.Log("Generic unit behavior running")
         this.printData()
     }

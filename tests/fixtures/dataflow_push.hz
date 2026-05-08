@@ -2,7 +2,7 @@ from Horizon.System import IO
 from Horizon.System import Async
 
 unit Source {
-  outlet a:int32 = 0
+  a:outlet int32 = 0
 
   .= Async.delay(1)
   a = 32
@@ -11,9 +11,9 @@ unit Source {
 }
 
 unit SourcePrime {
-  outlet a:int32 = 0
+  a:outlet int32 = 0
 
-  behavior: {
+  behavior {
     .= Async.delay(1)
     a = 32
     .= Async.delay(1)
@@ -23,8 +23,8 @@ unit SourcePrime {
 
 
 unit Doubler {
-  inlet in_a:int32
-  outlet out_a:int32 = 0
+  in_a:inlet int32
+  out_a:outlet int32 = 0
 
   in_a.onUpdate = (newval:int32) {
        out_a = newval * 2
@@ -32,7 +32,7 @@ unit Doubler {
 }
 
 unit Consumer {
-   inlet a:int32
+   a:inlet int32
 
    a.onUpdate = (value:int32) {
          IO.Console.Log($" I got this value: {value}")

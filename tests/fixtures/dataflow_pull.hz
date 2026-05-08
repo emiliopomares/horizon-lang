@@ -4,7 +4,7 @@ from Horizon.System import Async
 unit Source {
   outlet a:int32 = 0
 
-  behavior: {
+  behavior {
     a = 10
     .= Async.delay(2)
     a = 20
@@ -14,7 +14,7 @@ unit Source {
 unit Consumer {
   inlet a:int32
 
-  behavior: {
+  behavior {
     // Wait for Source to set 10
     .= Async.delay(1)
     let val1:int32 = a // Pulling value

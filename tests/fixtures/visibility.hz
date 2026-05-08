@@ -1,6 +1,7 @@
 #meta = { appid = "com.axioma.visibility" }
 
 from Horizon.System import IO
+from Horizon.System import Async
 
 unit Target {
     +remoteMethod(val:int32) {

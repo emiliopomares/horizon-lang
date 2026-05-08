@@ -76,7 +76,7 @@ unit NoisyNeighbor {
 		s.noise()
 	}
 	
-	behavior: {
+	behavior {
 		loop {
 			key:char .= IO.ReadKey()
 			makeNoise()

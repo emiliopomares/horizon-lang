@@ -12,6 +12,7 @@ export class CppEmitter {
         this.structNames = new Set();
         this.unitNames = new Set();
         this._memberVars = new Set();
+        this.varTypeMap = new Map(); // varName -> mapped C++ type string
     }
 
     emit(ast) {
@@ -27,8 +28,40 @@ export class CppEmitter {
     mapType(t) {
         if (!t) return 'void';
         if (typeof t === 'string') {
+            t = t.trim();
             if (this.systemSymbolMap.has(t)) t = this.systemSymbolMap.get(t);
-            if (t.startsWith('[') && t.endsWith(']')) return `std::vector<${this.mapType(t.slice(1, -1))}>`;
+            
+            if (t.startsWith('Future<') && t.endsWith('>')) {
+                const inner = t.slice(7, -1);
+                const mappedInner = (inner === 'void') ? 'void' : this.mapType(inner);
+                return `std::future<${mappedInner}>`;
+            }
+
+            if (t.includes('<') && t.endsWith('>')) {
+                const openIdx = t.indexOf('<');
+                const base = t.substring(0, openIdx);
+                const inner = t.substring(openIdx + 1, t.length - 1);
+                const mappedBase = this.mapType(base).replace('*', '');
+                const mappedInner = inner.split(',').map(s => this.mapType(s.trim())).join(', ');
+                let res = `${mappedBase}<${mappedInner}>`;
+                if (this.unitNames.has(base) || this.unitNames.has(mappedBase) || (base === 'SwitchOut' || base === 'FanOut' || base === 'Conduit' || base === 'SwitchIn')) res += '*';
+                return res;
+            }
+
+            if (t.startsWith('[') && t.endsWith(']')) return `Horizon::HorizonList<${this.mapType(t.slice(1, -1))}>`;
+            if (t.startsWith('Future<') && t.endsWith('>')) {
+                const inner = t.slice(7, -1);
+                const mappedInner = (inner === 'void') ? 'void' : this.mapType(inner);
+                return `std::future<${mappedInner}>`;
+            }
+            if (t.startsWith('{') && t.endsWith('}')) {
+                const parts = t.slice(1, -1).split(',').map(s => s.trim());
+                if (parts.length === 2) {
+                    return `Horizon::HorizonMap<${this.mapType(parts[0])}, ${this.mapType(parts[1])}>`;
+                }
+            }
+            if (t.startsWith('outlet ')) return `Horizon::System::Dataflow::Outlet<${this.mapType(t.slice(7).trim())}>`;
+            if (t.startsWith('inlet ')) return `Horizon::System::Dataflow::Inlet<${this.mapType(t.slice(6).trim())}>`;
             if (t === 'int32') return 'int32_t';
             if (t === 'float32') return 'float';
             if (t === 'string') return 'std::string';
@@ -42,8 +75,10 @@ export class CppEmitter {
             if (t.includes('::') && !t.endsWith('*') && !this.structNames.has(t)) return t + '*';
             return t;
         }
-        if (t.type === 'ListType') return `std::vector<${this.mapType(t.inner)}>`;
-        if (t.type === 'DictType') return `std::unordered_map<${this.mapType(t.key)}, ${this.mapType(t.value)}>`;
+        if (t.type === 'ListType') return `Horizon::HorizonList<${this.mapType(t.inner)}>`;
+        if (t.type === 'DictType') return `Horizon::HorizonMap<${this.mapType(t.key)}, ${this.mapType(t.value)}>`;
+        if (t.type === 'OutletType') return `Horizon::System::Dataflow::Outlet<${this.mapType(t.inner)}>`;
+        if (t.type === 'InletType') return `Horizon::System::Dataflow::Inlet<${this.mapType(t.inner)}>`;
         if (t.type === 'VoidType') return 'Horizon::System::Signal';
         if (t.type === 'Int32Type') return 'int32_t';
         if (t.type === 'Float32Type') return 'float';
@@ -51,14 +86,28 @@ export class CppEmitter {
         if (t.type === 'BoolType') return 'bool';
         if (t.type === 'CharType') return 'char';
         if (t.type === 'AutoType') return 'auto';
-        if (t.type === 'FutureType') return `std::future<${this.mapType(t.inner)}>`;
+        if (t.type === 'FutureType') {
+            const inner = t.inner;
+            const innerStr = (inner === 'void' || (inner && inner.type === 'VoidType')) ? 'void' : this.mapType(inner);
+            return `std::future<${innerStr}>`;
+        }
+        if (t.type === 'FunctionType') {
+            const paramTypes = t.paramTypes.map(p => this.mapType(p)).join(', ');
+            const retType = (t.returnType === 'void' || (t.returnType && t.returnType.type === 'VoidType')) ? 'void' : this.mapType(t.returnType);
+            return `std::function<${retType}(${paramTypes})>`;
+        }
         if (t.type === 'NamedType') {
+console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.name));
             const base = t.name;
+            if (base === 'function') {
+                const args = (t.genericArgs || []).map(a => this.mapType(a));
+                return `std::function<void(${args.join(', ')})>`;
+            }
             let mappedBase = base;
             if (this.systemSymbolMap.has(base)) mappedBase = this.systemSymbolMap.get(base);
-            
             if (t.genericArgs && t.genericArgs.length > 0) {
                 const args = t.genericArgs.map(a => this.mapType(a)).join(', ');
+                if (this.unitNames.has(base) || this.unitNames.has(mappedBase)) return `${mappedBase}<${args}>*`;
                 return `${mappedBase}<${args}>`;
             }
             if (this.structNames.has(base) || this.structNames.has(mappedBase)) return mappedBase;
@@ -76,7 +125,8 @@ export class CppEmitter {
             const c = this.visit(n);
             if (!c) return '';
             const t = c.trim();
-            return this.indent() + t + (t.endsWith(';') || t.endsWith('}') ? '' : ';');
+            const needsSemicolon = !t.endsWith(';') && !t.endsWith('}') || t.includes(' = ');
+            return this.indent() + t + (needsSemicolon ? ';' : '');
         }).join('\n') + '\n';
         
         switch (node.type) {
@@ -93,20 +143,71 @@ export class CppEmitter {
                 
                 for (const decl of topLevelDecls) this.visit(decl);
                 if (mainStmts.length > 0) {
-                    const mainUnit = { type: 'UnitDeclaration', name: 'Main', body: mainStmts };
-                    this.visit(mainUnit);
-                    this.output += '\nint main() {\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n';
+                    if (localUnitNames.has('Main')) {
+                        this.output += '\nint main() {\n';
+                        const oldDeclared = new Set(this.declaredVars);
+                        const mainLocalUnitVars = [];
+                        for (const stmt of mainStmts) {
+                            const code = this.visit(stmt);
+                            if (code) {
+                                const trimmed = code.trim();
+                                this.output += '    ' + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
+                            }
+                            if (stmt.type === 'VariableDeclaration' && stmt.value) {
+                                const t = stmt.varType?.name || stmt.varType;
+                                if (t && this.unitNames.has(t)) mainLocalUnitVars.push(stmt.name);
+                            }
+                        }
+                        for (const v of mainLocalUnitVars) {
+                            this.output += `    if (${v}) { ${v}->wait(); ${v}->kill(); delete ${v}; }\n`;
+                        }
+                        this.declaredVars = oldDeclared;
+                        this.output += '    return 0;\n}\n';
+                    } else {
+                        const unitVars = mainStmts
+                            .filter(s => (s.type === 'VariableDeclaration' && s.value) || (s.type === 'Assignment' && s.target.type === 'Identifier'))
+                            .filter(s => {
+                                if (s.type === 'VariableDeclaration') {
+                                    const t = s.varType?.name || s.varType;
+                                    return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model');
+                                } else {
+                                    if (s.value && s.value.type === 'NewExpression') {
+                                        const t = s.value.callee.name || s.value.callee;
+                                        return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model');
+                                    }
+                                    return false;
+                                }
+                            });
+                        const unitVarNames = unitVars.map(s => s.type === 'VariableDeclaration' ? s.name : s.target.name);
+                        const synthesizedMembers = unitVars
+                            .filter(s => s.type === 'Assignment')
+                            .map(s => {
+                                const typeStr = s.value.callee.name || s.value.callee;
+                                return { type: 'VariableDeclaration', name: s.target.name, varType: typeStr };
+                            });
+                        const mainUnit = { type: 'UnitDeclaration', name: 'Main', body: [...synthesizedMembers, ...mainStmts], _waitVars: unitVarNames };
+                        this.visit(mainUnit);
+                        this.output += '\nint main() {\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n';
+                    }
                 }
                 break;
             }
             case 'ImportDeclaration': {
                 const moduleName = node.moduleName || node.resolvedModuleName || "";
                 if (moduleName.startsWith('Horizon.System')) {
-                    const mod = ModuleRegistry.getModule(moduleName);
-                    if (mod) {
-                        for (const imp of (node.imports || [])) {
-                            const symbolName = typeof imp === 'string' ? imp : imp.name;
-                            const alias = typeof imp === 'string' ? imp : (imp.alias || imp.name);
+                    for (const imp of (node.imports || [])) {
+                        const symbolName = typeof imp === 'string' ? imp : imp.name;
+                        const alias = typeof imp === 'string' ? imp : (imp.alias || imp.name);
+
+                        const subMod = ModuleRegistry.getModule(`${moduleName}.${symbolName}`) ||
+                                       ModuleRegistry.getModule(symbolName);
+                        if (subMod && subMod.cppRoot) {
+                            this.systemSymbolMap.set(alias, subMod.cppRoot);
+                            continue;
+                        }
+
+                        const mod = ModuleRegistry.getModule(moduleName);
+                        if (mod && mod.symbols) {
                             const symbol = mod.symbols[symbolName];
                             if (symbol) {
                                 const mapped = `${mod.cppRoot}::${symbol.cppName || symbolName}`;
@@ -124,24 +225,110 @@ export class CppEmitter {
                 }
                 break;
             }
+            case 'InterfaceDeclaration': {
+                this.output += `class ${node.name} {\npublic:\n`;
+                this.output += `    virtual ~${node.name}() {}\n`;
+                for (const member of node.methods) {
+                    if (member.type === 'MethodDeclaration') {
+                        const params = (member.parameters || []).map(p => `${this.mapType(p.varType || p.type)} ${p.name}`).join(', ');
+                        const retType = this.mapType(member.returnType);
+                        this.output += `    virtual ${retType} ${member.name}(${params}) = 0;\n`;
+                    }
+                }
+                this.output += '};\n\n';
+                break;
+            }
             case 'UnitDeclaration': {
                 this.currentUnitName = node.name;
-                this.output += `class ${node.name} : public Horizon::System::Distributed::BaseUnit {\npublic:\n`;
-                this.output += '    std::atomic<bool> _is_killed{false}; bool _is_singleton = false; Horizon::System::InterruptContext _interrupt_ctx; std::vector<std::thread> _threads;\n';
-                this.output += `    static ${node.name}* instance() { static ${node.name}* inst = []() { auto u = new ${node.name}(); u->_is_singleton = true; return u; }(); return inst; }\n`;
-                this.output += '    void wait() { for (auto& t : _threads) { if (t.joinable()) t.join(); } }\n';
-                this.output += '    void kill() { if (_is_killed) return; _is_killed = true; _interrupt_ctx.interrupt_all(); Horizon::System::Distributed::Registry::get().unregisterInstance(this); auto self_id = std::this_thread::get_id(); for (auto& t : _threads) { if (t.joinable() && t.get_id() != self_id) t.join(); else if (t.joinable()) t.detach(); } }\n';
-                this.output += '    void dispatchNotify(const std::string& method, const std::string& payload) override {}\n';
-                this.output += `    ~${node.name}() { kill(); }\n`;
+                const genericParams = node.genericParams || [];
+                if (genericParams.length > 0) {
+                    this.output += `template<${genericParams.map(p => `typename ${p}`).join(', ')}> `;
+                }
+                
+                let baseClasses = node.baseTypes || [];
+                let inheritanceCode = 'public Horizon::System::Distributed::BaseUnit';
+                if (baseClasses.length > 0) {
+                    inheritanceCode = baseClasses.map(b => `public ${b}`).join(', ');
+                }
+                
+                this.output += `class ${node.name} : ${inheritanceCode} {\npublic:\n`;
+                let ctorDecl = node.body.find(e => e.type === 'ConstructorDeclaration');
+                if (!ctorDecl) {
+                    this.output += `    static ${node.name}* instance() { static ${node.name}* inst = []() { auto u = new ${node.name}(); u->_is_singleton = true; return u; }(); return inst; }\n`;
+                }
+                this.output += '    void dispatchNotify(const std::string& method, const std::string& payload) override {\n';
+                this.output += '        try {\n';
+                const methods = node.body.filter(e => e.type === 'MethodDeclaration');
+                for (const m of methods) {
+                    if (m.visibility !== 'remote') continue;
+                    const arg = (m.parameters && m.parameters.length > 0) ? `Horizon::horizon_from_string<${this.mapType(m.parameters[0].varType || m.parameters[0].type)}>(payload)` : "";
+                    this.output += `            if (method == "${m.name}") { this->${m.name}(${arg}); return; }\n`;
+                }
+                this.output += '        } catch (...) {}\n';
+                this.output += '    }\n';
+                this.output += `    virtual ~${node.name}() {} \n`;
                 
                 const props = node.body.filter(e => e.type === 'VariableDeclaration');
                 const oldMemberVars = this._memberVars;
                 this._memberVars = new Set(props.map(p => p.name));
-                for (const prop of props) this.output += this.indent() + this.mapType(prop.varType) + " " + prop.name + ";\n";
+                for (const prop of props) {
+                    let typeStr = this.mapType(prop.varType || prop.type);
+                    this.varTypeMap.set(`${node.name}.${prop.name}`, typeStr);
+                    this.output += this.indent() + typeStr + " " + prop.name + ";\n";
+                }
                 
-                this.output += `    ${node.name}() : BaseUnit("${node.name}") { Horizon::System::Distributed::Registry::get().registerInstance(this); }\n`;
+                for (const m of methods) {
+                    const params = (m.parameters || []).map(p => `${this.mapType(p.varType || p.type)} ${p.name}`).join(', ');
+                    const retType = this.mapType(m.returnType);
+                    const overrideKeyword = m.override ? ' override' : '';
+                    this.output += `    ${retType} ${m.name}(${params})${overrideKeyword} {\n`;
+                    this.indentLevel++;
+                    const bodyCode = this.visit(m.body);
+                    if (bodyCode) this.output += bodyCode;
+                    if (retType === 'Horizon::System::Signal') {
+                        this.output += this.indent() + 'return {};\n';
+                    }
+                    this.indentLevel--;
+                    this.output += '    }\n';
+                }
+                
+                const ctorDeclNode = node.body.find(e => e.type === 'ConstructorDeclaration');
+                if (ctorDeclNode) {
+                    const params = (ctorDeclNode.parameters || []).map(p => `${this.mapType(p.varType || p.type)} _${p.name}`).join(', ');
+                    let initList = (baseClasses.length > 0) ? `: ${baseClasses[0]}(_n)` : ': BaseUnit("' + node.name + '")';
+                    
+                    this.output += `    ${node.name}(${params}) ${initList} {\n`;
+                    this.currentCtorParams = new Set((ctorDeclNode.parameters || []).map(p => p.name));
+                    for (const p of props.filter(p => p.value)) {
+                        const valCode = this.visit(p.value);
+                        this.output += `        this->${p.name} = ${valCode}${valCode.endsWith(';') ? '' : ';'}\n`;
+                    }
+                    this.indentLevel++;
+                    for (const stmt of ctorDeclNode.body) {
+                        const code = this.visit(stmt);
+                        if (code) {
+                            const trimmed = code.trim();
+                            this.output += this.indent() + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
+                        }
+                    }
+                    this.output += this.indent() + 'Horizon::System::Distributed::Registry::get().registerInstance(this);\n';
+                    this.indentLevel--;
+                    this.output += '    }\n';
+                    this.currentCtorParams = null;
+                }
+                
+                const defaultInit = (baseClasses.length > 0) ? `: ${baseClasses[0]}("Unknown")` : ': BaseUnit("' + node.name + '")';
+                this.output += `    ${node.name}() ${defaultInit} {\n`;
+                for (const p of props.filter(p => p.value)) {
+                    const valCode = this.visit(p.value);
+                    this.output += `        this->${p.name} = ${valCode}${valCode.endsWith(';') ? '' : ';'}\n`;
+                }
+                this.output += '        Horizon::System::Distributed::Registry::get().registerInstance(this);\n';
+                this.output += '    }\n';
+                this._currentUnitHasConstructor = !!ctorDeclNode;
                 this.output += `    ${node.name}* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([this]() {\n`;
-                this.emitBehaviors(node.body);
+                this.output += '        Horizon::System::Distributed::current_unit = this;\n';
+                this.emitBehaviors(node.body, node._waitVars || []);
                 this.output += '        }); return this; }\n};\n\n';
                 this._memberVars = oldMemberVars;
                 this.currentUnitName = '';
@@ -161,36 +348,69 @@ export class CppEmitter {
                 break;
             }
             case 'VariableDeclaration': {
-                this.declaredVars.add(node.name);
+                const isMemberVar = this._memberVars?.has(node.name);
+                if (!isMemberVar) this.declaredVars.add(node.name);
                 let typeStr = this.mapType(node.varType);
+                this.varTypeMap.set(node.name, typeStr);
+                if (node.varType && this.structNames.has(typeof node.varType === 'string' ? node.varType : node.varType?.name)) {
+                    this.varTypeMap.set(node.name, '__struct__' + typeStr);
+                }
                 let init = '';
                 if (node.value) {
                     let valStr = this.visit(node.value);
                     if (valStr) init = ` = ${valStr}`;
                 }
-                const target = this._memberVars.has(node.name) ? `this->${node.name}` : `${typeStr} ${node.name}`;
+                const target = isMemberVar ? `this->${node.name}` : `${typeStr} ${node.name}`;
                 return `${target}${init}`;
             }
             case 'Assignment': {
-                const target = this.visit(node.target);
+                const targetNode = node.target;
+                const target = this.visit(targetNode);
                 const value = this.visit(node.value);
                 if (target.endsWith('.onUpdate') || target.endsWith('->onUpdate')) return `${target}(${value})`;
                 if (node.operator === '->' || node.isDataflow) return `${target}.connect(${value})`;
-                if (node.operator === '.=') return `${target} = (${value}).get()`;
+                if (node.operator === '.=') return `(${value}).get()`;
+                if (targetNode?.type === 'Identifier' && !this.declaredVars.has(targetNode.name) && !this._memberVars?.has(targetNode.name)) {
+                    return `auto ${target} = ${value}`;
+                }
+                if (targetNode?.type === 'MemberAccess') {
+                    const obj = this.visit(targetNode.object);
+                    const objName = targetNode.object.name;
+                    const objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
+                    
+                    if (targetNode.member === 'onUpdate') {
+                        return `${obj}${target.includes('->') ? '->' : '.'}onUpdate(${value})`;
+                    }
+                    
+                    if (objType && (objType.startsWith('Horizon::System::Dataflow::Outlet') || objType.startsWith('Horizon::System::Dataflow::Inlet'))) {
+                        return `${obj}${target.includes('->') ? '->' : '.'}${targetNode.member} = ${value}`;
+                    }
+                }
                 return `${target} = ${value}`;
             }
-            case 'ConnectionStatement': return `${this.visit(node.left)}.connect(${this.visit(node.right)})`;
+            case 'ConnectionStatement': {
+                const left = this.visit(node.left);
+                const right = this.visit(node.right);
+                if (node.operator === '<-') {
+                    return `${right}.connect(${left})`;
+                }
+                return `${left}.connect(${right})`;
+            }
             case 'ExpressionStatement': return this.visit(node.expression);
             case 'FunctionCall': {
                 let calleeStr = this.visit(node.callee);
                 if (calleeStr === 'IO.Console.Log') calleeStr = 'Horizon::System::IO::Console::Log';
                 if (calleeStr === 'IO.ReadKey') calleeStr = 'Horizon::System::IO::ReadKey';
-                let argsStr = (node.args || []).map(arg => this.visit(arg.value)).join(', ');
+                let argsStr = (node.args || []).map(arg => {
+                    const v = this.visit(arg.value || arg);
+                    if (arg.name === 'color') return `Horizon::System::IO::Console::Level::Info, ${v}`;
+                    return v;
+                }).join(', ');
                 return `${calleeStr}(${argsStr})`;
             }
             case 'NewExpression': {
                 let typeStr = this.mapType(node.callee);
-                let argsStr = (node.args || []).map(arg => this.visit(arg.value)).join(', ');
+                let argsStr = (node.args || []).map(arg => this.visit(arg.value || arg)).join(', ');
                 if (typeStr.endsWith('*')) {
                     const baseType = typeStr.slice(0, -1);
                     return `static_cast<${typeStr}>((new ${baseType}(${argsStr}))->_start_behavior())`;
@@ -199,16 +419,27 @@ export class CppEmitter {
             }
             case 'MemberAccess': {
                 let objStr = this.visit(node.object);
+                if (this.unitNames.has(objStr)) objStr += '::instance()';
                 if (node.member === 'length') return `${objStr}.size()`;
+                const objName = node.object.name;
+                const objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
                 let op = '->';
-                if (objStr.endsWith(')') && !objStr.includes('GetCamera') && !objStr.includes('instance()')) op = '.';
-                if (objStr.includes('detections') || objStr.includes('stream') || objStr.includes('input') || objStr === 'det') op = '.';
+                if (objType && (objType.startsWith('__struct__') || 
+                               objType.startsWith('Horizon::HorizonList') || 
+                               objType.startsWith('Horizon::HorizonMap') || 
+                               objType.startsWith('Horizon::System::Dataflow::Outlet') || 
+                               objType.startsWith('Horizon::System::Dataflow::Inlet'))) {
+                    op = '.';
+                } else if (objStr.endsWith(')') && !objStr.includes('GetCamera') && !objStr.includes('instance()')) {
+                    op = '.';
+                }
                 if (ModuleRegistry.isCppNamespace(objStr)) return `${objStr}::${node.member}`;
                 return `${objStr}${op}${node.member}`;
             }
             case 'IndexAccess': return `${this.visit(node.object)}[${this.visit(node.index)}]`;
             case 'Identifier': {
                 if (node.name === 'IO') return 'Horizon::System::IO';
+                if (this.currentCtorParams?.has(node.name)) return `_${node.name}`;
                 if (this.systemSymbolMap.has(node.name)) return this.systemSymbolMap.get(node.name);
                 if (this.currentUnitName && this._memberVars.has(node.name) && !this.declaredVars.has(node.name)) return `this->${node.name}`;
                 return node.name;
@@ -217,16 +448,23 @@ export class CppEmitter {
             case 'InterpolatedStringLiteral': {
                 return node.parts.map(p => {
                     if (p.type === 'text') return `std::string("${p.value}")`;
-                    const val = this.visit(p.value);
-                    // Simple heuristic: if it looks like a string access, don't use to_string
-                    if (val.endsWith('label') || val.endsWith('name')) return val;
-                    return `std::to_string(${val})`;
+                    const expr = p.value;
+                    const val = this.visit(expr);
+                    return `Horizon::horizon_to_string(${val})`;
                 }).join(' + ');
             }
             case 'IntegerLiteral': return node.value.toString();
-            case 'FloatLiteral': return node.value.toString() + 'f';
+            case 'FloatLiteral': {
+                let s = node.value.toString();
+                if (!s.includes('.')) s += '.0';
+                return s + 'f';
+            }
             case 'BooleanLiteral': return node.value ? 'true' : 'false';
             case 'ListLiteral': return `{${node.elements.map(e => this.visit(e)).join(', ')}}`;
+            case 'DictLiteral': {
+                const pairs = (node.pairs || []).map(p => `{${this.visit(p.key)}, ${this.visit(p.value)}}`).join(', ');
+                return `{${pairs}}`;
+            }
             case 'BinaryExpression': return `(${this.visit(node.left)} ${node.operator} ${this.visit(node.right)})`;
             case 'IfStatement': {
                 let code = `if (${this.visit(node.test)}) {\n`;
@@ -267,33 +505,190 @@ export class CppEmitter {
             case 'AwaitExpression': {
                 return `(${this.visit(node.expression)}).get()`;
             }
+            case 'NotifyStatement': {
+                const notifyTarget = this.visit(node.object);
+                const rawNotifyArg = (node.args || [])[0];
+                const notifyArg = rawNotifyArg ? this._serializeAsString(rawNotifyArg.value ?? rawNotifyArg) : '""';
+                const thisStr = notifyTarget.startsWith('this->') ? 'this' : '';
+                const captureList = thisStr ? `[=, ${thisStr}]` : '[=]';
+                return `{ auto _nt = ${notifyTarget}; if (_nt) std::thread(${captureList}() mutable { _nt->dispatchNotify("${node.method}", ${notifyArg}); }).detach(); }`;
+            }
+            case 'ReturnStatement': {
+                if (!node.argument) return 'return';
+                return `return ${this.visit(node.argument)}`;
+            }
+            case 'VoidLiteral': return 'Horizon::System::Signal{}';
+            case 'NullLiteral': return 'nullptr';
+            case 'CharacterLiteral': return `'${node.value}'`;
+            case 'UnaryExpression': return `${node.operator}${this.visit(node.operand)}`;
+            case 'UpdateExpression': return `${this.visit(node.argument)}${node.operator}`;
+            case 'ForStatement': {
+                const oldDeclared = new Set(this.declaredVars);
+                const initCode = node.init ? this.visit(node.init) : '';
+                const condCode = node.test ? this.visit(node.test) : '';
+                const updateCode = node.update ? this.visit(node.update).replace(/;$/, '') : '';
+                this.indentLevel++;
+                const bodyCode = this.visit(node.body);
+                this.indentLevel--;
+                this.declaredVars = oldDeclared;
+                return `for (${initCode}; ${condCode}; ${updateCode}) {\n${bodyCode}${this.indent()}}`;
+            }
+            case 'LoopStatement': {
+                const oldDeclared = new Set(this.declaredVars);
+                let code = `while (!_is_killed) {\n`;
+                this.indentLevel++; code += this.visit(node.body); this.indentLevel--;
+                code += this.indent() + '}';
+                this.declaredVars = oldDeclared;
+                return code;
+            }
+            case 'BreakStatement': return 'break';
+            case 'ContinueStatement': return 'continue';
+            case 'WhileStatement': {
+                const oldDeclared = new Set(this.declaredVars);
+                let code = `while (!_is_killed && (${this.visit(node.test)})) {\n`;
+                this.indentLevel++; code += this.visit(node.body); this.indentLevel--;
+                code += this.indent() + '}';
+                this.declaredVars = oldDeclared;
+                return code;
+            }
+            case 'BroadcastStatement': {
+                const unitTypeName = node.unitName || node.unitType || (node.object?.name);
+                const methodName = node.method;
+                const rawArg = (node.args || [])[0];
+                const broadcastArg = rawArg ? this._serializeAsString(rawArg.value ?? rawArg) : '""';
+                return `{ auto& _reg = Horizon::System::Distributed::Registry::get(); std::lock_guard<std::mutex> _lock(_reg.mtx); for (auto& [_k, _bu] : _reg.instances) { if (_bu && _bu->unitName == "${unitTypeName}") { auto _bu_copy = _bu; std::thread([=]() mutable { _bu_copy->dispatchNotify("${methodName}", ${broadcastArg}); }).detach(); } } }`;
+            }
+            case 'GotoStatement': {
+                const label = node.resolvedStateName;
+                if (!label) return `/* unresolved goto ${node.target} */`;
+                return `goto _state_${label}`;
+            }
+            case 'GuardGotoStatement': {
+                const label = node.resolvedStateName;
+                if (!label) return `/* unresolved guard-goto ${node.target} */`;
+                return `if (${this.visit(node.condition)}) goto _state_${label}`;
+            }
+            case 'NamedBlockDeclaration': {
+                if (node.isExclusive) {
+                    const subStates = node.body.filter(s => s.type === 'NamedBlockDeclaration');
+                    const preamble = node.body.filter(s => s.type !== 'NamedBlockDeclaration');
+                    let code = '';
+                    this.indentLevel++;
+                    for (const stmt of preamble) {
+                        const sc = this.visit(stmt);
+                        if (sc) code += this.indent() + sc.trim() + (sc.trim().endsWith(';') ? '' : ';') + '\n';
+                    }
+                    for (const state of subStates) {
+                        const flatName = state.name;
+                        code += this.indent() + `_state_${flatName}: { if (_is_killed) return; \n`;
+                        this.indentLevel++;
+                        const bodyCode = this.visit(state.body);
+                        code += bodyCode;
+                        this.indentLevel--;
+                        code += this.indent() + '}\n';
+                    }
+                    this.indentLevel--;
+                    return code;
+                } else {
+                    return this.visit(node.body);
+                }
+            }
+            case 'MethodDeclaration': return '';
+            case 'ConstructorDeclaration': return '';
             default: return `/* Unknown node type: ${node.type} */`;
         }
     }
 
-    emitBehaviors(statements) {
+    _isBlockEnd(trimmed) {
+        if (!trimmed.endsWith('}')) return false;
+        if (/=\s*\S*\{/.test(trimmed)) return false;
+        return true;
+    }
+
+    _serializeAsString(node) {
+        if (!node) return '""';
+        if (node.type === 'StringLiteral') return `"${node.value}"`;
+        if (node.type === 'InterpolatedStringLiteral') return this.visit(node);
+        const code = this.visit(node);
+        if (node.type === 'IntegerLiteral' || node.type === 'FloatLiteral' || node.type === 'BooleanLiteral') {
+            return `std::to_string(${code})`;
+        }
+        return `Horizon::horizon_to_string(${code})`;
+    }
+
+    emitBehaviors(statements, waitVars = []) {
         for (const stmt of statements) {
+            if (stmt.type === 'MethodDeclaration') continue;
+            if (stmt.type === 'ConstructorDeclaration') continue;
+            if (stmt.type === 'VariableDeclaration') continue;
             if (stmt.type === 'BehaviorDeclaration') {
-                for (const bodyStmt of stmt.body) {
-                    const code = this.visit(bodyStmt);
-                    if (code) {
-                        const trimmed = code.trim();
-                        this.output += (trimmed.startsWith('    ') ? '' : this.indent()) + trimmed + (trimmed.endsWith(';') || trimmed.endsWith('}') ? '' : ';') + '\n';
+                if (stmt.behaviorType === 'parallel') {
+                    for (const namedBlock of stmt.body) {
+                        if (namedBlock.type !== 'NamedBlockDeclaration') {
+                            const code = this.visit(namedBlock);
+                            if (code) {
+                                const trimmed = code.trim();
+                                this.output += this.indent() + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
+                            }
+                            continue;
+                        }
+                        this.output += this.indent() + `_threads.emplace_back([this]() {\n`;
+                        this.indentLevel++;
+                        if (namedBlock.isExclusive) {
+                            const blockCode = this.visit(namedBlock);
+                            if (blockCode) this.output += blockCode;
+                        } else {
+                            const bodyCode = this.visit(namedBlock.body);
+                            if (bodyCode) this.output += bodyCode;
+                        }
+                        this.indentLevel--;
+                        this.output += this.indent() + '});\n';
+                    }
+                } else {
+                    const hasStates = stmt.body.some(s => s.type === 'NamedBlockDeclaration');
+                    if (hasStates) {
+                        const preamble = stmt.body.filter(s => s.type !== 'NamedBlockDeclaration');
+                        for (const ps of preamble) {
+                            const code = this.visit(ps);
+                            if (code) {
+                                const trimmed = code.trim();
+                                this.output += this.indent() + trimmed + (trimmed.endsWith(';') ? '' : ';') + '\n';
+                            }
+                        }
+                        for (const state of stmt.body.filter(s => s.type === 'NamedBlockDeclaration')) {
+                            this.output += this.indent() + `_state_${state.name}: { if (_is_killed) return; \n`;
+                            this.indentLevel++;
+                            const bodyCode = this.visit(state.body);
+                            if (bodyCode) this.output += bodyCode;
+                            this.indentLevel--;
+                            this.output += this.indent() + '}\n';
+                        }
+                    } else {
+                        for (const bodyStmt of stmt.body) {
+                            const code = this.visit(bodyStmt);
+                            if (code) {
+                                const trimmed = code.trim();
+                                this.output += (trimmed.startsWith('    ') ? '' : this.indent()) + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
+                            }
+                        }
                     }
                 }
-            } else if (stmt.type !== 'VariableDeclaration' && stmt.type !== 'UnitDeclaration' && stmt.type !== 'ImportDeclaration') {
+            } else if (stmt.type !== 'VariableDeclaration' && stmt.type !== 'UnitDeclaration' && stmt.type !== 'ImportDeclaration' && stmt.type !== 'MethodDeclaration' && stmt.type !== 'ConstructorDeclaration') {
                 const code = this.visit(stmt);
                 if (code) {
                     const trimmed = code.trim();
-                    this.output += (trimmed.startsWith('    ') ? '' : this.indent()) + trimmed + (trimmed.endsWith(';') || trimmed.endsWith('}') ? '' : ';') + '\n';
+                    this.output += (trimmed.startsWith('    ') ? '' : this.indent()) + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
                 }
             } else if (stmt.type === 'VariableDeclaration' && stmt.value) {
                 const code = this.visit(stmt);
                 if (code) {
                     const trimmed = code.trim();
-                    this.output += (trimmed.startsWith('    ') ? '' : this.indent()) + trimmed + (trimmed.endsWith(';') || trimmed.endsWith('}') ? '' : ';') + '\n';
+                    this.output += (trimmed.startsWith('    ') ? '' : this.indent()) + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
                 }
             }
+        }
+        for (const varName of waitVars) {
+            this.output += this.indent() + `if (this->${varName}) { this->${varName}->wait(); this->${varName}->kill(); }\n`;
         }
     }
 }
