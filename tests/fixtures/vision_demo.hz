@@ -1,7 +1,7 @@
 from Horizon.System.Devices import Camera, FindDevices, GetCamera
-from Horizon.System.UI import Window
+from Horizon.UI import Window
 from Horizon.System.ML import Model, VisionDetection, YoloDecoder
-from Horizon.System.Vision import ImageProcessor
+from Horizon.Image import Resize, Image
 from Horizon.System import IO
 from Horizon.System import Async
 
@@ -11,7 +11,7 @@ unit VisionSystem {
     win: Window = null
     ml: Model = null
     decoder: YoloDecoder = null
-    proc: ImageProcessor = null
+    proc: Resize = null
 
     behavior {
         init: {
@@ -25,7 +25,7 @@ unit VisionSystem {
             this.win = new Window("Horizon AI Vision")
             this.ml = new Model("./onnx/yolo.onnx")
             this.decoder = new YoloDecoder()
-            this.proc = new ImageProcessor(416, 416)
+            this.proc = new Resize(416, 416)
 
             // Connections
             this.cam.stream -> this.win.input
@@ -34,9 +34,10 @@ unit VisionSystem {
             this.ml.mapInput("image", this.proc.output)
             this.ml.mapOutput("grid", this.decoder.input)
 
+
             this.decoder.outputs.onUpdate = (results: [VisionDetection]) {
                 for det in results {
-                    IO.Console.Log($"Detected: {det.label} ({det.confidence})", color=IO.Console.Colors.Purple)
+                    IO.Console.Log($"Detected: {det.label} ({det.confidence}) at [{det.x}, {det.y}, {det.width}, {det.height}]", color=IO.Console.Colors.Purple)
                 }
             }
 
@@ -51,4 +52,4 @@ unit VisionSystem {
 }
 
 system: VisionSystem = new VisionSystem()
-.= Async.delay(10.0) // wait 10 seconds and exit
+.= Async.delay(30.0) // wait 10 seconds and exit

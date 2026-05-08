@@ -1,13 +1,13 @@
 export const UIModule = {
-    name: 'Horizon.System.UI',
+    name: 'Horizon.UI',
     aliases: ['UI'],
-    cppRoot: 'Horizon::System::UI',
+    cppRoot: 'Horizon::UI',
     cppNamespaces: [
-        'Horizon::System::UI',
+        'Horizon::UI',
     ],
     namespacePrefixes: [
         'UI',
-        'Horizon.System.UI',
+        'Horizon.UI',
     ],
     symbols: {
         'Window': { type: 'Unit', cppName: 'AppWindow' },

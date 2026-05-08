@@ -10,9 +10,9 @@ import { RandomModule }  from './system/random.js';
 import { IdModule }      from './system/id.js';
 import { RuntimeModule } from './system/runtime.js';
 import { DevicesModule } from './system/devices.js';
-import { UIModule }      from './system/ui.js';
+import { UIModule }      from './ui.js';
 import { module as MLModule } from './system/ml.js';
-import { module as VisionModule } from './system/vision.js';
+import { ImageModule } from './image.js';
 
 // ─── Internal store ─────────────────────────────────────────────────
 
@@ -37,7 +37,7 @@ register(RuntimeModule);
 register(DevicesModule);
 register(UIModule);
 register(MLModule);
-register(VisionModule);
+register(ImageModule);
 
 // ─── Public API ─────────────────────────────────────────────────────
 

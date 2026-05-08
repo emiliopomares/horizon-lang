@@ -13,9 +13,11 @@ public:
         } catch (...) {}
     }
     virtual ~Main() {} 
-Horizon::System::Vision::ImageProcessor* proc;
+Horizon::Image::Resize* proc;
+Horizon::Image::Saturation* sat;
     Main() : BaseUnit("Main") {
-        this->proc = static_cast<Horizon::System::Vision::ImageProcessor*>((new Horizon::System::Vision::ImageProcessor(64, 64))->_start_behavior());
+        this->proc = static_cast<Horizon::Image::Resize*>((new Horizon::Image::Resize(320, 240))->_start_behavior());
+        this->sat = static_cast<Horizon::Image::Saturation*>((new Horizon::Image::Saturation(0.0f))->_start_behavior());
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
     Main* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([this]() {
@@ -26,9 +28,10 @@ for (auto& d : devs) {
 }
 if ((devs.size() > 0)) {
     auto cam = Horizon::System::Devices::GetCamera(devs[0]);
-    auto win = static_cast<Horizon::System::UI::AppWindow*>((new Horizon::System::UI::AppWindow("Webcam Stream"))->_start_behavior());
+    auto win = static_cast<Horizon::UI::AppWindow*>((new Horizon::UI::AppWindow("Webcam Stream"))->_start_behavior());
     cam->stream.connect(this->proc->input);
-    this->proc->output.connect(win->input);
+    this->proc->output.connect(this->sat->input);
+    this->sat->output.connect(win->input);
     Horizon::System::IO::Console::Log("Piping webcam stream to window...");
 } else {
     Horizon::System::IO::Console::Log("No webcams found!");

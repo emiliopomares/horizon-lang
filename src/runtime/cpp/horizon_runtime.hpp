@@ -235,7 +235,9 @@ namespace Horizon {
                 Outlet& operator=(const T& newVal) {
                     std::lock_guard<std::mutex> lock(_state->mtx);
                     _state->value = newVal;
-                    for (auto& s : _state->connections) s->setValue(newVal);
+                    for (auto& s : _state->connections) {
+                        s->setValue(newVal);
+                    }
                     return *this;
                 }
                 operator T() const { std::lock_guard<std::mutex> lock(_state->mtx); return _state->value; }
@@ -251,13 +253,18 @@ namespace Horizon {
             };
         }
 
-        namespace Vision {
-            struct Image {
-                int32_t width = 0;
-                int32_t height = 0;
-                std::vector<uint8_t> data;
-            };
-        }
+    }
+    namespace Image {
+        struct Image {
+            int width = 0, height = 0;
+            uint8_t* data = nullptr;
+            std::shared_ptr<void> _owner;
+            
+            Image() {}
+            Image(int w, int h, uint8_t* d, std::shared_ptr<void> o = nullptr) : width(w), height(h), data(d), _owner(o) {}
+        };
+    }
+    namespace System {
 
         namespace Async {
             inline std::future<void> delay(float seconds) {
@@ -318,43 +325,72 @@ namespace Horizon {
             }
         }
 
-        namespace Vision {
-            class ImageProcessor : public Distributed::BaseUnit {
-            public:
-                int32_t width = 640;
-                int32_t height = 640;
-                Dataflow::Inlet<Image> input;
-                Dataflow::Outlet<Image> output;
+    }
+    namespace Image {
+        class Resize : public System::Distributed::BaseUnit {
+        public:
+            int32_t width = 640;
+            int32_t height = 640;
+            System::Dataflow::Inlet<Image> input;
+            System::Dataflow::Outlet<Image> output;
 
-                ImageProcessor(int32_t w = 640, int32_t h = 640) 
-                    : BaseUnit("ImageProcessor"), width(w), height(h) {
-                    input.onUpdate([this](const Image& img) {
-                        this->process(img);
-                    });
+            Resize(int32_t w = 640, int32_t h = 640) 
+                : BaseUnit("Resize"), width(w), height(h) {
+                input.onUpdate([this](const Image& img) {
+                    this->process(img);
+                });
+            }
+
+            void process(const Image& src) {
+                if (!src.data) return;
+                Image dst; dst.width = width; dst.height = height;
+                auto buf = std::shared_ptr<uint8_t[]>(new uint8_t[width * height * 3]);
+                dst.data = buf.get();
+                dst._owner = buf;
+                int w = width, h = height;
+                for (int y = 0; y < h; ++y) {
+                    for (int x = 0; x < w; ++x) {
+                        int sx = x * src.width / w;
+                        int sy = y * src.height / h;
+                        dst.data[(y * w + x) * 3 + 0] = src.data[(sy * src.width + sx) * 3 + 0];
+                        dst.data[(y * w + x) * 3 + 1] = src.data[(sy * src.width + sx) * 3 + 1];
+                        dst.data[(y * w + x) * 3 + 2] = src.data[(sy * src.width + sx) * 3 + 2];
+                    }
                 }
+                output = dst;
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
 
-                void process(const Image& src) {
-                    if (src.data.empty()) return;
-                    Image dst; dst.width = width; dst.height = height; dst.data.resize(width * height * 3);
-                    float scaleX = (float)src.width / width;
-                    float scaleY = (float)src.height / height;
-                    for (int y = 0; y < height; ++y) {
-                        for (int x = 0; x < width; ++x) {
-                            int x0 = (int)(x * scaleX); int y0 = (int)(y * scaleY);
-                            int srcIdx = (y0 * src.width + x0) * 3;
-                            int dstIdx = (y * width + x) * 3;
-                            if (srcIdx + 2 < src.data.size()) {
-                                dst.data[dstIdx] = src.data[srcIdx];
-                                dst.data[dstIdx+1] = src.data[srcIdx+1];
-                                dst.data[dstIdx+2] = src.data[srcIdx+2];
-                            }
-                        }
+        class Saturation : public System::Distributed::BaseUnit {
+        public:
+            float amount = 1.0f;
+            System::Dataflow::Inlet<Image> input;
+            System::Dataflow::Inlet<float> level;
+            System::Dataflow::Outlet<Image> output;
+
+            Saturation(float a = 1.0f) : BaseUnit("Saturation"), amount(a) {
+                level.onUpdate([this](float v) { this->amount = v; });
+                input.onUpdate([this](const Image& img) {
+                    if (!img.data) return;
+                    Image dst; dst.width = img.width; dst.height = img.height;
+                    auto buf = std::shared_ptr<uint8_t[]>(new uint8_t[dst.width * dst.height * 3]);
+                    dst.data = buf.get();
+                    dst._owner = buf;
+                    for (size_t i = 0; i < (size_t)dst.width * dst.height * 3; i += 3) {
+                        float r = img.data[i], g = img.data[i+1], b = img.data[i+2];
+                        float gray = 0.299f * r + 0.587f * g + 0.114f * b;
+                        dst.data[i] = (uint8_t)std::clamp(gray + (r - gray) * amount, 0.0f, 255.0f);
+                        dst.data[i+1] = (uint8_t)std::clamp(gray + (g - gray) * amount, 0.0f, 255.0f);
+                        dst.data[i+2] = (uint8_t)std::clamp(gray + (b - gray) * amount, 0.0f, 255.0f);
                     }
                     output = dst;
-                }
-                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
-            };
-        }
+                });
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+    }
+    namespace System {
 
         namespace ML {
             class ITensorBridge {
@@ -366,49 +402,58 @@ namespace Horizon {
 
             class ImageTensorBridge : public ITensorBridge {
             private:
-                Vision::Image lastImage;
-                std::function<void(const Vision::Image&)> onUpdate;
+                Image::Image lastImage;
+                std::function<void(const Image::Image&)> onUpdate;
                 bool rgb = false; float scale = 255.0f; float offset = 0.0f;
             public:
-                Dataflow::Inlet<Vision::Image> input;
-                Dataflow::Outlet<Vision::Image> output;
+                Dataflow::Inlet<Image::Image> input;
+                Dataflow::Outlet<Image::Image> output;
 
                 ImageTensorBridge(bool rgbOrder = true, float s = 255.0f, float o = 0.0f) 
                     : rgb(rgbOrder), scale(s), offset(o) {
-                    input.onUpdate([this](const Vision::Image& img) {
+                    input.onUpdate([this](const Image::Image& img) {
                         lastImage = img;
                         if (onUpdate) onUpdate(img);
                     });
                 }
 
-                void setOnUpdate(std::function<void(const Vision::Image&)> cb) { onUpdate = cb; }
+                void setOnUpdate(std::function<void(const Image::Image&)> cb) { onUpdate = cb; }
 
                 std::vector<float> pack() override {
-                    if (lastImage.data.empty()) return {};
+                    if (!lastImage.data) return {};
+                    static int logCount = 0;
+                    if (logCount++ % 100 == 0) {
+                        printf("Bridge: Packing input %dx%d, first pixels: %d, %d, %d\n", lastImage.width, lastImage.height, lastImage.data[0], lastImage.data[1], lastImage.data[2]);
+                        fflush(stdout);
+                    }
                     std::vector<float> tensor(3 * lastImage.height * lastImage.width);
                     int h = lastImage.height, w = lastImage.width;
                     for (int i = 0; i < h * w; ++i) {
                         for (int c = 0; c < 3; ++c) {
                             int srcIdx = i * 3 + (rgb ? c : (2 - c));
-                            tensor[c * h * w + i] = (lastImage.data[srcIdx] / scale) + offset;
+                            tensor[c * h * w + i] = (float)lastImage.data[srcIdx];
                         }
                     }
                     return tensor;
                 }
 
                 void unpack(const std::vector<float>& data) override {
-                    // Vision model output (e.g. segmentation)
-                    Vision::Image img; img.width = lastImage.width; img.height = lastImage.height;
-                    img.data.resize(img.width * img.height * 3);
-                    int h = img.height, w = img.width;
-                    for (int i = 0; i < h * w; ++i) {
-                        for (int c = 0; c < 3; ++c) {
-                            int dstIdx = i * 3 + (rgb ? c : (2 - c));
-                            float val = (data[c * h * w + i] - offset) * scale;
-                            img.data[dstIdx] = (uint8_t)std::clamp((float)val, 0.0f, 255.0f);
+                    if (lastImage.width > 0 && lastImage.height > 0) {
+                        Image::Image dst;
+                        dst.width = lastImage.width; dst.height = lastImage.height;
+                        auto buf = std::shared_ptr<uint8_t[]>(new uint8_t[dst.width * dst.height * 3]);
+                        dst.data = buf.get();
+                        dst._owner = buf;
+                        int h = dst.height, w = dst.width;
+                        for (int i = 0; i < h * w; ++i) {
+                            for (int c = 0; c < 3; ++c) {
+                                int dstIdx = i * 3 + (rgb ? c : (2 - c));
+                                float val = (data[c * h * w + i] - offset) * scale;
+                                dst.data[dstIdx] = (uint8_t)std::clamp((float)val, 0.0f, 255.0f);
+                            }
                         }
+                        output = dst;
                     }
-                    output = img;
                 }
             };
 
@@ -451,6 +496,8 @@ namespace Horizon {
             private:
                 std::unique_ptr<Ort::Session> session;
                 Ort::Env env;
+                std::vector<std::string> _inputNameStrings;
+                std::vector<std::string> _outputNameStrings;
                 std::vector<const char*> inputNames;
                 std::vector<const char*> outputNames;
                 
@@ -463,39 +510,45 @@ namespace Horizon {
                     if (!path.empty()) {
                         try {
                             Ort::SessionOptions sessionOptions;
+                            sessionOptions.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
                             session = std::make_unique<Ort::Session>(env, path.c_str(), sessionOptions);
-                            IO::Console::Log("ONNX Model Loaded: " + path, IO::Console::Colors::Cyan);
+                            
+                            printf("ONNX Model Loaded: %s\n", path.c_str());
                             Ort::AllocatorWithDefaultOptions allocator;
+                            printf("  Total Inputs: %zu\n", session->GetInputCount());
                             for (size_t i = 0; i < session->GetInputCount(); i++) {
                                 auto name = session->GetInputNameAllocated(i, allocator);
-                                std::string n = name.get();
-                                inputNames.push_back(strdup(n.c_str()));
-                                auto shape = session->GetInputTypeInfo(i).GetTensorTypeAndShapeInfo().GetShape();
-                                std::string sh = "[";
-                                for(auto s : shape) sh += std::to_string(s) + ",";
-                                sh += "]";
-                                IO::Console::Log("  Input [" + std::to_string(i) + "]: " + n + " shape " + sh, IO::Console::Colors::Grey);
+                                auto typeInfo = session->GetInputTypeInfo(i);
+                                auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
+                                auto shape = tensorInfo.GetShape();
+                                printf("  Input [%zu]: %s, type=%d, shape=[", i, name.get(), (int)tensorInfo.GetElementType());
+                                for (auto s : shape) printf("%ld,", (long)s);
+                                printf("]\n");
+                                inputNames.push_back(strdup(name.get()));
                             }
+                            
                             for (size_t i = 0; i < session->GetOutputCount(); i++) {
                                 auto name = session->GetOutputNameAllocated(i, allocator);
-                                std::string n = name.get();
-                                outputNames.push_back(strdup(n.c_str()));
-                                auto shape = session->GetOutputTypeInfo(i).GetTensorTypeAndShapeInfo().GetShape();
-                                std::string sh = "[";
-                                for(auto s : shape) sh += std::to_string(s) + ",";
-                                sh += "]";
-                                IO::Console::Log("  Output [" + std::to_string(i) + "]: " + n + " shape " + sh, IO::Console::Colors::Grey);
-                                auto metadata = session->GetModelMetadata();
-                                auto producer = metadata.GetProducerNameAllocated(allocator);
-                                if (producer) IO::Console::Log("  Producer: " + std::string(producer.get()), IO::Console::Colors::Grey);
+                                auto typeInfo = session->GetOutputTypeInfo(i);
+                                auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
+                                auto shape = tensorInfo.GetShape();
+                                printf("  Output [%zu]: %s, shape=[", i, name.get());
+                                for (auto s : shape) printf("%ld,", (long)s);
+                                printf("]\n");
+                                outputNames.push_back(strdup(name.get()));
                             }
-                        } catch (...) {}
+                            auto metadata = session->GetModelMetadata();
+                            auto producer = metadata.GetProducerNameAllocated(allocator);
+                            if (producer) printf("  Producer: %s\n", producer.get());
+                        } catch (const std::exception& e) {
+                            printf("Error loading ONNX model: %s\n", e.what());
+                        }
                     }
                 }
 
-                void mapInput(std::string name, Dataflow::Outlet<Vision::Image>& outlet) {
-                    auto bridge = std::make_shared<ImageTensorBridge>();
-                    bridge->setOnUpdate([this](const Vision::Image& img) { this->runInference(); });
+                void mapInput(std::string name, Dataflow::Outlet<Horizon::Image::Image>& outlet) {
+                    auto bridge = std::make_shared<ImageTensorBridge>(true); // RGB
+                    bridge->setOnUpdate([this](const Horizon::Image::Image& img) { this->runInference(); });
                     outlet.connect(bridge->input);
                     inputBridges[name] = bridge;
                 }
@@ -514,45 +567,63 @@ namespace Horizon {
                 }
 
                 void runInference() {
+                    static std::mutex sessionMtx;
+                    std::lock_guard<std::mutex> lock(sessionMtx);
                     if (!session || inputBridges.empty()) return;
+                    
+                    static std::vector<const char*> stableInputNames;
+                    static std::vector<const char*> stableOutputNames;
+                    if (stableInputNames.empty()) {
+                        for (auto n : inputNames) stableInputNames.push_back(n);
+                        for (auto n : outputNames) stableOutputNames.push_back(n);
+                    }
                     try {
                         std::vector<Ort::Value> inputTensors;
                         std::vector<const char*> activeInputNames;
-                        Ort::MemoryInfo mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-
-                        for (auto const& [name, bridge] : inputBridges) {
-                            auto buf = bridge->pack();
-                            if (buf.empty()) return;
-
-                            // Find shape in session
-                            std::vector<int64_t> dims;
-                            for (size_t i = 0; i < session->GetInputCount(); i++) {
-                                auto inName = session->GetInputNameAllocated(i, Ort::AllocatorWithDefaultOptions());
-                                if (name == inName.get()) {
-                                    auto shape = session->GetInputTypeInfo(i).GetTensorTypeAndShapeInfo().GetShape();
-                                    for (auto s : shape) dims.push_back(s < 0 ? 1 : s);
-                                    // Hack for YOLO if shape is dynamic
-                                    if (dims.size() >= 4 && dims[2] == 0) { dims[2] = 416; dims[3] = 416; }
-                                    break;
-                                }
+                        
+                        for (size_t i = 0; i < stableInputNames.size(); i++) {
+                            std::string name = stableInputNames[i];
+                            if (inputBridges.count(name)) {
+                                auto buf = inputBridges[name]->pack();
+                                if (buf.empty()) return;
+                                
+                                auto typeInfo = session->GetInputTypeInfo(i);
+                                auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
+                                auto shape = tensorInfo.GetShape();
+                                std::vector<int64_t> dims;
+                                for (auto s : shape) dims.push_back(s < 0 ? 1 : s);
+                                if (dims.size() >= 4 && dims[2] == 0) { dims[2] = 416; dims[3] = 416; }
+                                
+                                Ort::AllocatorWithDefaultOptions allocator;
+                                auto inputTensor = Ort::Value::CreateTensor<float>(allocator, dims.data(), dims.size());
+                                memcpy(inputTensor.GetTensorMutableData<float>(), buf.data(), buf.size() * sizeof(float));
+                                
+                                inputTensors.push_back(std::move(inputTensor));
+                                activeInputNames.push_back(stableInputNames[i]);
                             }
-                            if (dims.empty()) continue;
-
-                            inputTensors.push_back(Ort::Value::CreateTensor<float>(mem, (float*)buf.data(), buf.size(), dims.data(), dims.size()));
-                            activeInputNames.push_back(name.c_str());
                         }
 
-                        if (inputTensors.size() < inputBridges.size()) return;
+                        if (inputTensors.empty()) return;
 
-                        auto outputTensors = session->Run(Ort::RunOptions{nullptr}, activeInputNames.data(), inputTensors.data(), inputTensors.size(), outputNames.data(), outputNames.size());
-
+                        auto outputTensors = session->Run(Ort::RunOptions{nullptr}, activeInputNames.data(), inputTensors.data(), inputTensors.size(), stableOutputNames.data(), stableOutputNames.size());
+                        
                         for (size_t i = 0; i < outputTensors.size(); i++) {
-                            std::string name = outputNames[i];
-                            if (outputBridges.count(name)) {
-                                float* data = outputTensors[i].GetTensorMutableData<float>();
-                                size_t count = outputTensors[i].GetTensorTypeAndShapeInfo().GetElementCount();
-                                std::vector<float> vec(data, data + count);
-                                outputBridges[name]->unpack(vec);
+                            std::string outName = outputNames[i];
+                            float* floatData = outputTensors[i].GetTensorMutableData<float>();
+                            size_t count = outputTensors[i].GetTensorTypeAndShapeInfo().GetElementCount();
+                            
+                            static bool firstOutput = true;
+                            if (firstOutput) {
+                                printf("Model Output '%s': first 125 values:\n", outName.c_str());
+                                for (int k = 0; k < 125; ++k) printf("%f, ", floatData[k]);
+                                printf("\n");
+                                fflush(stdout);
+                                firstOutput = false;
+                            }
+                            
+                            std::vector<float> data(floatData, floatData + count);
+                            if (outputBridges.count(outName)) {
+                                outputBridges[outName]->unpack(data);
                             }
                         }
                     } catch (...) {}
@@ -577,48 +648,47 @@ namespace Horizon {
                 Dataflow::Outlet<HorizonList<VisionDetection>> outputs;
 
                 YoloDecoder() : BaseUnit("YoloDecoder") {
-                    input.onUpdate([this](const HorizonList<float>& data) {
-                        static int frameCount = 0;
+                    input.onUpdate([this](const HorizonList<float>& grid) {
+                        if (grid.empty()) return;
+                        
                         int gridH = 13, gridW = 13, numAnchors = 5;
-                        float maxConf = 0;
                         HorizonList<VisionDetection> res;
                         
+                        auto getVal = [&](int a, int f, int x, int y) {
+                            int f_idx = a * 25 + f;
+                            int idx = f_idx * 169 + y * 13 + x;
+                            return (idx < (int)grid.size()) ? grid[idx] : -10.0f;
+                        };
+
                         for (int y = 0; y < gridH; ++y) {
                             for (int x = 0; x < gridW; ++x) {
                                 for (int a = 0; a < numAnchors; ++a) {
-                                    int featureOffset = a * (5 + numClasses);
-                                    auto getVal = [&](int f) {
-                                        int idx = (featureOffset + f) * gridH * gridW + y * gridW + x;
-                                        return (idx < (int)data.size()) ? data[idx] : -10.0f;
-                                    };
-
-                                    float confidence = sigmoid(getVal(4));
-                                    if (confidence > maxConf) maxConf = confidence;
-                                    if (confidence < 0.3f) continue;
+                                    float confidence = sigmoid(getVal(a, 4, x, y));
                                     
-                                    int bestClass = -1; float maxLogit = -1e9;
+                                    float maxProb = 0;
+                                    int bestClass = -1;
                                     for (int c = 0; c < numClasses; ++c) {
-                                        float p = getVal(5 + c);
-                                        if (p > maxLogit) { maxLogit = p; bestClass = c; }
+                                        float p = sigmoid(getVal(a, 5 + c, x, y));
+                                        if (p > maxProb) { maxProb = p; bestClass = c; }
                                     }
                                     
-                                    // Softmax for classes
-                                    float sum = 0;
-                                    for (int c = 0; c < numClasses; ++c) sum += exp(getVal(5 + c) - maxLogit);
-                                    float prob = exp(getVal(5 + bestClass) - maxLogit) / sum;
+                                    float finalScore = confidence * maxProb;
+                                    if (finalScore < 0.25f) continue;
                                     
-                                    float finalScore = confidence * prob;
-                                    if (finalScore < 0.35f) continue;
-                                    
-                                    float cx = (x + sigmoid(getVal(0))) / gridW;
-                                    float cy = (y + sigmoid(getVal(1))) / gridH;
-                                    float cw = (exp(getVal(2)) * anchors[a * 2]) / gridW;
-                                    float ch = (exp(getVal(3)) * anchors[a * 2 + 1]) / gridH;
+                                    float cx = (x + sigmoid(getVal(a, 0, x, y))) / gridW;
+                                    float cy = (y + sigmoid(getVal(a, 1, x, y))) / gridH;
+                                    float cw = (exp(getVal(a, 2, x, y)) * anchors[a * 2]) / gridW;
+                                    float ch = (exp(getVal(a, 3, x, y)) * anchors[a * 2 + 1]) / gridH;
                                     
                                     auto clamp = [](float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); };
-                                    res.push_back(VisionDetection(classNames[bestClass], finalScore, clamp(cx-cw/2), clamp(cy-ch/2), clamp(cw), clamp(ch)));
+                                    if (bestClass >= 0 && bestClass < (int)classNames.size() && std::isfinite(finalScore)) {
+                                        res.push_back(VisionDetection(classNames[bestClass], finalScore, clamp(cx-cw/2), clamp(cy-ch/2), clamp(cw), clamp(ch)));
+                                    }
                                 }
                             }
+                        }
+                        if (!res.empty()) {
+                            IO::Console::Log("Decoder found " + std::to_string(res.size()) + " detections.", IO::Console::Colors::Purple);
                         }
                         outputs = res;
                     });
@@ -647,7 +717,7 @@ namespace Horizon {
             struct V4L2Buffer { void* start; size_t length; };
             class Camera : public Distributed::BaseUnit {
             public:
-                Dataflow::Outlet<Vision::Image> stream;
+                Dataflow::Outlet<Image::Image> stream;
                 std::thread pumpThread; std::atomic<bool> active{true}; std::string devicePath;
                 Camera(std::string path = "/dev/video0") : BaseUnit("Camera"), devicePath(path) {
                     pumpThread = std::thread([this]() {
@@ -692,9 +762,12 @@ namespace Horizon {
                         while (active) {
                             v4l2_buffer buf = {0}; buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE; buf.memory = V4L2_MEMORY_MMAP;
                                 if (ioctl(fd, VIDIOC_DQBUF, &buf) != -1) {
-                                    Vision::Image img; img.width = 640; img.height = 480; img.data.resize(img.width * img.height * 3);
+                                    Image::Image img; img.width = 640; img.height = 480;
+                                    auto imgBuf = std::shared_ptr<uint8_t[]>(new uint8_t[img.width * img.height * 3]);
+                                    img.data = imgBuf.get();
+                                    img._owner = imgBuf;
                                     unsigned char* src = (unsigned char*)buffers[buf.index].start;
-                                    unsigned char* dst = img.data.data();
+                                    unsigned char* dst = img.data;
                                     int maxVal = 0;
                                     for (int i = 0, j = 0; i < img.width * img.height * 2; i += 4, j += 6) {
                                         int y0 = src[i], u = src[i+1] - 128, y1 = src[i+2], v = src[i+3] - 128;
@@ -715,17 +788,13 @@ namespace Horizon {
                 }
                 void runSimulation() {
                     while (active) {
-                        Vision::Image img; img.width = 640; img.height = 480; img.data.resize(img.width * img.height * 3);
-                        static int f = 0; f++;
-                        for (int y = 0; y < img.height; ++y) {
-                            for (int x = 0; x < img.width; ++x) {
-                                int i = (y * img.width + x) * 3;
-                                img.data[i] = (x + f) % 256;         // R
-                                img.data[i+1] = (y + f) % 256;       // G
-                                img.data[i+2] = (x + y + f) % 256;   // B
-                            }
-                        }
-                        stream = img; std::this_thread::sleep_for(std::chrono::milliseconds(33));
+                        Image::Image img; img.width = 640; img.height = 480;
+                        auto buf = std::shared_ptr<uint8_t[]>(new uint8_t[img.width * img.height * 3]);
+                        img.data = buf.get();
+                        img._owner = buf;
+                        for (int i = 0; i < img.width * img.height * 3; ++i) img.data[i] = (uint8_t)Horizon::System::Random::Uniform(0, 255);
+                        stream = img;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(33));
                     }
                 }
                 ~Camera() { active = false; if (pumpThread.joinable()) pumpThread.join(); }
@@ -740,40 +809,40 @@ namespace Horizon {
             }
         }
 
-        namespace UI {
-            class AppWindow : public Distributed::BaseUnit {
-            public:
-                Dataflow::Inlet<Vision::Image> input;
-                Display* display = nullptr; ::Window x11_window; GC gc; XImage* ximage = nullptr; std::vector<uint8_t> buffer;
-                int currentW = 0, currentH = 0;
+    }
+    namespace UI {
+        class AppWindow : public System::Distributed::BaseUnit {
+        public:
+            System::Dataflow::Inlet<Image::Image> input;
+            Display* display = nullptr; ::Window x11_window; GC gc; XImage* ximage = nullptr; std::vector<uint8_t> buffer;
+            int currentW = 0, currentH = 0;
 
-                AppWindow(std::string title = "Horizon View") : BaseUnit("Window") {
-                    XInitThreads(); display = XOpenDisplay(NULL);
-                    if (!display) return;
-                    int s = DefaultScreen(display);
-                    x11_window = XCreateSimpleWindow(display, RootWindow(display, s), 10, 10, 640, 480, 1, BlackPixel(display, s), WhitePixel(display, s));
-                    XStoreName(display, x11_window, title.c_str()); XMapWindow(display, x11_window);
-                    gc = DefaultGC(display, s);
-                    input.onUpdate([this](const Vision::Image& img) {
-                        if (!display || img.data.empty()) return;
-                        int d = DefaultDepth(display, DefaultScreen(display));
-                        if (img.width != currentW || img.height != currentH) {
-                            if (ximage) { ximage->data = nullptr; XDestroyImage(ximage); }
-                            currentW = img.width; currentH = img.height;
-                            buffer.resize(currentW * currentH * 4);
-                            ximage = XCreateImage(display, DefaultVisual(display, DefaultScreen(display)), d, ZPixmap, 0, (char*)buffer.data(), currentW, currentH, 32, 0);
-                            XResizeWindow(display, x11_window, currentW, currentH);
-                        }
-                        for (int i = 0, j = 0; i < currentW * currentH * 3; i += 3, j += 4) {
-                            buffer[j] = img.data[i+2]; buffer[j+1] = img.data[i+1]; buffer[j+2] = img.data[i]; buffer[j+3] = 0;
-                        }
-                        XPutImage(display, x11_window, gc, ximage, 0, 0, 0, 0, currentW, currentH); XFlush(display);
-                    });
-                }
-                ~AppWindow() { if (display) XCloseDisplay(display); }
-                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
-            };
-        }
+            AppWindow(std::string title = "Horizon View") : BaseUnit("Window") {
+                XInitThreads(); display = XOpenDisplay(NULL);
+                if (!display) return;
+                int s = DefaultScreen(display);
+                x11_window = XCreateSimpleWindow(display, RootWindow(display, s), 10, 10, 640, 480, 1, BlackPixel(display, s), WhitePixel(display, s));
+                XStoreName(display, x11_window, title.c_str()); XMapWindow(display, x11_window);
+                gc = DefaultGC(display, s);
+                input.onUpdate([this](const Image::Image& img) {
+                    if (!display || !img.data) return;
+                    int d = DefaultDepth(display, DefaultScreen(display));
+                    if (img.width != currentW || img.height != currentH) {
+                        if (ximage) { ximage->data = nullptr; XDestroyImage(ximage); }
+                        currentW = img.width; currentH = img.height;
+                        buffer.resize(currentW * currentH * 4);
+                        ximage = XCreateImage(display, DefaultVisual(display, DefaultScreen(display)), d, ZPixmap, 0, (char*)buffer.data(), currentW, currentH, 32, 0);
+                        XResizeWindow(display, x11_window, currentW, currentH);
+                    }
+                    for (int i = 0, j = 0; i < currentW * currentH * 3; i += 3, j += 4) {
+                        buffer[j] = img.data[i+2]; buffer[j+1] = img.data[i+1]; buffer[j+2] = img.data[i]; buffer[j+3] = 0;
+                    }
+                    XPutImage(display, x11_window, gc, ximage, 0, 0, 0, 0, currentW, currentH); XFlush(display);
+                });
+            }
+            ~AppWindow() { if (display) XCloseDisplay(display); }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
     }
 
     template<typename T>

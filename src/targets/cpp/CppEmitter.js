@@ -71,8 +71,10 @@ export class CppEmitter {
             if (this.structNames.has(t)) return t;
             if (this.unitNames.has(t)) return t + '*';
             if (t === 'Camera') return 'Horizon::System::Devices::Camera*';
-            if (t === 'Window') return 'Horizon::System::UI::AppWindow*';
+            if (t === 'Window') return 'Horizon::UI::AppWindow*';
             if (t === 'Model') return 'Horizon::System::ML::Model*';
+            if (t === 'Resize') return 'Horizon::Image::Resize*';
+            if (t === 'Saturation') return 'Horizon::Image::Saturation*';
             if (t.includes('::') && !t.endsWith('*') && !this.structNames.has(t)) return t + '*';
             return t;
         }
@@ -174,7 +176,7 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                                 } else {
                                     if (s.value && s.value.type === 'NewExpression') {
                                         const t = s.value.callee.name || s.value.callee;
-                                        return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model');
+                                        return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || t === 'Resize' || t === 'Saturation');
                                     }
                                     return false;
                                 }
@@ -195,7 +197,7 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             }
             case 'ImportDeclaration': {
                 const moduleName = node.moduleName || node.resolvedModuleName || "";
-                if (moduleName.startsWith('Horizon.System')) {
+                if (moduleName.startsWith('Horizon.')) {
                     for (const imp of (node.imports || [])) {
                         const symbolName = typeof imp === 'string' ? imp : imp.name;
                         const alias = typeof imp === 'string' ? imp : (imp.alias || imp.name);
@@ -397,10 +399,10 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     }
                     
                     if (objType && (objType.startsWith('Horizon::System::Dataflow::Outlet') || objType.startsWith('Horizon::System::Dataflow::Inlet'))) {
-                        return `${obj}${target.includes('->') ? '->' : '.'}${targetNode.member} = ${value}`;
+                        return `${obj}${target.includes('->') ? '->' : '.'}${targetNode.member} ${node.operator || '='} ${value}`;
                     }
                 }
-                return `${target} = ${value}`;
+                return `${target} ${node.operator || '='} ${value}`;
             }
             case 'ConnectionStatement': {
                 const left = this.visit(node.left);

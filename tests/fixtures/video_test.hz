@@ -2,12 +2,13 @@
 from Horizon.System import IO
 from Horizon.System import Async
 from Horizon.System.Devices import FindDevices, GetCamera
-from Horizon.System.UI import Window
-from Horizon.System.Vision import ImageProcessor
+from Horizon.UI import Window
+from Horizon.Image import Resize, Saturation
 
 unit Main {
 
-    proc: ImageProcessor = new ImageProcessor(320,240)
+    proc: Resize = new Resize(320,240)
+    sat: Saturation = new Saturation(0.0)
 
     // 1. Discover devices
     devs = FindDevices()
@@ -25,12 +26,24 @@ unit Main {
 
         // 4. Pipe the stream to the window
         proc.input <- cam.stream
-        win.input <- proc.output
+        sat.input <- proc.output
+        win.input <- sat.output
 
         IO.Console.Log("Piping webcam stream to window...")
     } else {
         IO.Console.Log("No webcams found!")
     }
+
+    satvalue:float32 = 0.0
+    while (satvalue < 1.0) {
+        .= Async.delay(0.1)
+        satvalue += 0.01
+        IO.Console.Log($"Setting Saturation to {satvalue}")
+        this.sat.amount = satvalue
+    }
+            
+        
+    
     
 }
 
