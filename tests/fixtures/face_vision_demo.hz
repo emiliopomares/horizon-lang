@@ -1,0 +1,86 @@
+from Horizon.System.Devices import Camera, FindDevices, GetCamera
+from Horizon.UI import Window, StackLayout, Video, BoundingBox, FillLayout
+from Horizon.System.ML import Model, VisionDetection
+from Horizon.System.ML.Yolo import YoloV8FaceDecoder
+from Horizon.Image import Resize, Image
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit FaceVisionSystem {
+    cams: [string] = []
+    cam: Camera = null
+    win: Window = null
+    root: StackLayout = null
+    video: Video = null
+    bboxes: [BoundingBox] = []
+    
+    ml: Model = null
+    decoder: YoloV8FaceDecoder = null
+    proc: Resize = null
+
+    behavior {
+        init: {
+            IO.Console.Log("Initializing Face Vision System (YOLOv8)...", color=IO.Console.Colors.Green)
+            
+            this.cams = FindDevices()
+            let mut path: string = "/dev/video0"
+            if (this.cams.length > 0) { path = this.cams[0] }
+            
+            this.cam = GetCamera(path)
+            this.win = new Window("Horizon AI Face Tracker")
+            this.root = new StackLayout()
+            
+            // UI Setup
+            let mut videoLayer: FillLayout = new FillLayout()
+            this.video = new Video()
+            videoLayer.set_child(this.video)
+            
+            let mut overlayLayer: StackLayout = new StackLayout()
+            for (let mut i: int32 = 0; i < 20; i++) {
+                let mut box: BoundingBox = new BoundingBox("Rather Handsome Face")
+                this.bboxes.append(box)
+                overlayLayer.add(box)
+            }
+            
+            this.root.add(videoLayer)
+            this.root.add(overlayLayer)
+            this.win.root = this.root
+
+            // Pipeline Setup
+            // YOLOv8-face typically uses 640x640
+            this.ml = new Model("./onnx/yolov8n-face.onnx")
+            this.decoder = new YoloV8FaceDecoder()
+            this.proc = new Resize(640, 640)
+
+            this.cam.stream -> this.video.input
+            this.cam.stream -> this.proc.input
+            this.ml.mapInput("images", this.proc.output) // YOLOv8 input is usually 'images'
+            this.ml.mapOutput("output0", this.decoder.input) // YOLOv8 output is usually 'output0'
+
+            this.decoder.outputs.onUpdate = (results: [VisionDetection]) {
+                let mut boxIdx: int32 = 0
+                for det in results {
+                    if (boxIdx < 20) {
+                        let mut box: BoundingBox = this.bboxes[boxIdx]
+                        box.update(det.x, det.y, det.width, det.height)
+                        box.show()
+                        boxIdx = boxIdx + 1
+                    }
+                }
+                for (let mut i: int32 = boxIdx; i < 20; i++) {
+                    this.bboxes[i].hide()
+                }
+            }
+
+            IO.Console.Log("Face Tracking Active.", color=IO.Console.Colors.Orange)
+            goto parent.running
+        }
+
+        running: {
+            // Idle
+        }
+    }
+}
+
+system: FaceVisionSystem = new FaceVisionSystem()
+.= Async.delay(20.0) 

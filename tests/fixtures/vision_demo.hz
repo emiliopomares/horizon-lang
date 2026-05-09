@@ -1,6 +1,7 @@
 from Horizon.System.Devices import Camera, FindDevices, GetCamera
 from Horizon.UI import Window, StackLayout, Video, BoundingBox, FillLayout
-from Horizon.System.ML import Model, VisionDetection, YoloDecoder
+from Horizon.System.ML import Model, VisionDetection
+from Horizon.System.ML.Yolo import YoloDecoder
 from Horizon.Image import Resize, Image
 from Horizon.System import IO
 from Horizon.System import Async
@@ -48,7 +49,7 @@ unit VisionSystem {
             
             this.win.root = this.root
 
-            this.ml = new Model("./onnx/yolo.onnx")
+            this.ml = new Model("./onnx/yolo.onnx#scale=1.0,offset=0.0")
             this.decoder = new YoloDecoder()
             this.proc = new Resize(416, 416)
 
@@ -59,7 +60,7 @@ unit VisionSystem {
             this.ml.mapOutput("grid", this.decoder.input)
 
             this.decoder.outputs.onUpdate = (results: [VisionDetection]) {
-                let threshold: float32 = 0.4
+                let threshold: float32 = 0.2
                 let mut boxIdx: int32 = 0
                 
                 for det in results {

@@ -1,4 +1,5 @@
 from Horizon.System.ML import VisionDetection
+from Horizon.System import IO
 
 unit YoloV8FaceDecoder {
     input: inlet [float32]
@@ -7,32 +8,216 @@ unit YoloV8FaceDecoder {
     input.onUpdate = (data: [float32]) {
         if (data.length == 0) { return }
         
-        let mut results: [VisionDetection] = []
         let numBoxes: int32 = 8400
+        let mut candidates: [VisionDetection] = []
         
         for (let mut i: int32 = 0; i < 8400; i++) {
-            // YOLOv8 output is [1, 5, 8400]
-            // cx, cy, w, h, score
-            let score: float32 = data[4 * numBoxes + i]
+            let score_raw: float32 = data[4 * numBoxes + i]
+            let score: float32 = 1.0 / (1.0 + exp(-score_raw))
             
-            if (score > 0.45) {
+            if (score > 0.65) {
                 let cx: float32 = data[0 * numBoxes + i]
                 let cy: float32 = data[1 * numBoxes + i]
                 let w: float32 = data[2 * numBoxes + i]
                 let h: float32 = data[3 * numBoxes + i]
                 
                 let det: VisionDetection = new VisionDetection()
-                det.label = "face"
+                det.label = "Face"
                 det.confidence = score
-                det.x = cx - w / 2.0
-                det.y = cy - h / 2.0
-                det.width = w
-                det.height = h
+                det.width = w / 640.0
+                det.height = h / 640.0
+                det.x = (cx / 640.0) - (det.width / 2.0)
+                det.y = (cy / 640.0) - (det.height / 2.0)
                 
-                results.append(det)
+                candidates.append(det)
             }
         }
         
-        this.outputs = results
+        // NMS
+        let mut finalResults: [VisionDetection] = []
+        let nmsThreshold: float32 = 0.45
+        
+        while (candidates.length > 0) {
+            let mut bestIdx: int32 = 0
+            let mut bestConf: float32 = -1.0
+            for (let mut i: int32 = 0; i < candidates.length; i++) {
+                if (candidates[i].confidence > bestConf) {
+                    bestConf = candidates[i].confidence
+                    bestIdx = i
+                }
+            }
+            
+            let best: VisionDetection = candidates[bestIdx]
+            finalResults.append(best)
+            candidates.removeAt(bestIdx)
+            
+            let mut j: int32 = 0
+            while (j < candidates.length) {
+                let other: VisionDetection = candidates[j]
+                
+                // Calculate IoU
+                let mut x1: float32 = best.x
+                if (other.x > x1) { x1 = other.x }
+                
+                let mut y1: float32 = best.y
+                if (other.y > y1) { y1 = other.y }
+                
+                let mut x2: float32 = best.x + best.width
+                if (other.x + other.width < x2) { x2 = other.x + other.width }
+                
+                let mut y2: float32 = best.y + best.height
+                if (other.y + other.height < y2) { y2 = other.y + other.height }
+                
+                let mut interW: float32 = x2 - x1
+                if (interW < 0.0) { interW = 0.0 }
+                
+                let mut interH: float32 = y2 - y1
+                if (interH < 0.0) { interH = 0.0 }
+                
+                let interArea: float32 = interW * interH
+                let areaA: float32 = best.width * best.height
+                let areaB: float32 = other.width * other.height
+                let iou: float32 = interArea / (areaA + areaB - interArea)
+                
+                if (iou > nmsThreshold) {
+                    candidates.removeAt(j)
+                } else {
+                    j = j + 1
+                }
+            }
+            if (finalResults.length > 20) { break } // Safety cap
+        }
+        
+        if (finalResults.length > 0) {
+            IO.Console.Log($"[Face] Detected {finalResults.length} faces", color=IO.Console.Colors.Green)
+        }
+        this.outputs = finalResults
+    }
+}
+
+unit YoloDecoder {
+    input: inlet [float32]
+    outputs: outlet [VisionDetection] = []
+
+    input.onUpdate = (grid: [float32]) {
+        if (grid.length == 0) { return }
+
+        let mut candidates: [VisionDetection] = []
+        let gridH: int32 = 13
+        let gridW: int32 = 13
+        let numAnchors: int32 = 5
+        let numClasses: int32 = 20
+
+        let classes: [string] = ["aeroplane", "bicycle", "bird", "boat", "bottle", "bus", "car", "cat", "chair", "cow", "diningtable", "dog", "horse", "motorbike", "person", "pottedplant", "sheep", "sofa", "train", "tvmonitor"]
+        let anchors: [float32] = [1.08, 1.19, 3.42, 4.41, 6.63, 11.38, 9.42, 5.11, 16.62, 10.52]
+
+        for (let mut y: int32 = 0; y < 13; y++) {
+            for (let mut x: int32 = 0; x < 13; x++) {
+                for (let mut a: int32 = 0; a < 5; a++) {
+                    let f_base: int32 = a * 25
+                    let spatial_idx: int32 = y * 13 + x
+                    
+                    let conf_raw: float32 = grid[(f_base + 4) * 169 + spatial_idx]
+                    let confidence: float32 = 1.0 / (1.0 + exp(-conf_raw))
+
+                    if (confidence > 0.2) {
+                        let mut maxProb: float32 = 0.0
+                        let mut bestClass: int32 = -1
+                        
+                        for (let mut c: int32 = 0; c < 20; c++) {
+                            let p_raw: float32 = grid[(f_base + 5 + c) * 169 + spatial_idx]
+                            let p: float32 = 1.0 / (1.0 + exp(-p_raw))
+                            if (p > maxProb) {
+                                maxProb = p
+                                bestClass = c
+                            }
+                        }
+
+                        let finalScore: float32 = confidence * maxProb
+                        if (finalScore > 0.15) {
+                            let tx: float32 = grid[(f_base + 0) * 169 + spatial_idx]
+                            let ty: float32 = grid[(f_base + 1) * 169 + spatial_idx]
+                            let tw: float32 = grid[(f_base + 2) * 169 + spatial_idx]
+                            let th: float32 = grid[(f_base + 3) * 169 + spatial_idx]
+
+                            let cx: float32 = (x + (1.0 / (1.0 + exp(-tx)))) / 13.0
+                            let cy: float32 = (y + (1.0 / (1.0 + exp(-ty)))) / 13.0
+                            let cw: float32 = (exp(tw) * anchors[a * 2]) / 13.0
+                            let ch: float32 = (exp(th) * anchors[a * 2 + 1]) / 13.0
+
+                            let det: VisionDetection = new VisionDetection()
+                            det.label = classes[bestClass]
+                            det.confidence = finalScore
+                            det.x = cx - cw / 2.0
+                            det.y = cy - ch / 2.0
+                            det.width = cw
+                            det.height = ch
+                            
+                            candidates.append(det)
+                        }
+                    }
+                }
+            }
+        }
+
+        // NMS for YOLOv2
+        let mut finalResults: [VisionDetection] = []
+        let nmsThreshold: float32 = 0.45
+        
+        while (candidates.length > 0) {
+            let mut bestIdx: int32 = 0
+            let mut bestConf: float32 = -1.0
+            for (let mut i: int32 = 0; i < candidates.length; i++) {
+                if (candidates[i].confidence > bestConf) {
+                    bestConf = candidates[i].confidence
+                    bestIdx = i
+                }
+            }
+            
+            let best: VisionDetection = candidates[bestIdx]
+            finalResults.append(best)
+            candidates.removeAt(bestIdx)
+            
+            let mut j: int32 = 0
+            while (j < candidates.length) {
+                let other: VisionDetection = candidates[j]
+                
+                // Calculate IoU
+                let mut x1: float32 = best.x
+                if (other.x > x1) { x1 = other.x }
+                
+                let mut y1: float32 = best.y
+                if (other.y > y1) { y1 = other.y }
+                
+                let mut x2: float32 = best.x + best.width
+                if (other.x + other.width < x2) { x2 = other.x + other.width }
+                
+                let mut y2: float32 = best.y + best.height
+                if (other.y + other.height < y2) { y2 = other.y + other.height }
+                
+                let mut interW: float32 = x2 - x1
+                if (interW < 0.0) { interW = 0.0 }
+                
+                let mut interH: float32 = y2 - y1
+                if (interH < 0.0) { interH = 0.0 }
+                
+                let interArea: float32 = interW * interH
+                let areaA: float32 = best.width * best.height
+                let areaB: float32 = other.width * other.height
+                let iou: float32 = interArea / (areaA + areaB - interArea)
+                
+                if (iou > nmsThreshold) {
+                    candidates.removeAt(j)
+                } else {
+                    j = j + 1
+                }
+            }
+            if (finalResults.length > 20) { break } // Safety cap
+        }
+
+        if (finalResults.length > 0) {
+            IO.Console.Log($"[Yolo] Found {finalResults.length} detections after NMS", color=IO.Console.Colors.Purple)
+        }
+        this.outputs = finalResults
     }
 }

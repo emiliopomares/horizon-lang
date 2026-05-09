@@ -297,6 +297,7 @@ namespace Horizon {
                 namespace Colors {
                     static constexpr const char* Cyan = "\033[36m";
                     static constexpr const char* Red = "\033[31m";
+                    static constexpr const char* Green = "\033[32m";
                     static constexpr const char* Purple = "\033[35m";
                     static constexpr const char* Orange = "\033[33m";
                     static constexpr const char* Grey = "\033[90m";
@@ -405,34 +406,32 @@ namespace Horizon {
             private:
                 Image::Image lastImage;
                 std::function<void(const Image::Image&)> onUpdate;
-                bool rgb = false; float scale = 255.0f; float offset = 0.0f;
+                bool rgb = false; float scale = 1.0f; float offset = 0.0f;
             public:
                 Dataflow::Inlet<Image::Image> input;
                 Dataflow::Outlet<Image::Image> output;
 
-                ImageTensorBridge(bool rgbOrder = true, float s = 255.0f, float o = 0.0f) 
+                ImageTensorBridge(bool rgbOrder = true, float s = 1.0f, float o = 0.0f) 
                     : rgb(rgbOrder), scale(s), offset(o) {
                     input.onUpdate([this](const Image::Image& img) {
                         lastImage = img;
                         if (onUpdate) onUpdate(img);
                     });
                 }
+                
+                void setNormalization(float s, float o) { scale = s; offset = o; }
 
                 void setOnUpdate(std::function<void(const Image::Image&)> cb) { onUpdate = cb; }
 
                 std::vector<float> pack() override {
                     if (!lastImage.data) return {};
-                    static int logCount = 0;
-                    if (logCount++ % 100 == 0) {
-                        printf("Bridge: Packing input %dx%d, first pixels: %d, %d, %d\n", lastImage.width, lastImage.height, lastImage.data[0], lastImage.data[1], lastImage.data[2]);
-                        fflush(stdout);
-                    }
-                    std::vector<float> tensor(3 * lastImage.height * lastImage.width);
+                    // std::vector<float> tensor(3 * lastImage.height * lastImage.width);
                     int h = lastImage.height, w = lastImage.width;
+                    std::vector<float> tensor(3 * h * w);
                     for (int i = 0; i < h * w; ++i) {
                         for (int c = 0; c < 3; ++c) {
                             int srcIdx = i * 3 + (rgb ? c : (2 - c));
-                            tensor[c * h * w + i] = (float)lastImage.data[srcIdx];
+                            tensor[c * h * w + i] = (float)lastImage.data[srcIdx] * scale + offset;
                         }
                     }
                     return tensor;
@@ -495,6 +494,7 @@ namespace Horizon {
 
             class Model : public Distributed::BaseUnit {
             private:
+                std::string modelPath;
                 std::unique_ptr<Ort::Session> session;
                 Ort::Env env;
                 std::vector<std::string> _inputNameStrings;
@@ -502,19 +502,48 @@ namespace Horizon {
                 std::vector<const char*> inputNames;
                 std::vector<const char*> outputNames;
                 
+                float forcedScale = 1.0f;
+                float forcedOffset = 0.0f;
+                bool hasForcedNorm = false;
+                
                 std::map<std::string, std::shared_ptr<ITensorBridge>> inputBridges;
                 std::map<std::string, std::shared_ptr<ITensorBridge>> outputBridges;
                 std::vector<std::shared_ptr<void>> _mapped_resources;
 
             public:
-                Model(std::string path = "") : BaseUnit("Model"), env(ORT_LOGGING_LEVEL_WARNING, "HorizonVision") {
+                Model(std::string path = "") : BaseUnit("Model"), env(ORT_LOGGING_LEVEL_WARNING, "HorizonVision"), modelPath(path) {
                     if (!path.empty()) {
                         try {
+                            std::string actualPath = path;
+                            float customScale = -1.0f;
+                            float customOffset = 0.0f;
+                            
+                            size_t hashPos = path.find('#');
+                            if (hashPos != std::string::npos) {
+                                actualPath = path.substr(0, hashPos);
+                                std::string query = path.substr(hashPos + 1);
+                                // Simple parser for scale=X,offset=Y
+                                size_t scalePos = query.find("scale=");
+                                if (scalePos != std::string::npos) {
+                                    customScale = std::stof(query.substr(scalePos + 6));
+                                }
+                                size_t offsetPos = query.find("offset=");
+                                if (offsetPos != std::string::npos) {
+                                    customOffset = std::stof(query.substr(offsetPos + 7));
+                                }
+                            }
+                            
                             Ort::SessionOptions sessionOptions;
                             sessionOptions.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
-                            session = std::make_unique<Ort::Session>(env, path.c_str(), sessionOptions);
+                            session = std::make_unique<Ort::Session>(env, actualPath.c_str(), sessionOptions);
                             
-                            printf("ONNX Model Loaded: %s\n", path.c_str());
+                            printf("ONNX Model Loaded: %s\n", actualPath.c_str());
+                            if (customScale >= 0.0f) {
+                                printf("  Custom Normalization: scale=%f, offset=%f\n", customScale, customOffset);
+                                this->forcedScale = customScale;
+                                this->forcedOffset = customOffset;
+                                this->hasForcedNorm = true;
+                            }
                             Ort::AllocatorWithDefaultOptions allocator;
                             printf("  Total Inputs: %zu\n", session->GetInputCount());
                             for (size_t i = 0; i < session->GetInputCount(); i++) {
@@ -548,7 +577,17 @@ namespace Horizon {
                 }
 
                 void mapInput(std::string name, Dataflow::Outlet<Horizon::Image::Image>& outlet) {
-                    auto bridge = std::make_shared<ImageTensorBridge>(true); // RGB
+                    float defaultScale = 1.0f / 255.0f;
+                    float defaultOffset = 0.0f;
+                    
+                    if (hasForcedNorm) {
+                        defaultScale = forcedScale;
+                        defaultOffset = forcedOffset;
+                    } else if (modelPath == "./onnx/yolo.onnx" || modelPath == "onnx/yolo.onnx" || modelPath.find("yolov2") != std::string::npos) {
+                        defaultScale = 1.0f;
+                    }
+                    
+                    auto bridge = std::make_shared<ImageTensorBridge>(true, defaultScale, defaultOffset); // RGB
                     bridge->setOnUpdate([this](const Horizon::Image::Image& img) { this->runInference(); });
                     outlet.connect(bridge->input);
                     inputBridges[name] = bridge;
@@ -565,6 +604,13 @@ namespace Horizon {
                     auto bridge = std::make_shared<GenericTensorBridge>();
                     bridge->output.connect(inlet);
                     outputBridges[name] = bridge;
+                }
+
+                void setNormalization(std::string name, float scale, float offset) {
+                    if (inputBridges.count(name)) {
+                        auto imgBridge = std::dynamic_pointer_cast<ImageTensorBridge>(inputBridges[name]);
+                        if (imgBridge) imgBridge->setNormalization(scale, offset);
+                    }
                 }
 
                 void runInference() {
@@ -613,14 +659,6 @@ namespace Horizon {
                             float* floatData = outputTensors[i].GetTensorMutableData<float>();
                             size_t count = outputTensors[i].GetTensorTypeAndShapeInfo().GetElementCount();
                             
-                            static bool firstOutput = true;
-                            if (firstOutput) {
-                                printf("Model Output '%s': first 125 values:\n", outName.c_str());
-                                for (int k = 0; k < 125; ++k) printf("%f, ", floatData[k]);
-                                printf("\n");
-                                fflush(stdout);
-                                firstOutput = false;
-                            }
                             
                             std::vector<float> data(floatData, floatData + count);
                             if (outputBridges.count(outName)) {
@@ -634,68 +672,6 @@ namespace Horizon {
                 void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
             };
 
-            class YoloDecoder : public Distributed::BaseUnit {
-            private:
-                const int numClasses = 20;
-                const std::vector<std::string> classNames = {
-                    "aeroplane", "bicycle", "bird", "boat", "bottle", "bus", "car", "cat", "chair", "cow",
-                    "diningtable", "dog", "horse", "motorbike", "person", "pottedplant", "sheep", "sofa", "train", "tvmonitor"
-                };
-                const std::vector<float> anchors = {1.08f, 1.19f, 3.42f, 4.41f, 6.63f, 11.38f, 9.42f, 5.11f, 16.62f, 10.52f};
-                inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
-
-            public:
-                Dataflow::Inlet<HorizonList<float>> input;
-                Dataflow::Outlet<HorizonList<VisionDetection>> outputs;
-
-                YoloDecoder() : BaseUnit("YoloDecoder") {
-                    input.onUpdate([this](const HorizonList<float>& grid) {
-                        if (grid.empty()) return;
-                        
-                        int gridH = 13, gridW = 13, numAnchors = 5;
-                        HorizonList<VisionDetection> res;
-                        
-                        auto getVal = [&](int a, int f, int x, int y) {
-                            int f_idx = a * 25 + f;
-                            int idx = f_idx * 169 + y * 13 + x;
-                            return (idx < (int)grid.size()) ? grid[idx] : -10.0f;
-                        };
-
-                        for (int y = 0; y < gridH; ++y) {
-                            for (int x = 0; x < gridW; ++x) {
-                                for (int a = 0; a < numAnchors; ++a) {
-                                    float confidence = sigmoid(getVal(a, 4, x, y));
-                                    
-                                    float maxProb = 0;
-                                    int bestClass = -1;
-                                    for (int c = 0; c < numClasses; ++c) {
-                                        float p = sigmoid(getVal(a, 5 + c, x, y));
-                                        if (p > maxProb) { maxProb = p; bestClass = c; }
-                                    }
-                                    
-                                    float finalScore = confidence * maxProb;
-                                    if (finalScore < 0.25f) continue;
-                                    
-                                    float cx = (x + sigmoid(getVal(a, 0, x, y))) / gridW;
-                                    float cy = (y + sigmoid(getVal(a, 1, x, y))) / gridH;
-                                    float cw = (exp(getVal(a, 2, x, y)) * anchors[a * 2]) / gridW;
-                                    float ch = (exp(getVal(a, 3, x, y)) * anchors[a * 2 + 1]) / gridH;
-                                    
-                                    auto clamp = [](float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); };
-                                    if (bestClass >= 0 && bestClass < (int)classNames.size() && std::isfinite(finalScore)) {
-                                        res.push_back(VisionDetection(classNames[bestClass], finalScore, clamp(cx-cw/2), clamp(cy-ch/2), clamp(cw), clamp(ch)));
-                                    }
-                                }
-                            }
-                        }
-                        if (!res.empty()) {
-                            IO::Console::Log("Decoder found " + std::to_string(res.size()) + " detections.", IO::Console::Colors::Purple);
-                        }
-                        outputs = res;
-                    });
-                }
-                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
-            };
         }
 
         namespace Devices {
@@ -1023,5 +999,11 @@ namespace Horizon {
     template<typename T> std::string horizon_to_string(const T& val) { return "obj"; }
     inline std::string horizon_to_string(const std::string& v) { return v; }
     inline std::string horizon_to_string(int v) { return std::to_string(v); }
+    inline std::string horizon_to_string(unsigned int v) { return std::to_string(v); }
+    inline std::string horizon_to_string(long v) { return std::to_string(v); }
+    inline std::string horizon_to_string(unsigned long v) { return std::to_string(v); }
+    inline std::string horizon_to_string(long long v) { return std::to_string(v); }
+    inline std::string horizon_to_string(unsigned long long v) { return std::to_string(v); }
     inline std::string horizon_to_string(float v) { return std::to_string(v); }
+    inline std::string horizon_to_string(double v) { return std::to_string(v); }
 }
