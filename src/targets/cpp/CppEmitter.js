@@ -14,6 +14,7 @@ export class CppEmitter {
         this._memberVars = new Set();
         this.varTypeMap = new Map(); // varName -> mapped C++ type string
         this.currentPath = [];
+        this._inBehavior = false;
     }
 
     emit(ast) {
@@ -63,10 +64,10 @@ export class CppEmitter {
             }
             if (t.startsWith('outlet ')) return `Horizon::System::Dataflow::Outlet<${this.mapType(t.slice(7).trim())}>`;
             if (t.startsWith('inlet ')) return `Horizon::System::Dataflow::Inlet<${this.mapType(t.slice(6).trim())}>`;
-            if (t === 'int32') return 'int32_t';
-            if (t === 'float32') return 'float';
-            if (t === 'string') return 'std::string';
-            if (t === 'bool') return 'bool';
+            if (t === 'int32' || t === 'Int') return 'int32_t';
+            if (t === 'float32' || t === 'Float') return 'float';
+            if (t === 'string' || t === 'String') return 'std::string';
+            if (t === 'bool' || t === 'Bool') return 'bool';
             if (t === 'void') return 'Horizon::System::Signal';
             if (this.structNames.has(t)) return t;
             if (this.unitNames.has(t)) return t + '*';
@@ -75,6 +76,14 @@ export class CppEmitter {
             if (t === 'Model') return 'Horizon::System::ML::Model*';
             if (t === 'Resize') return 'Horizon::Image::Resize*';
             if (t === 'Saturation') return 'Horizon::Image::Saturation*';
+            if (t === 'UI.Window' || t === 'Window') return 'Horizon::UI::AppWindow*';
+            if (t === 'UI.Video' || t === 'Video') return 'Horizon::UI::Video*';
+            if (t === 'UI.Text' || t === 'Text') return 'Horizon::UI::Text*';
+            if (t === 'UI.BoundingBox' || t === 'BoundingBox') return 'Horizon::UI::BoundingBox*';
+            if (t === 'UI.StackLayout' || t === 'StackLayout') return 'Horizon::UI::StackLayout*';
+            if (t === 'UI.FillLayout' || t === 'FillLayout') return 'Horizon::UI::FillLayout*';
+            if (t === 'Tensor') return 'Horizon::System::ML::Tensor';
+            if (t === 'VisionDetection') return 'Horizon::System::ML::VisionDetection';
             if (t.includes('::') && !t.endsWith('*') && !this.structNames.has(t)) return t + '*';
             return t;
         }
@@ -172,11 +181,13 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                             .filter(s => {
                                 if (s.type === 'VariableDeclaration') {
                                     const t = s.varType?.name || s.varType;
-                                    return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model');
+                                    const uiTypes = new Set(['UI.Window', 'UI.Video', 'UI.Text', 'UI.BoundingBox', 'UI.StackLayout', 'UI.FillLayout', 'Window', 'Video', 'Text', 'BoundingBox', 'StackLayout', 'FillLayout']);
+                                    return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || uiTypes.has(t));
                                 } else {
                                     if (s.value && s.value.type === 'NewExpression') {
                                         const t = s.value.callee.name || s.value.callee;
-                                        return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || t === 'Resize' || t === 'Saturation');
+                                        const uiTypes = new Set(['UI.Window', 'UI.Video', 'UI.Text', 'UI.BoundingBox', 'UI.StackLayout', 'UI.FillLayout', 'Window', 'Video', 'Text', 'BoundingBox', 'StackLayout', 'FillLayout']);
+                                        return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || t === 'Resize' || t === 'Saturation' || uiTypes.has(t));
                                     }
                                     return false;
                                 }
@@ -254,7 +265,20 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     inheritanceCode = baseClasses.map(b => `public ${b}`).join(', ');
                 }
                 
-                this.output += `class ${node.name} : ${inheritanceCode} {\npublic:\n`;
+                this.output += `struct ${node.name} : ${inheritanceCode} {\n`;
+                this.indentLevel++;
+                
+                const props = node.body.filter(e => e.type === 'VariableDeclaration');
+                const oldMemberVars = this._memberVars;
+                this._memberVars = new Set(props.map(p => p.name));
+                for (const prop of props) {
+                    let typeStr = this.mapType(prop.varType || prop.type);
+                    this.varTypeMap.set(`${node.name}.${prop.name}`, typeStr);
+                    const typeAlias = `_Type_${prop.name}`;
+                    this.output += this.indent() + `using ${typeAlias} = ${typeStr};\n`;
+                    this.output += this.indent() + `${typeAlias} ${prop.name};\n`;
+                }
+
                 let ctorDecl = node.body.find(e => e.type === 'ConstructorDeclaration');
                 if (!ctorDecl) {
                     this.output += `    static ${node.name}* instance() { static ${node.name}* inst = []() { auto u = new ${node.name}(); u->_is_singleton = true; return u; }(); return inst; }\n`;
@@ -271,15 +295,6 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 this.output += '    }\n';
                 this.output += `    virtual ~${node.name}() {} \n`;
                 
-                const props = node.body.filter(e => e.type === 'VariableDeclaration');
-                const oldMemberVars = this._memberVars;
-                this._memberVars = new Set(props.map(p => p.name));
-                for (const prop of props) {
-                    let typeStr = this.mapType(prop.varType || prop.type);
-                    this.varTypeMap.set(`${node.name}.${prop.name}`, typeStr);
-                    this.output += this.indent() + typeStr + " " + prop.name + ";\n";
-                }
-                
                 for (const m of methods) {
                     const params = (m.parameters || []).map(p => `${this.mapType(p.varType || p.type)} ${p.name}`).join(', ');
                     const retType = this.mapType(m.returnType);
@@ -294,20 +309,19 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     this.indentLevel--;
                     this.output += '    }\n';
                 }
-                
-                const ctorDeclNode = node.body.find(e => e.type === 'ConstructorDeclaration');
-                if (ctorDeclNode) {
-                    const params = (ctorDeclNode.parameters || []).map(p => `${this.mapType(p.varType || p.type)} _${p.name}`).join(', ');
+
+                if (ctorDecl) {
+                    const params = (ctorDecl.parameters || []).map(p => `${this.mapType(p.varType || p.type)} _${p.name}`).join(', ');
                     let initList = (baseClasses.length > 0) ? `: ${baseClasses[0]}(_n)` : ': BaseUnit("' + node.name + '")';
                     
                     this.output += `    ${node.name}(${params}) ${initList} {\n`;
-                    this.currentCtorParams = new Set((ctorDeclNode.parameters || []).map(p => p.name));
+                    this.currentCtorParams = new Set((ctorDecl.parameters || []).map(p => p.name));
                     for (const p of props.filter(p => p.value)) {
                         const valCode = this.visit(p.value);
                         this.output += `        this->${p.name} = ${valCode}${valCode.endsWith(';') ? '' : ';'}\n`;
                     }
                     this.indentLevel++;
-                    for (const stmt of ctorDeclNode.body) {
+                    for (const stmt of ctorDecl.body) {
                         const code = this.visit(stmt);
                         if (code) {
                             const trimmed = code.trim();
@@ -324,15 +338,20 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 this.output += `    ${node.name}() ${defaultInit} {\n`;
                 for (const p of props.filter(p => p.value)) {
                     const valCode = this.visit(p.value);
+                    let typeStr = this.mapType(p.varType || p.type);
+                    if ((typeStr.includes('Outlet') || typeStr.includes('Inlet')) && valCode === '{}') continue;
                     this.output += `        this->${p.name} = ${valCode}${valCode.endsWith(';') ? '' : ';'}\n`;
                 }
                 this.output += '        Horizon::System::Distributed::Registry::get().registerInstance(this);\n';
                 this.output += '    }\n';
-                this._currentUnitHasConstructor = !!ctorDeclNode;
-                this.output += `    ${node.name}* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([this]() {\n`;
-                this.output += '        Horizon::System::Distributed::current_unit = this;\n';
+                this._currentUnitHasConstructor = !!ctorDecl;
+                this.output += `    ${node.name}* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<${node.name}*>(this)]() mutable {\n`;
+                this.output += '        Horizon::System::Distributed::current_unit = _self_ptr;\n';
                 this.emitBehaviors(node.body, node._waitVars || []);
-                this.output += '        }); return this; }\n};\n\n';
+                this.output += '        }); return this; }\n';
+                
+                this.indentLevel--;
+                this.output += '};\n\n';
                 this._memberVars = oldMemberVars;
                 this.currentUnitName = '';
                 break;
@@ -410,13 +429,22 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 if (node.operator === '<-') {
                     return `${right}.connect(${left})`;
                 }
-                return `${left}.connect(${right})`;
+                let op = '.';
+                if (left.includes('->') || left.includes('.')) {
+                    // This is a member access. We need to decide if the connection target (the outlet) is accessed via . or ->
+                    // But in Horizon runtime, Outlets are almost always objects, so .connect() is correct.
+                    // The '->' in 'left' refers to the object containing the outlet.
+                    op = '.'; 
+                }
+                return `${left}${op}connect(${right})`;
             }
             case 'ExpressionStatement': return this.visit(node.expression);
             case 'FunctionCall': {
                 let calleeStr = this.visit(node.callee);
                 if (calleeStr === 'IO.Console.Log') calleeStr = 'Horizon::System::IO::Console::Log';
                 if (calleeStr === 'IO.ReadKey') calleeStr = 'Horizon::System::IO::ReadKey';
+                if (calleeStr === 'Image.Crop') calleeStr = 'Horizon::Image::Crop';
+                if (calleeStr === 'Image.Rotate') calleeStr = 'Horizon::Image::Rotate';
                 let argsStr = (node.args || []).map(arg => {
                     const v = this.visit(arg.value || arg);
                     if (arg.name === 'color') return `Horizon::System::IO::Console::Level::Info, ${v}`;
@@ -426,10 +454,11 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             }
             case 'NewExpression': {
                 let typeStr = this.mapType(node.callee);
+                
                 let argsStr = (node.args || []).map(arg => this.visit(arg.value || arg)).join(', ');
                 if (typeStr.endsWith('*')) {
                     const baseType = typeStr.slice(0, -1);
-                    return `static_cast<${typeStr}>((new ${baseType}(${argsStr}))->_start_behavior())`;
+                    return `static_cast<${this.mapType(node.callee)}>((new ${baseType}(${argsStr}))->_start_behavior())`;
                 }
                 return `${typeStr}(${argsStr})`;
             }
@@ -437,6 +466,7 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 let objStr = this.visit(node.object);
                 if (this.unitNames.has(objStr)) objStr += '::instance()';
                 if (node.member === 'length') return `${objStr}.size()`;
+                if (node.member === 'append') return `${objStr}.push_back`;
                 const objName = node.object.name || (node.object.type === 'IndexAccess' ? node.object.object.name : null);
                 let objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
                 
@@ -449,16 +479,28 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     const isSystemValue = objType.startsWith('Horizon::System') && 
                                        !objType.includes('Dataflow::Inlet') && 
                                        !objType.includes('Dataflow::Outlet');
-                    if (objType.endsWith('*') || this.unitNames.has(objType.replace('*', '')) || isSystemValue) op = '->';
+                    if (objType.startsWith('HorizonList<') || objType.startsWith('Horizon::HorizonList<')) op = '.';
+                    else if (objType.endsWith('*') || this.unitNames.has(objType.replace('*', '')) || isSystemValue) {
+                        if (objType === 'Horizon::System::ML::Tensor') op = '.';
+                        else op = '->';
+                    }
                     else op = '.';
                 } else {
-                    if (objStr === 'this' || objStr.startsWith('this->') || this.unitNames.has(objStr) || objStr.endsWith('instance()')) {
+                    if (objStr === 'this' || objStr === '_self_ptr' || objStr.startsWith('this->') || objStr.startsWith('_self_ptr->') || this.unitNames.has(objStr) || objStr.endsWith('instance()')) {
                          // Double check if it's an indexed member access or a known struct member access
                          if (objStr.includes('[') && !objStr.includes('GetCamera')) op = '.';
                          else if (objStr.endsWith('.input') || objStr.endsWith('->input') || 
                                   objStr.endsWith('.output') || objStr.endsWith('->output') || 
                                   objStr.endsWith('.outputs') || objStr.endsWith('->outputs') ||
-                                  objStr.endsWith('.detections') || objStr.endsWith('->detections')) op = '.';
+                                  objStr.endsWith('.detections') || objStr.endsWith('->detections') ||
+                                  objStr.endsWith('.stream') || objStr.endsWith('->stream')) op = '.';
+                         else if (objStr.endsWith('.root') || objStr.endsWith('->root')) {
+                             if (this._memberVars.has('root')) {
+                                 const type = this.varTypeMap.get(`${this.currentUnitName}.root`);
+                                 if (type && type.endsWith('*')) op = '->';
+                                 else op = '.';
+                             } else op = '.';
+                         }
                          else op = '->';
                     }
                     else op = '.';
@@ -469,10 +511,17 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             }
             case 'IndexAccess': return `${this.visit(node.object)}[${this.visit(node.index)}]`;
             case 'Identifier': {
+                if (node.name === 'this') {
+                    return (this._inBehavior === true) ? '_self_ptr' : 'this';
+                }
                 if (node.name === 'IO') return 'Horizon::System::IO';
+                if (node.name === 'Image') return 'Horizon::Image';
                 if (this.currentCtorParams?.has(node.name)) return `_${node.name}`;
                 if (this.systemSymbolMap.has(node.name)) return this.systemSymbolMap.get(node.name);
-                if (this.currentUnitName && this._memberVars.has(node.name) && !this.declaredVars.has(node.name)) return `this->${node.name}`;
+                if (this.currentUnitName && this._memberVars.has(node.name) && !this.declaredVars.has(node.name)) {
+                    const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                    return `${prefix}->${node.name}`;
+                }
                 return node.name;
             }
             case 'StringLiteral': return `"${node.value}"`;
@@ -540,7 +589,7 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 (node.parameters || []).forEach(p => this.declaredVars.add(p.name));
                 const params = (node.parameters || []).map(p => `${this.mapType(p.varType || p.type)} ${p.name}`).join(', ');
                 const returnType = node.returnType ? this.mapType(node.returnType) : 'Horizon::System::Signal';
-                let code = `([=, this](${params}) -> ${returnType} {\n`;
+                let code = `([=](${params}) -> ${returnType} {\n`;
                 this.indentLevel++; code += this.visit(node.body); code += this.indent() + 'return {};\n'; this.indentLevel--;
                 code += this.indent() + '})';
                 this.declaredVars = oldDeclared;
@@ -558,8 +607,12 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 return `{ auto _nt = ${notifyTarget}; if (_nt) std::thread(${captureList}() mutable { _nt->dispatchNotify("${node.method}", ${notifyArg}); }).detach(); }`;
             }
             case 'ReturnStatement': {
-                if (!node.argument) return 'return';
-                return `return ${this.visit(node.argument)}`;
+                if (!node.argument) {
+                    // Check if we are in a unit method or lambda that returns Signal
+                    return 'return {};';
+                }
+                const arg = this.visit(node.argument);
+                return `return ${arg}${arg.endsWith(';') ? '' : ';'}`;
             }
             case 'VoidLiteral': return 'Horizon::System::Signal{}';
             case 'NullLiteral': return 'nullptr';
@@ -579,7 +632,8 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             }
             case 'LoopStatement': {
                 const oldDeclared = new Set(this.declaredVars);
-                let code = `while (!_is_killed) {\n`;
+                const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                let code = `while (!${prefix}->_is_killed) {\n`;
                 this.indentLevel++; code += this.visit(node.body); this.indentLevel--;
                 code += this.indent() + '}';
                 this.declaredVars = oldDeclared;
@@ -589,7 +643,8 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             case 'ContinueStatement': return 'continue';
             case 'WhileStatement': {
                 const oldDeclared = new Set(this.declaredVars);
-                let code = `while (!_is_killed && (${this.visit(node.test)})) {\n`;
+                const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                let code = `while (!${prefix}->_is_killed && (${this.visit(node.test)})) {\n`;
                 this.indentLevel++; code += this.visit(node.body); this.indentLevel--;
                 code += this.indent() + '}';
                 this.declaredVars = oldDeclared;
@@ -625,7 +680,8 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     for (const state of subStates) {
                         this.currentPath.push(state.name);
                         const flatName = this.currentPath.join('_');
-                        code += this.indent() + `_state_${flatName}: { if (_is_killed) return; \n`;
+                        const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                        code += this.indent() + `_state_${flatName}: { if (${prefix}->_is_killed) return; \n`;
                         this.indentLevel++;
                         const bodyCode = this.visit(state.body);
                         code += bodyCode;
@@ -663,6 +719,8 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
     }
 
     emitBehaviors(statements, waitVars = []) {
+        const oldInBehavior = this._inBehavior;
+        this._inBehavior = true;
         for (const stmt of statements) {
             if (stmt.type === 'MethodDeclaration') continue;
             if (stmt.type === 'ConstructorDeclaration') continue;
@@ -702,7 +760,8 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                             }
                         }
                         for (const state of stmt.body.filter(s => s.type === 'NamedBlockDeclaration')) {
-                            this.output += this.indent() + `_state_${state.name}: { if (_is_killed) return; \n`;
+                            const prefix = (this._inBehavior) ? '_self_ptr' : 'this';
+                            this.output += this.indent() + `_state_${state.name}: { if (${prefix}->_is_killed) return; \n`;
                             this.indentLevel++;
                             const bodyCode = this.visit(state.body);
                             if (bodyCode) this.output += bodyCode;
@@ -734,7 +793,9 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             }
         }
         for (const varName of waitVars) {
-            this.output += this.indent() + `if (this->${varName}) { this->${varName}->wait(); this->${varName}->kill(); }\n`;
+            const prefix = (this._inBehavior) ? '_self_ptr' : 'this';
+            this.output += this.indent() + `if (${prefix}->${varName}) { ${prefix}->${varName}->wait(); ${prefix}->${varName}->kill(); }\n`;
         }
+        this._inBehavior = oldInBehavior;
     }
 }

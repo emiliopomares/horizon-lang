@@ -1,0 +1,38 @@
+from Horizon.System.ML import VisionDetection
+
+unit YoloV8FaceDecoder {
+    input: inlet [float32]
+    outputs: outlet [VisionDetection] = []
+
+    input.onUpdate = (data: [float32]) {
+        if (data.length == 0) { return }
+        
+        let mut results: [VisionDetection] = []
+        let numBoxes: int32 = 8400
+        
+        for (let mut i: int32 = 0; i < 8400; i++) {
+            // YOLOv8 output is [1, 5, 8400]
+            // cx, cy, w, h, score
+            let score: float32 = data[4 * numBoxes + i]
+            
+            if (score > 0.45) {
+                let cx: float32 = data[0 * numBoxes + i]
+                let cy: float32 = data[1 * numBoxes + i]
+                let w: float32 = data[2 * numBoxes + i]
+                let h: float32 = data[3 * numBoxes + i]
+                
+                let det: VisionDetection = new VisionDetection()
+                det.label = "face"
+                det.confidence = score
+                det.x = cx - w / 2.0
+                det.y = cy - h / 2.0
+                det.width = w
+                det.height = h
+                
+                results.append(det)
+            }
+        }
+        
+        this.outputs = results
+    }
+}

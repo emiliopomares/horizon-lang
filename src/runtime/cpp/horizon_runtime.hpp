@@ -140,6 +140,7 @@ namespace Horizon {
 
                 virtual void dispatchNotify(const std::string& method, const std::string& payload) = 0;
                 virtual BaseUnit* _start_behavior() { return this; }
+                virtual void draw(Display* d, ::Window w, GC gc) {}
             };
 
             class Node {
@@ -816,15 +817,60 @@ namespace Horizon {
             System::Dataflow::Inlet<Image::Image> input;
             Display* display = nullptr; ::Window x11_window; GC gc; XImage* ximage = nullptr; std::vector<uint8_t> buffer;
             int currentW = 0, currentH = 0;
+            System::Distributed::BaseUnit* root = nullptr;
+            std::mutex root_mtx;
+
+            std::atomic<bool> ui_active{true};
+            std::thread ui_thread;
+            Pixmap pixmap = 0;
+            int pixW = 0, pixH = 0;
 
             AppWindow(std::string title = "Horizon View") : BaseUnit("Window") {
                 XInitThreads(); display = XOpenDisplay(NULL);
-                if (!display) return;
+                if (!display) {
+                    printf("CRITICAL: Failed to open X11 display! UI will be disabled.\n");
+                    return;
+                }
                 int s = DefaultScreen(display);
                 x11_window = XCreateSimpleWindow(display, RootWindow(display, s), 10, 10, 640, 480, 1, BlackPixel(display, s), WhitePixel(display, s));
-                XStoreName(display, x11_window, title.c_str()); XMapWindow(display, x11_window);
+                XStoreName(display, x11_window, title.c_str());
+                XSelectInput(display, x11_window, ExposureMask | KeyPressMask);
+                XMapWindow(display, x11_window);
                 gc = DefaultGC(display, s);
+                XFlush(display);
+
+                ui_thread = std::thread([this]() {
+                    while (ui_active) {
+                        root_mtx.lock();
+                        auto* r = root;
+                        if (display && x11_window && r) {
+                            int w = 640, h = 480;
+                            ::Window root_ret; int x_ret, y_ret; unsigned int w_ret, h_ret, b_ret, d_ret;
+                            XGetGeometry(display, x11_window, &root_ret, &x_ret, &y_ret, &w_ret, &h_ret, &b_ret, &d_ret);
+                            w = w_ret; h = h_ret;
+
+                            if (!pixmap || pixW != w || pixH != h) {
+                                if (pixmap) XFreePixmap(display, pixmap);
+                                pixmap = XCreatePixmap(display, x11_window, w, h, d_ret);
+                                pixW = w; pixH = h;
+                            }
+
+                            // Draw to Pixmap
+                            XSetForeground(display, gc, WhitePixel(display, DefaultScreen(display)));
+                            XFillRectangle(display, pixmap, gc, 0, 0, w, h);
+                            r->draw(display, pixmap, gc);
+                            
+                            // Copy to Window
+                            XCopyArea(display, pixmap, x11_window, gc, 0, 0, w, h, 0, 0);
+                            XFlush(display);
+                        }
+                        root_mtx.unlock();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+                    }
+                });
+
                 input.onUpdate([this](const Image::Image& img) {
+                    if (root) return;
                     if (!display || !img.data) return;
                     int d = DefaultDepth(display, DefaultScreen(display));
                     if (img.width != currentW || img.height != currentH) {
@@ -840,7 +886,127 @@ namespace Horizon {
                     XPutImage(display, x11_window, gc, ximage, 0, 0, 0, 0, currentW, currentH); XFlush(display);
                 });
             }
-            ~AppWindow() { if (display) XCloseDisplay(display); }
+            ~AppWindow() { ui_active = false; if (ui_thread.joinable()) ui_thread.join(); if (pixmap) XFreePixmap(display, pixmap); if (display) XCloseDisplay(display); }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
+        class StackLayout : public System::Distributed::BaseUnit {
+        public:
+            std::vector<System::Distributed::BaseUnit*> children;
+            std::mutex mtx;
+            StackLayout() : BaseUnit("StackLayout") {}
+            void add(System::Distributed::BaseUnit* child) { 
+                std::lock_guard<std::mutex> lock(mtx);
+                children.push_back(child); 
+            }
+            void draw(Display* d, ::Window w, GC gc) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (auto* c : children) if (c) c->draw(d, w, gc);
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
+        class FillLayout : public System::Distributed::BaseUnit {
+        public:
+            System::Distributed::BaseUnit* child = nullptr;
+            std::mutex mtx;
+            FillLayout() : BaseUnit("FillLayout") {}
+            void set_child(System::Distributed::BaseUnit* c) { 
+                std::lock_guard<std::mutex> lock(mtx);
+                child = c; 
+            }
+            void draw(Display* d, ::Window w, GC gc) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (child) child->draw(d, w, gc);
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
+        class Video : public System::Distributed::BaseUnit {
+        public:
+            System::Dataflow::Inlet<Image::Image> input;
+            Image::Image lastImg;
+            std::mutex mtx;
+            XImage* ximage = nullptr;
+            std::vector<uint8_t> buffer;
+
+            Video() : BaseUnit("Video") {
+                input.onUpdate([this](const Image::Image& img) {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    lastImg = img;
+                });
+            }
+            void draw(Display* d, ::Window w, GC gc) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (lastImg.width <= 0 || !lastImg.data) return;
+                
+                ::Window root_ret; int x_ret, y_ret; unsigned int w_ret, h_ret, b_ret, d_ret;
+                XGetGeometry(d, w, &root_ret, &x_ret, &y_ret, &w_ret, &h_ret, &b_ret, &d_ret);
+                int targetW = w_ret, targetH = h_ret;
+
+                int depth = DefaultDepth(d, DefaultScreen(d));
+                if (!ximage || ximage->width != targetW || ximage->height != targetH) {
+                    if (ximage) { ximage->data = nullptr; XDestroyImage(ximage); }
+                    buffer.resize(targetW * targetH * 4);
+                    ximage = XCreateImage(d, DefaultVisual(d, DefaultScreen(d)), depth, ZPixmap, 0, (char*)buffer.data(), targetW, targetH, 32, 0);
+                }
+                
+                // Software Scaling (Nearest Neighbor)
+                float scaleX = (float)lastImg.width / targetW;
+                float scaleY = (float)lastImg.height / targetH;
+
+                for (int y = 0; y < targetH; ++y) {
+                    int srcY = (int)(y * scaleY);
+                    for (int x = 0; x < targetW; ++x) {
+                        int srcX = (int)(x * scaleX);
+                        int srcIdx = (srcY * lastImg.width + srcX) * 3;
+                        int dstIdx = (y * targetW + x) * 4;
+                        buffer[dstIdx] = lastImg.data[srcIdx + 2];   // B
+                        buffer[dstIdx + 1] = lastImg.data[srcIdx + 1]; // G
+                        buffer[dstIdx + 2] = lastImg.data[srcIdx];     // R
+                        buffer[dstIdx + 3] = 0;
+                    }
+                }
+                XPutImage(d, w, gc, ximage, 0, 0, 0, 0, targetW, targetH);
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
+        class BoundingBox : public System::Distributed::BaseUnit {
+        public:
+            float x = 0, y = 0, w = 0, h = 0;
+            std::string label;
+            bool visible = false;
+            std::mutex mtx;
+
+            BoundingBox(std::string l = "") : BaseUnit("BoundingBox"), label(l) {}
+            void update(float _x, float _y, float _w, float _h) { 
+                std::lock_guard<std::mutex> lock(mtx);
+                x = _x; y = _y; w = _w; h = _h; 
+            }
+            void set_label(std::string l) { 
+                std::lock_guard<std::mutex> lock(mtx);
+                label = l; 
+            }
+            void show() { std::lock_guard<std::mutex> lock(mtx); visible = true; }
+            void hide() { std::lock_guard<std::mutex> lock(mtx); visible = false; }
+            void draw(Display* d, ::Window win, GC gc) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (!visible) return;
+                // Get window size for scaling
+                ::Window root_ret; int x_ret, y_ret; unsigned int w_ret, h_ret, b_ret, d_ret;
+                XGetGeometry(d, win, &root_ret, &x_ret, &y_ret, &w_ret, &h_ret, &b_ret, &d_ret);
+                
+                int px = (int)(x * w_ret);
+                int py = (int)(y * h_ret);
+                int pw = (int)(w * w_ret);
+                int ph = (int)(h * h_ret);
+
+                XSetForeground(d, gc, 0x00FF00); // Green
+                XSetLineAttributes(d, gc, 2, LineSolid, CapButt, JoinMiter);
+                XDrawRectangle(d, win, gc, px, py, pw, ph);
+                XDrawString(d, win, gc, px, py - 5, label.c_str(), label.length());
+            }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
     }

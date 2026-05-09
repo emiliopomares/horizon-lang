@@ -1,8 +1,24 @@
-node_modules/
-src/parser/
-dist/
-*.log
-.DS_Store
-coverage/
-.tools/
-onnx/
+# Horizon Build Artifacts
+out
+out.cpp
+server
+server.cpp
+ui_demo
+ui_demo.cpp
+*.o
+
+# ML Models and Data (Large Files)
+onnx/*.onnx
+onnx/*.pb
+models/
+weights/
+
+# Python Environment
+env/
+__pycache__/
+*.pyc
+
+# Local Data
+faiss_db/
+logs/
+tmp/

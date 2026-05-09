@@ -1,43 +1,36 @@
-# Horizon Language Compiler Makefile
+# Horizon Model and Environment Setup
 
-.PHONY: all build install test test-distributed clean help
+ONNX_DIR = onnx
+ENV_DIR = env
 
-all: build
+YOLO_FACE_URL = https://github.com/yakhyo/yolov8-face-onnx-inference/releases/download/weights/yolov8n-face.onnx
+MBF_URL = https://raw.githubusercontent.com/Anmolawasthi117/oat/main/public/models/w600k_mbf.onnx
 
-# Install dependencies and generate the parser
-build:
-	@echo "Installing dependencies..."
-	npm install
-	@echo "Generating ANTLR4 parser..."
-	npm run antlr
+.PHONY: all setup models clean run-faiss
 
-# Link the 'hc' and 'hzc' commands globally
-install: build
-	@echo "Installing compiler globally..."
-	npm install -g .
+all: setup models
 
-# Run core unit tests
-test:
-	npm test
+setup: $(ENV_DIR)/bin/activate
 
-# Run multi-node distributed tests
-test-distributed:
-	npm run test:distributed
+$(ENV_DIR)/bin/activate:
+	python3 -m venv $(ENV_DIR)
+	./$(ENV_DIR)/bin/pip install --upgrade pip
+	./$(ENV_DIR)/bin/pip install onnx onnxruntime faiss-cpu flask numpy
 
-# Clean up generated parser files and binary artifacts
+models: $(ONNX_DIR)/yolov8n-face.onnx $(ONNX_DIR)/mobilefacenet.onnx
+
+$(ONNX_DIR)/yolov8n-face.onnx:
+	mkdir -p $(ONNX_DIR)
+	wget -O $@ $(YOLO_FACE_URL)
+
+$(ONNX_DIR)/mobilefacenet.onnx:
+	mkdir -p $(ONNX_DIR)
+	wget -O $@ $(MBF_URL)
+
+run-faiss: setup
+	./$(ENV_DIR)/bin/python3 faiss_server.py
+
 clean:
-	@echo "Cleaning up..."
-	rm -rf src/parser
-	rm -rf node_modules
-	rm -f out_server out_client async_test piping_test dynamic_piping void_test client server
-	rm -f *.cpp
-
-help:
-	@echo "Horizon Language Build System"
-	@echo ""
-	@echo "Usage:"
-	@echo "  make build            Install deps and generate parser"
-	@echo "  make install          Install 'hc' command globally"
-	@echo "  make test             Run standard unit tests"
-	@echo "  make test-distributed Run automated multi-node tests"
-	@echo "  make clean            Remove generated files"
+	rm -rf $(ENV_DIR)
+	rm -rf $(ONNX_DIR)/yolov8n-face.onnx
+	rm -rf $(ONNX_DIR)/mobilefacenet.onnx

@@ -1,5 +1,5 @@
 from Horizon.System.Devices import Camera, FindDevices, GetCamera
-from Horizon.UI import Window
+from Horizon.UI import Window, StackLayout, Video, BoundingBox, FillLayout
 from Horizon.System.ML import Model, VisionDetection, YoloDecoder
 from Horizon.Image import Resize, Image
 from Horizon.System import IO
@@ -9,39 +9,76 @@ unit VisionSystem {
     cams: [string] = []
     cam: Camera = null
     win: Window = null
+    root: StackLayout = null
+    video: Video = null
+    bboxes: [BoundingBox] = []
+    
     ml: Model = null
     decoder: YoloDecoder = null
     proc: Resize = null
 
     behavior {
         init: {
-            IO.Console.Log("Initializing Vision System...", color=IO.Console.Colors.Cyan)
+            IO.Console.Log("Initializing Multi-Object Vision System...", color=IO.Console.Colors.Cyan)
             
             this.cams = FindDevices()
             let mut path: string = "/dev/video0"
             if (this.cams.length > 0) { path = this.cams[0] }
             
             this.cam = GetCamera(path)
-            this.win = new Window("Horizon AI Vision")
+            this.win = new Window("Horizon AI Multi-Vision")
+            this.root = new StackLayout()
+            
+            // Layers
+            let mut videoLayer: FillLayout = new FillLayout()
+            this.video = new Video()
+            videoLayer.set_child(this.video)
+            
+            let mut overlayLayer: StackLayout = new StackLayout()
+            
+            // Create a pool of 20 bounding boxes
+            for (let mut i: int32 = 0; i < 20; i++) {
+                let mut box: BoundingBox = new BoundingBox("Target")
+                this.bboxes.append(box)
+                overlayLayer.add(box)
+            }
+            
+            this.root.add(videoLayer)
+            this.root.add(overlayLayer)
+            
+            this.win.root = this.root
+
             this.ml = new Model("./onnx/yolo.onnx")
             this.decoder = new YoloDecoder()
             this.proc = new Resize(416, 416)
 
-            // Connections
-            this.cam.stream -> this.win.input
+            // Vision Pipeline
+            this.cam.stream -> this.video.input
             this.cam.stream -> this.proc.input
-
             this.ml.mapInput("image", this.proc.output)
             this.ml.mapOutput("grid", this.decoder.input)
 
-
             this.decoder.outputs.onUpdate = (results: [VisionDetection]) {
+                let threshold: float32 = 0.4
+                let mut boxIdx: int32 = 0
+                
                 for det in results {
-                    IO.Console.Log($"Detected: {det.label} ({det.confidence}) at [{det.x}, {det.y}, {det.width}, {det.height}]", color=IO.Console.Colors.Purple)
+                    if (det.confidence > threshold && boxIdx < 20) {
+                        let mut box: BoundingBox = this.bboxes[boxIdx]
+                        box.update(det.x, det.y, det.width, det.height)
+                        box.set_label($"{det.label} ({det.confidence})")
+                        box.show()
+                        boxIdx = boxIdx + 1
+                    }
+                }
+                
+                // Hide remaining boxes
+                for (let mut i: int32 = boxIdx; i < 20; i++) {
+                    this.bboxes[i].hide()
                 }
             }
 
-            IO.Console.Log("Vision System Active. Press any key to exit.", color=IO.Console.Colors.Orange)
+            IO.Console.Log("Multi-Vision System Active. Press any key to exit.", color=IO.Console.Colors.Orange)
             goto parent.running
         }
 
@@ -52,4 +89,4 @@ unit VisionSystem {
 }
 
 system: VisionSystem = new VisionSystem()
-.= Async.delay(30.0) // wait 10 seconds and exit
+.= Async.delay(10.0) 

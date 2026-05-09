@@ -1,0 +1,40 @@
+face_rec.cpp: In constructor ‘YoloV8FaceDecoder::YoloV8FaceDecoder()’:
+face_rec.cpp:32:26: error: ambiguous overload for ‘operator=’ (operand types are ‘YoloV8FaceDecoder::_Type_outputs’ {aka ‘Horizon::System::Dataflow::Outlet<Horizon::HorizonList<VisionDetection> >’} and ‘<brace-enclosed initializer list>’)
+   32 |         this->outputs = {};
+      |                          ^
+face_rec.cpp:32:26: note: there are 3 candidates
+In file included from face_rec.cpp:1:
+src/runtime/cpp/horizon_runtime.hpp:235:25: note: candidate 1: ‘Horizon::System::Dataflow::Outlet<T>& Horizon::System::Dataflow::Outlet<T>::operator=(const T&) [with T = Horizon::HorizonList<VisionDetection>]’
+  235 |                 Outlet& operator=(const T& newVal) {
+      |                         ^~~~~~~~
+src/runtime/cpp/horizon_runtime.hpp:214:40: note: candidate 2: ‘Horizon::System::Dataflow::Outlet<Horizon::HorizonList<VisionDetection> >& Horizon::System::Dataflow::Outlet<Horizon::HorizonList<VisionDetection> >::operator=(const Horizon::System::Dataflow::Outlet<Horizon::HorizonList<VisionDetection> >&)’
+  214 |             template<typename T> class Outlet {
+      |                                        ^~~~~~
+src/runtime/cpp/horizon_runtime.hpp:214:40: note: candidate 3: ‘Horizon::System::Dataflow::Outlet<Horizon::HorizonList<VisionDetection> >& Horizon::System::Dataflow::Outlet<Horizon::HorizonList<VisionDetection> >::operator=(Horizon::System::Dataflow::Outlet<Horizon::HorizonList<VisionDetection> >&&)’
+face_rec.cpp: In lambda function:
+face_rec.cpp:39:13: error: return-statement with no value, in function returning ‘Horizon::System::Signal’ [-fpermissive]
+   39 |             return;
+      |             ^~~~~~
+face_rec.cpp: At global scope:
+face_rec.cpp:71:37: error: ‘StackLayout’ in namespace ‘Horizon::UI’ does not name a type
+   71 |     using _Type_root = Horizon::UI::StackLayout*;
+      |                                     ^~~~~~~~~~~
+face_rec.cpp:72:5: error: ‘_Type_root’ does not name a type
+   72 |     _Type_root root;
+      |     ^~~~~~~~~~
+face_rec.cpp:73:38: error: ‘Video’ in namespace ‘Horizon::UI’ does not name a type
+   73 |     using _Type_video = Horizon::UI::Video*;
+      |                                      ^~~~~
+face_rec.cpp:74:5: error: ‘_Type_video’ does not name a type; did you mean ‘_Type_win’?
+   74 |     _Type_video video;
+      |     ^~~~~~~~~~~
+      |     _Type_win
+face_rec.cpp:75:37: error: ‘BoundingBox’ in namespace ‘Horizon::UI’ does not name a type
+   75 |     using _Type_bbox = Horizon::UI::BoundingBox*;
+      |                                     ^~~~~~~~~~~
+face_rec.cpp:76:5: error: ‘_Type_bbox’ does not name a type
+   76 |     _Type_bbox bbox;
+      |     ^~~~~~~~~~
+face_rec.cpp: In constructor ‘FaceSystem::FaceSystem()’:
+face_rec.cpp:92:15: error: ‘struct FaceSystem’ has no member named ‘root’
+   92 |         this->root = nullptr;

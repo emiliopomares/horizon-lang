@@ -1,0 +1,17 @@
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit TestUnit {
+    val: int32 = 42
+
+    behavior {
+        init: {
+            IO.Console.Log($"Value: {this.val}")
+            goto parent.done
+        }
+        done: {}
+    }
+}
+
+t: TestUnit = new TestUnit()
+.= Async.delay(1.0)

@@ -1,0 +1,82 @@
+from Horizon.System.Devices import Camera, FindDevices, GetCamera
+from Horizon.UI import Window, StackLayout, Video, BoundingBox, FillLayout
+from Horizon.System.ML import Model, VisionDetection
+from Horizon.System.ML.Yolo import YoloV8FaceDecoder
+from Horizon.Image import Resize, Image
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit FaceSystem {
+    cam: Camera = null
+    win: Window = null
+    root: StackLayout = null
+    video: Video = null
+    bbox: BoundingBox = null
+    
+    ml: Model = null
+    decoder: YoloV8FaceDecoder = null
+    proc: Resize = null
+
+    behavior {
+        init: {
+            IO.Console.Log("Initializing Face Recognition System...", color=IO.Console.Colors.Cyan)
+            
+            let mut cams: [string] = FindDevices()
+            let mut path: string = "/dev/video0"
+            if (cams.length > 0) { path = cams[0] }
+            
+            this.cam = GetCamera(path)
+            this.win = new Window("Horizon AI Face Recognition")
+            this.root = new StackLayout()
+            
+            // Layers
+            let mut videoLayer: FillLayout = new FillLayout()
+            this.video = new Video()
+            videoLayer.set_child(this.video)
+            
+            let mut overlayLayer: FillLayout = new FillLayout()
+            this.bbox = new BoundingBox("Face")
+            overlayLayer.set_child(this.bbox)
+            
+            this.root.add(videoLayer)
+            this.root.add(overlayLayer)
+            this.win.root = this.root
+
+            // YOLOv8n-face expects 640x640
+            this.ml = new Model("./onnx/yolov8n-face.onnx")
+            this.decoder = new YoloV8FaceDecoder()
+            this.proc = new Resize(640, 640)
+
+            // Vision Pipeline
+            this.cam.stream -> this.proc.input
+            this.proc.output -> this.video.input
+            
+            this.ml.mapInput("images", this.proc.output)
+            this.ml.mapOutput("output0", this.decoder.input)
+
+            this.decoder.outputs.onUpdate = (results: [VisionDetection]) {
+                let mut found: bool = false
+                let mut bestScore: float32 = 0.0
+                for det in results {
+                    if (det.confidence > bestScore) {
+                        bestScore = det.confidence
+                        this.bbox.update(det.x, det.y, det.width, det.height)
+                        this.bbox.set_label($"Face: {det.confidence}")
+                        found = true
+                    }
+                }
+                if (found) { this.bbox.show() } else { this.bbox.hide() }
+            }
+
+            IO.Console.Log("Face Recognition Active. Press any key to exit.", color=IO.Console.Colors.Orange)
+            goto parent.running
+        }
+
+        running: {
+            // Idle state
+        }
+    }
+}
+
+system: FaceSystem = new FaceSystem()
+.= Async.delay(60.0) 

@@ -11,5 +11,10 @@ export const UIModule = {
     ],
     symbols: {
         'Window': { type: 'Unit', cppName: 'AppWindow' },
+        'StackLayout': { type: 'Unit', cppName: 'StackLayout' },
+        'Video': { type: 'Unit', cppName: 'Video' },
+        'Text': { type: 'Unit', cppName: 'Text' },
+        'BoundingBox': { type: 'Unit', cppName: 'BoundingBox' },
+        'FillLayout': { type: 'Unit', cppName: 'FillLayout' },
     },
 };
