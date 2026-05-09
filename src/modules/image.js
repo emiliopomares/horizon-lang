@@ -30,6 +30,36 @@ export const ImageModule = {
             outlets: {
                 'output': { type: 'Image' }
             }
+        },
+        'Crop': {
+            type: 'Unit',
+            cppName: 'Crop',
+            properties: {
+                'x': { type: 'float' },
+                'y': { type: 'float' },
+                'width': { type: 'float' },
+                'height': { type: 'float' }
+            },
+            inlets: {
+                'input': { type: 'Image' }
+            },
+            outlets: {
+                'output': { type: 'Image' }
+            }
+        },
+        'Transform': {
+            type: 'Unit',
+            cppName: 'Transform',
+            properties: {
+                'rotation': { type: 'float' },
+                'scale': { type: 'float' }
+            },
+            inlets: {
+                'input': { type: 'Image' }
+            },
+            outlets: {
+                'output': { type: 'Image' }
+            }
         }
     }
 };

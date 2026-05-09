@@ -5,8 +5,8 @@ import os
 
 app = Flask(__name__)
 
-# Dimension for MobileFaceNet is 128
-DIMENSION = 128
+# Dimension for MobileFaceNet is 512
+DIMENSION = 512
 INDEX_FILE = "faiss_db/faces.index"
 NAMES_FILE = "faiss_db/names.txt"
 

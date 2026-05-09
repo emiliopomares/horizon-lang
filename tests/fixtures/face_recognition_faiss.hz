@@ -1,0 +1,139 @@
+from Horizon.System.Devices import Camera, FindDevices, GetCamera
+from Horizon.UI import Window, StackLayout, Video, BoundingBox, FillLayout, Text
+from Horizon.System.ML import Model, VisionDetection, FAISS
+from Horizon.System.ML.Yolo import YoloV8FaceDecoder
+from Horizon.Image import Resize, Image, Crop
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit FeatureVector {
+    input: inlet [float32]
+    outputs: outlet [float32] = []
+
+    behavior {
+        input.onUpdate = (v: [float32]) {
+            this.outputs = v
+        }
+    }
+}
+
+unit FaceRecognitionSystem {
+    cam: Camera = null
+    win: Window = null
+    root: StackLayout = null
+    video: Video = null
+    
+    // Detection Pipeline
+    detector_model: Model = null
+    decoder: YoloV8FaceDecoder = null
+    detector_proc: Resize = null
+    
+    // Extraction Pipeline
+    cropper: Crop = null
+    extractor_proc: Resize = null
+    extractor_model: Model = null
+    features: FeatureVector = null
+    
+    // FAISS Search
+    faiss: FAISS = null
+    
+    // UI
+    statusText: Text = null
+    nameText: Text = null
+    vectorText: Text = null
+    faceBox: BoundingBox = null
+
+    behavior {
+        init: {
+            IO.Console.Log("Initializing Face Recognition + FAISS System...", color=IO.Console.Colors.Green)
+            
+            let cams = FindDevices()
+            let mut path: string = "/dev/video0"
+            if (cams.length > 0) { path = cams[0] }
+            this.cam = GetCamera(path)
+            
+            this.win = new Window("Horizon AI Face Recognition (FAISS)")
+            this.root = new StackLayout()
+            
+            let videoLayer = new FillLayout()
+            this.video = new Video()
+            videoLayer.set_child(this.video)
+            
+            let overlayLayer = new StackLayout()
+            this.faceBox = new BoundingBox("Detected Face")
+            overlayLayer.add(this.faceBox)
+            
+            this.statusText = new Text("Searching for face...")
+            this.nameText = new Text("Identity: Unknown")
+            this.vectorText = new Text("Vector: N/A")
+            
+            this.root.add(videoLayer)
+            this.root.add(this.statusText)
+            this.root.add(this.nameText)
+            this.root.add(this.vectorText)
+            this.root.add(overlayLayer)
+            this.win.root = this.root
+
+            // Setup Detection
+            this.detector_model = new Model("./onnx/yolov8n-face.onnx")
+            this.decoder = new YoloV8FaceDecoder()
+            this.detector_proc = new Resize(640, 640)
+            
+            this.cam.stream -> this.video.input
+            this.cam.stream -> this.detector_proc.input
+            
+            this.detector_model.mapInput("images", this.detector_proc.output)
+            this.detector_model.mapOutput("output0", this.decoder.input)
+            
+            // Setup Extraction
+            this.cropper = new Crop()
+            this.extractor_proc = new Resize(112, 112)
+            this.extractor_model = new Model("./onnx/mobilefacenet.onnx#scale=0.0078125,offset=-0.99609375")
+            this.features = new FeatureVector()
+            this.faiss = new FAISS()
+            
+            this.cam.stream -> this.cropper.input
+            this.cropper.output -> this.extractor_proc.input
+            
+            this.extractor_model.mapInput("input.1", this.extractor_proc.output)
+            this.extractor_model.mapOutput("516", this.features.input)
+            
+            this.features.outputs.onUpdate = (vec: [float32]) {
+                if (vec.length >= 5) {
+                    let v1 = vec[0]
+                    this.vectorText.set_text($"Vector: [{v1}, ...]")
+                    
+                    // Search in FAISS
+                    this.faiss.search(vec, (result: string) {
+                        IO.Console.Log($"FAISS Response: {result}", color=IO.Console.Colors.Cyan)
+                        this.nameText.set_text($"Identity: {result}")
+                    })
+                }
+            }
+
+            // Logic: Link detection to cropping and UI
+            this.decoder.outputs.onUpdate = (dets: [VisionDetection]) {
+                if (dets.length > 0) {
+                    let best = dets[0]
+                    this.faceBox.update(best.x, best.y, best.width, best.height)
+                    this.faceBox.show()
+                    this.cropper.x = best.x
+                    this.cropper.y = best.y
+                    this.cropper.width = best.width
+                    this.cropper.height = best.height
+                    this.statusText.set_text("Face Detected - Identifying...")
+                } else {
+                    this.faceBox.hide()
+                    this.statusText.set_text("Searching for face...")
+                }
+            }
+        }
+    }
+}
+
+
+system: FaceRecognitionSystem = new FaceRecognitionSystem()
+.= Async.delay(10) 
+
+
+

@@ -76,6 +76,8 @@ export class CppEmitter {
             if (t === 'Model') return 'Horizon::System::ML::Model*';
             if (t === 'Resize') return 'Horizon::Image::Resize*';
             if (t === 'Saturation') return 'Horizon::Image::Saturation*';
+            if (t === 'Crop') return 'Horizon::Image::Crop*';
+            if (t === 'Transform') return 'Horizon::Image::Transform*';
             if (t === 'UI.Window' || t === 'Window') return 'Horizon::UI::AppWindow*';
             if (t === 'UI.Video' || t === 'Video') return 'Horizon::UI::Video*';
             if (t === 'UI.Text' || t === 'Text') return 'Horizon::UI::Text*';
@@ -154,55 +156,35 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 for (const name of localStructs) this.structNames.add(name);
                 
                 for (const decl of topLevelDecls) this.visit(decl);
-                if (mainStmts.length > 0) {
-                    if (localUnitNames.has('Main')) {
-                        this.output += '\nint main() {\n';
-                        const oldDeclared = new Set(this.declaredVars);
-                        const mainLocalUnitVars = [];
-                        for (const stmt of mainStmts) {
-                            const code = this.visit(stmt);
-                            if (code) {
-                                const trimmed = code.trim();
-                                this.output += '    ' + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
-                            }
-                            if (stmt.type === 'VariableDeclaration' && stmt.value) {
-                                const t = stmt.varType?.name || stmt.varType;
-                                if (t && this.unitNames.has(t)) mainLocalUnitVars.push(stmt.name);
-                            }
-                        }
-                        for (const v of mainLocalUnitVars) {
-                            this.output += `    if (${v}) { ${v}->wait(); ${v}->kill(); delete ${v}; }\n`;
-                        }
-                        this.declaredVars = oldDeclared;
-                        this.output += '    return 0;\n}\n';
-                    } else {
-                        const unitVars = mainStmts
-                            .filter(s => (s.type === 'VariableDeclaration' && s.value) || (s.type === 'Assignment' && s.target.type === 'Identifier'))
-                            .filter(s => {
-                                if (s.type === 'VariableDeclaration') {
-                                    const t = s.varType?.name || s.varType;
+                if (localUnitNames.has('Main')) {
+                    this.output += '\nint main() {\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n';
+                } else if (mainStmts.length > 0) {
+                    const unitVars = mainStmts
+                        .filter(s => (s.type === 'VariableDeclaration' && s.value) || (s.type === 'Assignment' && s.target.type === 'Identifier'))
+                        .filter(s => {
+                            if (s.type === 'VariableDeclaration') {
+                                const t = s.varType?.name || s.varType;
+                                const uiTypes = new Set(['UI.Window', 'UI.Video', 'UI.Text', 'UI.BoundingBox', 'UI.StackLayout', 'UI.FillLayout', 'Window', 'Video', 'Text', 'BoundingBox', 'StackLayout', 'FillLayout']);
+                                return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || uiTypes.has(t));
+                            } else {
+                                if (s.value && s.value.type === 'NewExpression') {
+                                    const t = s.value.callee.name || s.value.callee;
                                     const uiTypes = new Set(['UI.Window', 'UI.Video', 'UI.Text', 'UI.BoundingBox', 'UI.StackLayout', 'UI.FillLayout', 'Window', 'Video', 'Text', 'BoundingBox', 'StackLayout', 'FillLayout']);
-                                    return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || uiTypes.has(t));
-                                } else {
-                                    if (s.value && s.value.type === 'NewExpression') {
-                                        const t = s.value.callee.name || s.value.callee;
-                                        const uiTypes = new Set(['UI.Window', 'UI.Video', 'UI.Text', 'UI.BoundingBox', 'UI.StackLayout', 'UI.FillLayout', 'Window', 'Video', 'Text', 'BoundingBox', 'StackLayout', 'FillLayout']);
-                                        return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || t === 'Resize' || t === 'Saturation' || uiTypes.has(t));
-                                    }
-                                    return false;
+                                    return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || t === 'Resize' || t === 'Saturation' || uiTypes.has(t));
                                 }
-                            });
-                        const unitVarNames = unitVars.map(s => s.type === 'VariableDeclaration' ? s.name : s.target.name);
-                        const synthesizedMembers = unitVars
-                            .filter(s => s.type === 'Assignment')
-                            .map(s => {
-                                const typeStr = s.value.callee.name || s.value.callee;
-                                return { type: 'VariableDeclaration', name: s.target.name, varType: typeStr };
-                            });
-                        const mainUnit = { type: 'UnitDeclaration', name: 'Main', body: [...synthesizedMembers, ...mainStmts], _waitVars: unitVarNames };
-                        this.visit(mainUnit);
-                        this.output += '\nint main() {\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n';
-                    }
+                                return false;
+                            }
+                        });
+                    const unitVarNames = unitVars.map(s => s.type === 'VariableDeclaration' ? s.name : s.target.name);
+                    const synthesizedMembers = unitVars
+                        .filter(s => s.type === 'Assignment')
+                        .map(s => {
+                            const typeStr = s.value.callee.name || s.value.callee;
+                            return { type: 'VariableDeclaration', name: s.target.name, varType: typeStr };
+                        });
+                    const mainUnit = { type: 'UnitDeclaration', name: 'Main', body: [...synthesizedMembers, ...mainStmts], _waitVars: unitVarNames };
+                    this.visit(mainUnit);
+                    this.output += '\nint main() {\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n';
                 }
                 break;
             }
@@ -373,6 +355,9 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 const isMemberVar = this._memberVars?.has(node.name);
                 if (!isMemberVar) this.declaredVars.add(node.name);
                 let typeStr = this.mapType(node.varType);
+                if (typeStr === 'auto' && node.value && node.value.type === 'NewExpression') {
+                    typeStr = this.mapType(node.value.callee);
+                }
                 this.varTypeMap.set(node.name, typeStr);
                 if (node.varType && this.structNames.has(typeof node.varType === 'string' ? node.varType : node.varType?.name)) {
                     this.varTypeMap.set(node.name, '__struct__' + typeStr);

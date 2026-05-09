@@ -16,5 +16,14 @@ export const UIModule = {
         'Text': { type: 'Unit', cppName: 'Text' },
         'BoundingBox': { type: 'Unit', cppName: 'BoundingBox' },
         'FillLayout': { type: 'Unit', cppName: 'FillLayout' },
+        'Marker': { 
+            type: 'Unit', 
+            cppName: 'Marker',
+            methods: {
+                'update': { kind: 'method', signature: '(x: float, y: float) -> void' },
+                'set_color': { kind: 'method', signature: '(color: int) -> void' },
+                'set_label': { kind: 'method', signature: '(label: string) -> void' }
+            }
+        },
     },
 };

@@ -14,6 +14,25 @@ export const module = {
             type: 'Unit',
             cppName: 'YoloDecoder'
         },
-        'VisionDetection': { type: 'Struct', cppName: 'VisionDetection' }
+        'FAISS': {
+            type: 'Unit',
+            cppName: 'FAISS',
+            methods: {
+                'search': { kind: 'method', signature: '(vector: [float32], callback: (result: string) -> void) -> void' }
+            }
+        },
+        'VisionDetection': { 
+            type: 'Struct', 
+            cppName: 'VisionDetection',
+            members: [
+                { name: 'label', type: 'string' },
+                { name: 'confidence', type: 'float' },
+                { name: 'x', type: 'float' },
+                { name: 'y', type: 'float' },
+                { name: 'width', type: 'float' },
+                { name: 'height', type: 'float' },
+                { name: 'landmarks', type: '[float32]' }
+            ]
+        }
     }
 };

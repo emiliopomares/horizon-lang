@@ -1,82 +1,175 @@
 from Horizon.System.Devices import Camera, FindDevices, GetCamera
-from Horizon.UI import Window, StackLayout, Video, BoundingBox, FillLayout
+from Horizon.UI import Window, StackLayout, Video, BoundingBox, FillLayout, Text, Marker
 from Horizon.System.ML import Model, VisionDetection
 from Horizon.System.ML.Yolo import YoloV8FaceDecoder
-from Horizon.Image import Resize, Image
+from Horizon.Image import Resize, Image, Crop
 from Horizon.System import IO
 from Horizon.System import Async
 
-unit FaceSystem {
+unit FeatureVector {
+    input: inlet [float32]
+    outputs: outlet [float32] = []
+
+    input.onUpdate = (v: [float32]) {
+        this.outputs = v
+    }
+}
+
+unit FaceRecognitionSystem {
     cam: Camera = null
     win: Window = null
     root: StackLayout = null
     video: Video = null
-    bbox: BoundingBox = null
     
-    ml: Model = null
+    // Detection Pipeline
+    detector_model: Model = null
     decoder: YoloV8FaceDecoder = null
-    proc: Resize = null
+    detector_proc: Resize = null
+    
+    // Extraction Pipeline
+    cropper: Crop = null
+    extractor_proc: Resize = null
+    extractor_model: Model = null
+    features: FeatureVector = null
+    
+    // UI
+    statusText: Text = null
+    vectorText: Text = null
+    faceBox: BoundingBox = null
+
+    // Preview
+    faceWin: Window = null
+    faceView: Video = null
+    markers: [Marker] = []
 
     behavior {
-        init: {
-            IO.Console.Log("Initializing Face Recognition System...", color=IO.Console.Colors.Cyan)
-            
-            let mut cams: [string] = FindDevices()
-            let mut path: string = "/dev/video0"
-            if (cams.length > 0) { path = cams[0] }
-            
-            this.cam = GetCamera(path)
-            this.win = new Window("Horizon AI Face Recognition")
-            this.root = new StackLayout()
-            
-            // Layers
-            let mut videoLayer: FillLayout = new FillLayout()
-            this.video = new Video()
-            videoLayer.set_child(this.video)
-            
-            let mut overlayLayer: FillLayout = new FillLayout()
-            this.bbox = new BoundingBox("Face")
-            overlayLayer.set_child(this.bbox)
-            
-            this.root.add(videoLayer)
-            this.root.add(overlayLayer)
-            this.win.root = this.root
 
-            // YOLOv8n-face expects 640x640
-            this.ml = new Model("./onnx/yolov8n-face.onnx")
-            this.decoder = new YoloV8FaceDecoder()
-            this.proc = new Resize(640, 640)
+        IO.Console.Log("Initializing Face Recognition System...", color=IO.Console.Colors.Green)
+        
+        let cams = FindDevices()
+        let mut path: string = "/dev/video0"
+        if (cams.length > 0) { path = cams[0] }
+        this.cam = GetCamera(path)
+        
+        this.win = new Window("Horizon AI Face Recognition")
+        this.root = new StackLayout()
+        
+        let videoLayer = new FillLayout()
+        this.video = new Video()
+        videoLayer.set_child(this.video)
+        
+        let overlayLayer = new StackLayout()
+        this.faceBox = new BoundingBox("Detected Face")
+        overlayLayer.add(this.faceBox)
+        
+        this.statusText = new Text("Searching for face...")
+        this.vectorText = new Text("Vector: N/A")
+        
+        this.root.add(videoLayer)
+        this.root.add(this.statusText)
+        this.root.add(this.vectorText)
+        this.root.add(overlayLayer)
+        this.win.root = this.root
 
-            // Vision Pipeline
-            this.cam.stream -> this.proc.input
-            this.proc.output -> this.video.input
-            
-            this.ml.mapInput("images", this.proc.output)
-            this.ml.mapOutput("output0", this.decoder.input)
+        // Face Preview Window
+        this.faceWin = new Window("Face View (112x112)")
+        this.faceView = new Video()
+        
+        let faceOverlay = new StackLayout()
+        faceOverlay.add(this.faceView) // Bottom layer: Video
+        
+        for (let mut i: int32 = 0; i < 5; i++) {
+            let m = new Marker()
+            m.set_color(65535) // Cyan (0x00FFFF)
+            this.markers.append(m)
+            faceOverlay.add(m) // Top layers: Markers
+        }
+        this.faceWin.root = faceOverlay
 
-            this.decoder.outputs.onUpdate = (results: [VisionDetection]) {
-                let mut found: bool = false
-                let mut bestScore: float32 = 0.0
-                for det in results {
-                    if (det.confidence > bestScore) {
-                        bestScore = det.confidence
-                        this.bbox.update(det.x, det.y, det.width, det.height)
-                        this.bbox.set_label($"Face: {det.confidence}")
-                        found = true
+        // Setup Detection
+        this.detector_model = new Model("./onnx/yolov8n-face.onnx")
+        this.decoder = new YoloV8FaceDecoder()
+        this.detector_proc = new Resize(640, 640)
+        
+        this.cam.stream -> this.video.input
+        this.cam.stream -> this.detector_proc.input
+        
+        this.detector_model.mapInput("images", this.detector_proc.output)
+        this.detector_model.mapOutput("output0", this.decoder.input)
+        
+        // Setup Extraction
+        this.cropper = new Crop()
+        this.extractor_proc = new Resize(112, 112)
+        // MobileFaceNet: (x - 127.5) / 128.0 => scale = 0.0078125, offset = -0.99609375
+        this.extractor_model = new Model("./onnx/mobilefacenet.onnx#scale=0.0078125,offset=-0.99609375")
+        this.features = new FeatureVector()
+        
+        this.cam.stream -> this.cropper.input
+        this.cropper.output -> this.extractor_proc.input
+        
+        this.extractor_model.mapInput("input.1", this.extractor_proc.output)
+        this.extractor_model.mapOutput("516", this.features.input)
+
+        // Connect extraction result to preview window
+        this.extractor_proc.output -> this.faceView.input
+        
+        this.features.outputs.onUpdate = (vec: [float32]) {
+            if (vec.length >= 16) {
+                this.vectorText.set_text($"Vector: [{vec[0]}, {vec[1]}, {vec[2]}, ...]")
+                
+                let mut msg: string = "Feature Vector (first 16): ["
+                for (let mut i: int32 = 0; i < 16; i++) {
+                    msg = $"{msg}{vec[i]}"
+                    if (i < 15) {
+                        msg = $"{msg}, "
                     }
                 }
-                if (found) { this.bbox.show() } else { this.bbox.hide() }
+                msg = $"{msg}]"
+                IO.Console.Log(msg, color=IO.Console.Colors.Cyan)
             }
-
-            IO.Console.Log("Face Recognition Active. Press any key to exit.", color=IO.Console.Colors.Orange)
-            goto parent.running
         }
 
-        running: {
-            // Idle state
+        // Logic: Link detection to cropping and UI
+        this.decoder.outputs.onUpdate = (dets: [VisionDetection]) {
+            if (dets.length > 0) {
+                let best = dets[0]
+                
+                // Update UI Box
+                this.faceBox.update(best.x, best.y, best.width, best.height)
+                this.faceBox.show()
+                
+                // Update Cropper
+                this.cropper.x = best.x
+                this.cropper.y = best.y
+                this.cropper.width = best.width
+                this.cropper.height = best.height
+                
+                // Update Landmarks in Preview
+                if (best.landmarks.length >= 10) {
+                    for (let mut i: int32 = 0; i < 5; i++) {
+                        let lx: float32 = best.landmarks[i * 2]
+                        let ly: float32 = best.landmarks[i * 2 + 1]
+                        
+                        // Map to crop coordinates
+                        let cx: float32 = (lx - best.x) / best.width
+                        let cy: float32 = (ly - best.y) / best.height
+                        
+                        this.markers[i].update(cx, cy)
+                        this.markers[i].show()
+                    }
+                } else {
+                    for (let mut i: int32 = 0; i < 5; i++) { this.markers[i].hide() }
+                }
+                
+                this.statusText.set_text("Face Detected - Extracting Features...")
+            } else {
+                this.faceBox.hide()
+                this.statusText.set_text("Searching for face...")
+            }
         }
+
     }
 }
 
-system: FaceSystem = new FaceSystem()
-.= Async.delay(60.0) 
+system: FaceRecognitionSystem = new FaceRecognitionSystem()
+.= Async.delay(10)

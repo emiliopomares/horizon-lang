@@ -445,7 +445,11 @@ class ASTBuilder extends HorizonParserVisitor {
         };
     }
 
-    visitIntLitExpr(ctx) { return AST.IntegerLiteral(parseInt(ctx.getText(), 10)); }
+    visitIntLitExpr(ctx) { 
+        const text = ctx.getText();
+        if (text.startsWith('0x') || text.startsWith('0X')) return AST.IntegerLiteral(parseInt(text, 16));
+        return AST.IntegerLiteral(parseInt(text, 10)); 
+    }
     visitFloatLitExpr(ctx) { return AST.FloatLiteral(parseFloat(ctx.getText())); }
     visitStringLitExpr(ctx) { return AST.StringLiteral(ctx.getText().slice(1, -1)); }
     visitVoidLitExpr(ctx) { return AST.VoidLiteral(); }

@@ -391,6 +391,94 @@ namespace Horizon {
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
+
+        class Crop : public System::Distributed::BaseUnit {
+        public:
+            float x = 0.0f, y = 0.0f, width = 1.0f, height = 1.0f;
+            System::Dataflow::Inlet<Image> input;
+            System::Dataflow::Outlet<Image> output;
+
+            Crop(float _x = 0.0f, float _y = 0.0f, float _w = 1.0f, float _h = 1.0f)
+                : BaseUnit("Crop"), x(_x), y(_y), width(_w), height(_h) {
+                input.onUpdate([this](const Image& img) {
+                    if (!img.data) return;
+                    int sx = (int)(x * img.width);
+                    int sy = (int)(y * img.height);
+                    int sw = (int)(width * img.width);
+                    int sh = (int)(height * img.height);
+                    
+                    if (sx < 0) sx = 0; if (sy < 0) sy = 0;
+                    if (sx + sw > img.width) sw = img.width - sx;
+                    if (sy + sh > img.height) sh = img.height - sy;
+                    if (sw <= 0 || sh <= 0) return;
+
+                    Image dst; dst.width = sw; dst.height = sh;
+                    auto buf = std::shared_ptr<uint8_t[]>(new uint8_t[sw * sh * 3]);
+                    dst.data = buf.get();
+                    dst._owner = buf;
+                    for (int i = 0; i < sh; ++i) {
+                        memcpy(dst.data + (i * sw * 3), img.data + ((sy + i) * img.width + sx) * 3, sw * 3);
+                    }
+                    output = dst;
+                });
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
+        class Transform : public System::Distributed::BaseUnit {
+        public:
+            float rotation = 0.0f;
+            float scale = 1.0f;
+            System::Dataflow::Inlet<Image> input;
+            System::Dataflow::Outlet<Image> output;
+
+            Transform(float r = 0.0f, float s = 1.0f) : BaseUnit("Transform"), rotation(r), scale(s) {
+                input.onUpdate([this](const Image& img) {
+                    if (!img.data) return;
+                    float rad = rotation * 3.14159265f / 180.0f;
+                    float cos_a = cos(rad);
+                    float sin_a = sin(rad);
+                    
+                    int w = img.width, h = img.height;
+                    Image dst; dst.width = w; dst.height = h;
+                    auto buf = std::shared_ptr<uint8_t[]>(new uint8_t[w * h * 3]);
+                    dst.data = buf.get();
+                    dst._owner = buf;
+                    
+                    float cx = w / 2.0f, cy = h / 2.0f;
+                    for (int y = 0; y < h; ++y) {
+                        for (int x = 0; x < w; ++x) {
+                            float nx = (x - cx) / scale;
+                            float ny = (y - cy) / scale;
+                            float sx = nx * cos_a + ny * sin_a + cx;
+                            float sy = -nx * sin_a + ny * cos_a + cy;
+                            
+                            if (sx >= 0 && sx < w - 1 && sy >= 0 && sy < h - 1) {
+                                int x0 = (int)sx, y0 = (int)sy;
+                                float dx = sx - x0, dy = sy - y0;
+                                for (int c = 0; c < 3; ++c) {
+                                    float p00 = (float)img.data[(y0 * w + x0) * 3 + c];
+                                    float p01 = (float)img.data[(y0 * w + (x0 + 1)) * 3 + c];
+                                    float p10 = (float)img.data[((y0 + 1) * w + x0) * 3 + c];
+                                    float p11 = (float)img.data[((y0 + 1) * w + (x0 + 1)) * 3 + c];
+                                    dst.data[(y * w + x) * 3 + c] = (uint8_t)std::clamp(
+                                        p00 * (1 - dx) * (1 - dy) +
+                                        p01 * dx * (1 - dy) +
+                                        p10 * (1 - dx) * dy +
+                                        p11 * dx * dy,
+                                        0.0f, 255.0f
+                                    );
+                                }
+                            } else {
+                                memset(dst.data + (y * w + x) * 3, 0, 3);
+                            }
+                        }
+                    }
+                    output = dst;
+                });
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
     }
     namespace System {
 
@@ -459,6 +547,7 @@ namespace Horizon {
 
             struct VisionDetection {
                 std::string label; float confidence; float x, y, width, height;
+                HorizonList<float> landmarks;
                 VisionDetection() {}
                 VisionDetection(std::string l, float c, float _x, float _y, float _w, float _h)
                     : label(l), confidence(c), x(_x), y(_y), width(_w), height(_h) {}
@@ -492,6 +581,33 @@ namespace Horizon {
                 }
             };
 
+            class FAISS : public Distributed::BaseUnit {
+            public:
+                FAISS() : BaseUnit("FAISS") {}
+                
+                void search(HorizonList<float> vector, std::function<void(std::string)> callback) {
+                    std::thread([=]() {
+                        std::string json = "{\"vector\": [";
+                        for (size_t i = 0; i < vector.size(); ++i) {
+                            json += std::to_string(vector[i]) + (i == vector.size() - 1 ? "" : ",");
+                        }
+                        json += "], \"k\": 1}";
+                        
+                        std::string cmd = "curl -s -X POST http://localhost:5005/search -H \"Content-Type: application/json\" -d '" + json + "'";
+                        FILE* pipe = popen(cmd.c_str(), "r");
+                        if (!pipe) return;
+                        char buffer[128];
+                        std::string result = "";
+                        while (!feof(pipe)) {
+                            if (fgets(buffer, 128, pipe) != NULL) result += buffer;
+                        }
+                        pclose(pipe);
+                        if (callback) callback(result);
+                    }).detach();
+                }
+                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+            };
+
             class Model : public Distributed::BaseUnit {
             private:
                 std::string modelPath;
@@ -509,6 +625,10 @@ namespace Horizon {
                 std::map<std::string, std::shared_ptr<ITensorBridge>> inputBridges;
                 std::map<std::string, std::shared_ptr<ITensorBridge>> outputBridges;
                 std::vector<std::shared_ptr<void>> _mapped_resources;
+                
+                std::vector<const char*> stableInputNames;
+                std::vector<const char*> stableOutputNames;
+                std::mutex modelMtx;
 
             public:
                 Model(std::string path = "") : BaseUnit("Model"), env(ORT_LOGGING_LEVEL_WARNING, "HorizonVision"), modelPath(path) {
@@ -614,12 +734,9 @@ namespace Horizon {
                 }
 
                 void runInference() {
-                    static std::mutex sessionMtx;
-                    std::lock_guard<std::mutex> lock(sessionMtx);
+                    std::lock_guard<std::mutex> lock(modelMtx);
                     if (!session || inputBridges.empty()) return;
                     
-                    static std::vector<const char*> stableInputNames;
-                    static std::vector<const char*> stableOutputNames;
                     if (stableInputNames.empty()) {
                         for (auto n : inputNames) stableInputNames.push_back(n);
                         for (auto n : outputNames) stableOutputNames.push_back(n);
@@ -948,6 +1065,16 @@ namespace Horizon {
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
 
+        class Text : public System::Distributed::BaseUnit {
+        public:
+            std::string text;
+            bool visible = true;
+            std::mutex mtx;
+            Text(std::string t = "") : BaseUnit("Text"), text(t) {}
+            void set_text(std::string t) { std::lock_guard<std::mutex> lock(mtx); text = t; }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
         class BoundingBox : public System::Distributed::BaseUnit {
         public:
             float x = 0, y = 0, w = 0, h = 0;
@@ -981,7 +1108,47 @@ namespace Horizon {
                 XSetForeground(d, gc, 0x00FF00); // Green
                 XSetLineAttributes(d, gc, 2, LineSolid, CapButt, JoinMiter);
                 XDrawRectangle(d, win, gc, px, py, pw, ph);
-                XDrawString(d, win, gc, px, py - 5, label.c_str(), label.length());
+                
+                XSetForeground(d, gc, 0xFFFFFF); // White
+                if (!label.empty()) {
+                    XDrawString(d, win, gc, px, py - 5, label.c_str(), label.length());
+                }
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
+        class Marker : public System::Distributed::BaseUnit {
+        public:
+            float x = 0.5, y = 0.5;
+            uint32_t color = 0x00FF00;
+            std::string label = "";
+            bool visible = true;
+            std::mutex mtx;
+
+            Marker() : BaseUnit("Marker") {}
+            
+            void update(float _x, float _y) { std::lock_guard<std::mutex> lock(mtx); x = _x; y = _y; }
+            void set_color(uint32_t c) { std::lock_guard<std::mutex> lock(mtx); color = c; }
+            void set_label(std::string l) { std::lock_guard<std::mutex> lock(mtx); label = l; }
+            void show() { std::lock_guard<std::mutex> lock(mtx); visible = true; }
+            void hide() { std::lock_guard<std::mutex> lock(mtx); visible = false; }
+            
+            void draw(Display* d, ::Window win, GC gc) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (!visible) return;
+                
+                ::Window root_ret; int x_ret, y_ret; unsigned int w_ret, h_ret, b_ret, d_ret;
+                XGetGeometry(d, win, &root_ret, &x_ret, &y_ret, &w_ret, &h_ret, &b_ret, &d_ret);
+                
+                int px = (int)(x * w_ret);
+                int py = (int)(y * h_ret);
+                
+                XSetForeground(d, gc, color);
+                XFillArc(d, win, gc, px - 3, py - 3, 6, 6, 0, 360 * 64);
+                
+                if (!label.empty()) {
+                    XDrawString(d, win, gc, px + 8, py + 5, label.c_str(), label.length());
+                }
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };

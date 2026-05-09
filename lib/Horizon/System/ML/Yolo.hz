@@ -11,6 +11,8 @@ unit YoloV8FaceDecoder {
         let numBoxes: int32 = 8400
         let mut candidates: [VisionDetection] = []
         
+        let hasLandmarks: bool = (data.length >= 15 * 8400)
+        
         for (let mut i: int32 = 0; i < 8400; i++) {
             let score_raw: float32 = data[4 * numBoxes + i]
             let score: float32 = 1.0 / (1.0 + exp(-score_raw))
@@ -28,6 +30,14 @@ unit YoloV8FaceDecoder {
                 det.height = h / 640.0
                 det.x = (cx / 640.0) - (det.width / 2.0)
                 det.y = (cy / 640.0) - (det.height / 2.0)
+                
+                if (hasLandmarks) {
+                    let mut lms: [float32] = []
+                    for (let mut j: int32 = 0; j < 10; j++) {
+                        lms.append(data[(5 + j) * numBoxes + i] / 640.0)
+                    }
+                    det.landmarks = lms
+                }
                 
                 candidates.append(det)
             }
