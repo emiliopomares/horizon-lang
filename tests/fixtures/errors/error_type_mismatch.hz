@@ -1,0 +1,5 @@
+unit TypeMismatchTest {
+    behavior {
+        let a: int32 = "Hello"
+    }
+}

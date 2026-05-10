@@ -6,10 +6,17 @@ class SemanticAnalyzer {
         this.interfaces = new Map();
         this.structs = new Map();
         this.fileScopes = new Map();
+        this.sources = new Map();
     }
 
-    analyze(ast) {
+    error(msg, node, ctx) {
+        const file = ctx?.sourceFile || node?._sourceFile;
+        throw new SemanticError(msg, node?.line, node?.column, file, this.sources.get(file));
+    }
+
+    analyze(ast, sources = new Map()) {
         if (ast.type !== 'Program') return;
+        this.sources = sources;
 
         // Pass 0: Build Global File Scopes
         this.buildFileScopes(ast.statements);
@@ -100,6 +107,7 @@ class SemanticAnalyzer {
                 this.fileScopes.set(stmt._sourceFile, new Set());
             }
             const fileScope = this.fileScopes.get(stmt._sourceFile);
+            fileScope.add('__horizon_exception_engine');
             
             if (stmt.type === 'UnitDeclaration') {
                 fileScope.add(stmt.name);
@@ -109,13 +117,6 @@ class SemanticAnalyzer {
             }
             if (stmt.type === 'StructDeclaration') {
                 fileScope.add(stmt.name);
-            }
-            if (stmt.type === 'VariableDeclaration') {
-                fileScope.add(stmt.name);
-            }
-            if (stmt.type === 'Assignment' && stmt.target.type === 'Identifier') {
-                // If it's an assignment without explicit var decl at root, it creates a symbol (e.g. `s = new Sleeper`)
-                fileScope.add(stmt.target.name);
             }
         }
 
@@ -182,19 +183,22 @@ class SemanticAnalyzer {
         this.units.set(unit.name, { threads, node: unit });
         // Build lexical scope for Unit
         const fileSymbolSet = this.fileScopes.get(unit._sourceFile) || new Set();
-        // Add `this`
-        fileSymbolSet.add('this');
         
         const unitSymbolSet = new Set();
+        // Add `this` ONLY to the unit scope, not the file scope!
+        unitSymbolSet.add('this');
+
         if (unit.genericParams) {
             for (const p of unit.genericParams) {
                 unitSymbolSet.add(p);
             }
         }
+
         for (const node of unit.body) {
-            if (node.type === 'VariableDeclaration') {
-                unitSymbolSet.add(node.name);
-            } else if (node.type === 'MethodDeclaration') {
+            if (node.type === 'VariableDeclaration' || node.type === 'InletDeclaration' || node.type === 'OutletDeclaration' || node.type === 'MethodDeclaration') {
+                if (unitSymbolSet.has(node.name)) {
+                    this.error(`Redeclaration of symbol '${node.name}' in unit '${unit.name}'`, node, { sourceFile: unit._sourceFile });
+                }
                 unitSymbolSet.add(node.name);
             }
         }
@@ -225,6 +229,7 @@ class SemanticAnalyzer {
                     parent: parentScope,
                     children: new Map()
                 };
+                stmt.fullStateName = this.getFlatStateName(scope);
                 parentScope.children.set(stmt.name, scope);
                 this.buildScopeTree(stmt.body, scope);
             }
@@ -280,9 +285,8 @@ class SemanticAnalyzer {
             this.checkNode(node.iterable, ctx);
             const forInLexicalScope = { symbols: new Set([node.id]), parent: ctx.lexicalScope };
             this.checkNodeBlock(node.body, { ...ctx, lexicalScope: forInLexicalScope });
-        }
- else if (node.type === 'InletDeclaration' || node.type === 'OutletDeclaration') {
-            ctx.lexicalScope.symbols.add(node.name);
+        } else if (node.type === 'InletDeclaration' || node.type === 'OutletDeclaration') {
+            // Symbols already added and checked in analyzeUnit
             if (node.value) this.checkNode(node.value, ctx);
         } else if (node.type === 'ConnectionStatement') {
             this.checkNode(node.left, ctx);
@@ -304,7 +308,39 @@ class SemanticAnalyzer {
                 this.checkNodeBlock(node.alternate, { ...ctx, lexicalScope: altLexicalScope });
             }
         } else if (node.type === 'VariableDeclaration') {
-            if (node.value) this.checkNode(node.value, ctx);
+            // Only check for redeclaration if we are NOT at the unit level (already checked in analyzeUnit)
+            if (ctx.unitName && ctx.lexicalScope.parent && ctx.lexicalScope.parent.parent === null) {
+                // We are in a method/behavior block (parent is rootLexicalScope which contains file symbols)
+                // Actually, the chain is: block -> method -> unit -> root
+                // ctx.lexicalScope.symbols should NOT have the name yet if it's a new block variable.
+            }
+
+            // If we are in a block (not directly in the unit body pass), check for redeclaration in the SAME scope
+            if (ctx.lexicalScope.symbols.has(node.name)) {
+                // If it's a unit-level declaration being checked again, ignore it
+                // We can know if it's unit level by checking if ctx.lexicalScope is the unit scope
+                // But better: only throw if it's NOT a unit-level pass? 
+                // Actually, analyzeUnit already checked for unit-level duplicates.
+                
+                // If it's the SAME scope, it's a redeclaration.
+                // UNLESS it's the unit scope itself (where we pre-collected).
+                const isUnitScope = ctx.unitName && ctx.lexicalScope.parent && ctx.lexicalScope.parent.parent === null;
+                if (!isUnitScope) {
+                    this.error(`Redeclaration of symbol '${node.name}'`, node, ctx);
+                }
+            }
+            let valueType = null;
+            if (node.value) valueType = this.checkNode(node.value, ctx);
+            
+            // Basic type check if not auto
+            if (node.varType !== 'auto' && valueType && node.varType !== valueType) {
+                // Handle basic types for now
+                const basicTypes = ['int32', 'float32', 'string', 'bool'];
+                if (basicTypes.includes(node.varType) && basicTypes.includes(valueType)) {
+                     this.error(`Type mismatch: cannot assign '${valueType}' to '${node.varType}'`, node, ctx);
+                }
+            }
+            
             ctx.lexicalScope.symbols.add(node.name);
         } else if (node.type === 'Assignment') {
             if (node.value) this.checkNode(node.value, ctx);
@@ -318,7 +354,7 @@ class SemanticAnalyzer {
             }
         } else if (node.type === 'Identifier') {
             if (!this.isSymbolDefined(node.name, ctx.lexicalScope)) {
-                throw new SemanticError(`Symbol '${node.name}' is not defined`);
+                this.error(`Symbol '${node.name}' is not defined`, node, ctx);
             }
         } else if (node.type === "IndexAccess") {
             this.checkNode(node.object, ctx);
@@ -329,10 +365,18 @@ class SemanticAnalyzer {
             const objType = this.checkNode(node.object, ctx);
             if (objType && typeof objType === 'string' && objType.startsWith('Future<')) {
                 if (node.member === 'get') {
-                    throw new SemanticError(`Cannot call '.get()' on a Future. Use the '.=' operator for synchronous wait or 'await' for asynchronous wait.`);
+                    this.error(`Cannot call '.get()' on a Future. Use the '.=' operator for synchronous wait or 'await' for asynchronous wait.`, node, ctx);
                 }
             }
             return null;
+        } else if (node.type === 'IntegerLiteral') {
+            return 'int32';
+        } else if (node.type === 'FloatLiteral') {
+            return 'float32';
+        } else if (node.type === 'StringLiteral') {
+            return 'string';
+        } else if (node.type === 'BooleanLiteral') {
+            return 'bool';
         } else if (node.type === 'FunctionCall') {
             const calleeType = this.checkNode(node.callee, ctx);
             for (const arg of node.args) {
@@ -395,7 +439,7 @@ class SemanticAnalyzer {
             const threadName = parts[0];
             const threadScope = ctx.threads.get(threadName);
             if (!threadScope) {
-                throw new SemanticError(`Goto target '${node.target}' invalid: Thread '${threadName}' not found in unit '${ctx.unitName}'`);
+                this.error(`Goto target '${node.target}' invalid: Thread '${threadName}' not found in unit '${ctx.unitName}'`, node, ctx);
             }
             let scope = threadScope;
             for (let i = 1; i < parts.length; i++) {
@@ -403,11 +447,11 @@ class SemanticAnalyzer {
                 if (scope.children.has(part)) {
                     scope = scope.children.get(part);
                 } else {
-                    throw new SemanticError(`Goto target '${node.target}' invalid: State '${part}' not found in '${scope.name}'`);
+                    this.error(`Goto target '${node.target}' invalid: State '${part}' not found in '${scope.name}'`, node, ctx);
                 }
             }
             if (scope === threadScope) {
-                throw new SemanticError(`Goto target '${node.target}' invalid: Cannot goto a thread, must specify a state.`);
+                this.error(`Goto target '${node.target}' invalid: Cannot goto a thread, must specify a state.`, node, ctx);
             }
             
             node.resolvedThreadName = threadName;
@@ -419,20 +463,20 @@ class SemanticAnalyzer {
         for (const part of parts) {
             if (part === 'parent') {
                 if (!current.parent) {
-                    throw new SemanticError(`Goto target '${node.target}' invalid: Cannot use 'parent' at the root of thread '${ctx.currentThread}'`);
+                    this.error(`Goto target '${node.target}' invalid: Cannot use 'parent' at the root of thread '${ctx.currentThread}'`, node, ctx);
                 }
                 current = current.parent;
             } else {
                 if (current.children.has(part)) {
                     current = current.children.get(part);
                 } else {
-                    throw new SemanticError(`Goto target '${node.target}' invalid: State '${part}' not found in scope '${current.name}'`);
+                    this.error(`Goto target '${node.target}' invalid: State '${part}' not found in scope '${current.name}'`, node, ctx);
                 }
             }
         }
 
         if (!current.parent) {
-             throw new SemanticError(`Goto target '${node.target}' invalid: Cannot goto the root of thread '${ctx.currentThread}', must specify a state.`);
+             this.error(`Goto target '${node.target}' invalid: Cannot goto the root of thread '${ctx.currentThread}', must specify a state.`, node, ctx);
         }
 
         node.resolvedThreadName = ctx.currentThread;
@@ -442,7 +486,7 @@ class SemanticAnalyzer {
     getFlatStateName(scope) {
         const path = [];
         let curr = scope;
-        while (curr && curr.parent) {
+        while (curr) {
             path.push(curr.name);
             curr = curr.parent;
         }

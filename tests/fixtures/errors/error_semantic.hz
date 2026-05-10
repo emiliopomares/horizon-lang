@@ -1,0 +1,6 @@
+unit SemanticErrorTest {
+    behavior {
+        let a = 10
+        IO.Console.Log(undefined_variable)
+    }
+}

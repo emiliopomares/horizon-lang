@@ -1,0 +1,8 @@
+unit SyntaxErrorTest {
+    behavior {
+        let a = 10
+        if (a > 5) {
+            IO.Console.Log("Missing closing parenthesis"
+        }
+    }
+}

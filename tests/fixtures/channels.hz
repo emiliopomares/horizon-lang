@@ -4,12 +4,12 @@ from Horizon.System import IO
 from Horizon.System import Async
 
 unit MyChannel {
-   outlet data:string
+   data:outlet string
 }
 
 unit MyConsumer {
    name:string
-   inlet data:string
+   data:inlet string
 
    constructor(n:string) {
        this.name = n

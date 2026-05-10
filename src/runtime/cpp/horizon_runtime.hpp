@@ -19,6 +19,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <onnxruntime_cxx_api.h>
 #include <termios.h>
@@ -50,10 +51,47 @@ namespace Horizon {
             std::vector<T>::operator=(list);
             return *this;
         }
+        static HorizonList<T> alloc(size_t size) {
+            return HorizonList<T>(size);
+        }
+
         void append(const T& val) { this->push_back(val); }
         void remove(const T& val) { auto it = std::find(this->begin(), this->end(), val); if (it != this->end()) this->erase(it); }
         void removeAt(size_t index) { if (index < this->size()) this->erase(this->begin() + index); }
         bool contains(const T& val) const { return std::find(this->begin(), this->end(), val) != this->end(); }
+
+        HorizonList<T> slice(int _start = -1000000, int _stop = -1000000, int step = 1) const {
+            HorizonList<T> result;
+            int n = (int)this->size();
+            if (n == 0) return result;
+
+            int start = _start;
+            int stop = _stop;
+
+            if (step > 0) {
+                if (start == -1000000) start = 0;
+                else if (start < 0) start += n;
+                if (stop == -1000000 || stop == 2147483647) stop = n;
+                else if (stop < 0) stop += n;
+                
+                if (start < 0) start = 0;
+                for (int i = start; i < stop; i += step) {
+                    if (i >= 0 && i < n) result.push_back((*this)[i]);
+                }
+            } else if (step < 0) {
+                if (start == -1000000) start = n - 1;
+                else if (start < 0) start += n;
+                if (stop == -1000000 || stop == 2147483647) stop = -1;
+                else if (stop < 0) stop += n;
+                
+                if (start >= n) start = n - 1;
+                for (int i = start; i > stop; i += step) {
+                    if (i >= 0 && i < n) result.push_back((*this)[i]);
+                }
+            }
+            return result;
+        }
+
         std::string toString() const {
             std::stringstream ss; ss << "[";
             for (size_t i = 0; i < this->size(); ++i) {
@@ -85,7 +123,104 @@ namespace Horizon {
 
 
     namespace System {
+        class Exception : public std::exception {
+        protected:
+            std::string message;
+        public:
+            Exception(std::string msg = "Horizon System Exception") : message(msg) {}
+            virtual const char* what() const noexcept override { return message.c_str(); }
+            std::string get_message() const { return message; }
+            virtual void raise() const { throw *this; }
+        };
+
+        class RuntimeException : public Exception {
+        public:
+            RuntimeException(std::string msg = "Runtime Error") : Exception(msg) {}
+            void raise() const override { throw *this; }
+        };
+
+        class ValueError : public Exception {
+        public:
+            ValueError(std::string msg = "Value Error") : Exception(msg) {}
+            void raise() const override { throw *this; }
+        };
+
+        class NetworkException : public Exception {
+        public:
+            NetworkException(std::string msg = "Network Error") : Exception(msg) {}
+            void raise() const override { throw *this; }
+        };
+
+        class NullReferenceException : public Exception {
+        public:
+            NullReferenceException(std::string msg = "Null Reference Access") : Exception(msg) {}
+            void raise() const override { throw *this; }
+        };
+
+        class ArithmeticException : public Exception {
+        public:
+            ArithmeticException(std::string msg = "Arithmetic Error") : Exception(msg) {}
+            void raise() const override { throw *this; }
+        };
+
+        class ExceptionEngine {
+        public:
+            struct Handler {
+                std::string typeName;
+                std::function<void(const Exception&)> func;
+            };
+
+            static void raise(const Exception& e) {
+                e.raise();
+            }
+
+            static void run(std::function<void()> body, HorizonList<std::string> typeNames, HorizonList<std::function<void(const Exception&)>> handlers, std::function<void()> final_block = nullptr) {
+                struct FinallyRunner {
+                    std::function<void()> f;
+                    FinallyRunner(std::function<void()> f) : f(f) {}
+                    ~FinallyRunner() { if (f) f(); }
+                } runner(final_block);
+
+                try {
+                    body();
+                } catch (const Exception& e) {
+                    bool handled = false;
+                    for (size_t i = 0; i < handlers.size(); ++i) {
+                        std::string targetType = typeNames[i];
+                        bool match = false;
+                        
+                        if (targetType == "Exception") match = true;
+                        else if (targetType == "RuntimeException" && dynamic_cast<const RuntimeException*>(&e)) match = true;
+                        else if (targetType == "ValueError" && dynamic_cast<const ValueError*>(&e)) match = true;
+                        else if (targetType == "NetworkException" && dynamic_cast<const NetworkException*>(&e)) match = true;
+                        else if (targetType == "NullReferenceException" && dynamic_cast<const NullReferenceException*>(&e)) match = true;
+                        else if (targetType == "ArithmeticException" && dynamic_cast<const ArithmeticException*>(&e)) match = true;
+                        
+                        if (match) {
+                            handlers[i](e);
+                            handled = true;
+                            break;
+                        }
+                    }
+                    if (!handled) throw;
+                } catch (const std::exception& e) {
+                    throw RuntimeException(e.what());
+                } catch (...) {
+                    throw;
+                }
+            }
+        };
+
+        static ExceptionEngine __horizon_exception_engine;
+
         struct Signal {};
+
+
+        template<typename T>
+        inline T* check_null(T* ptr, const std::string& memberName) {
+            if (!ptr) __horizon_exception_engine.raise(NullReferenceException("Accessing member '" + memberName + "' of null"));
+            return ptr;
+        }
 
         class UUID {
         public:
@@ -112,6 +247,71 @@ namespace Horizon {
             void reset() { is_interrupted = false; }
         };
 
+        class StateChangeException : public std::exception {
+        public:
+            const char* what() const noexcept override { return "StateChange"; }
+        };
+
+        template<typename T, typename U, typename S>
+        auto await_future(std::future<T>& f, U* unit, const S& requested_state) {
+            if constexpr (std::is_void_v<T>) {
+                while (f.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+                    if (unit->_is_killed || !requested_state.empty()) {
+                        throw StateChangeException();
+                    }
+                }
+                f.get();
+                if (unit->_is_killed || !requested_state.empty()) {
+                    throw StateChangeException();
+                }
+            } else {
+                while (f.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+                    if (unit->_is_killed || !requested_state.empty()) {
+                        throw StateChangeException();
+                    }
+                }
+                T res = f.get();
+                if (unit->_is_killed || !requested_state.empty()) {
+                    throw StateChangeException();
+                }
+                return res;
+            }
+        }
+
+        template<typename T, typename U, typename S>
+        auto await_future(std::future<T>&& f, U* unit, const S& requested_state) {
+            return await_future(f, unit, requested_state);
+        }
+
+        namespace Async {
+            struct DelayFuture { 
+                float seconds; 
+                operator std::future<void>() const;
+                void get() const {
+                    std::this_thread::sleep_for(std::chrono::duration<float>(seconds));
+                }
+            };
+        }
+
+        template<typename U, typename S>
+        void await_future(Async::DelayFuture f, U* unit, const S& requested_state) {
+            auto start = std::chrono::steady_clock::now();
+            auto end = start + std::chrono::duration<float>(f.seconds);
+            auto& ctx = unit->_interrupt_ctx;
+            std::unique_lock<std::mutex> lock(ctx.mtx);
+            while (std::chrono::steady_clock::now() < end) {
+                if (unit->_is_killed || !requested_state.empty()) {
+                    throw StateChangeException();
+                }
+                auto now = std::chrono::steady_clock::now();
+                if (now >= end) break;
+                ctx.cv.wait_until(lock, end);
+            }
+            if (unit->_is_killed || !requested_state.empty()) {
+                throw StateChangeException();
+            }
+        }
+
         namespace Distributed {
             struct AppDescriptor {
                 std::string id;
@@ -129,13 +329,26 @@ namespace Horizon {
                 bool _is_singleton = false;
                 Horizon::System::InterruptContext _interrupt_ctx;
                 std::vector<std::thread> _threads;
+                std::mutex _threads_mtx;
 
                 BaseUnit(std::string name) : unitName(name) { uuid = UUID::generate(); }
                 virtual ~BaseUnit() { kill(); }
 
                 static BaseUnit* current() { return current_unit; }
 
-                void wait() { for (auto& t : _threads) { if (t.joinable()) t.join(); } }
+                void wait() {
+                    while (true) {
+                        std::thread t;
+                        {
+                            std::lock_guard<std::mutex> lock(_threads_mtx);
+                            auto it = std::find_if(_threads.begin(), _threads.end(), [](auto& thread){ return thread.joinable(); });
+                            if (it == _threads.end()) break;
+                            t = std::move(*it);
+                            _threads.erase(it);
+                        }
+                        if (t.joinable()) t.join();
+                    }
+                }
                 void kill();
 
                 virtual void dispatchNotify(const std::string& method, const std::string& payload) = 0;
@@ -174,11 +387,50 @@ namespace Horizon {
                 _is_killed = true; 
                 _interrupt_ctx.interrupt_all(); 
                 Registry::get().unregisterInstance(this); 
-                auto self_id = std::this_thread::get_id(); 
-                for (auto& t : _threads) { 
-                    if (t.joinable() && t.get_id() != self_id) t.join(); 
-                    else if (t.joinable()) t.detach(); 
-                } 
+                
+                while (true) {
+                    std::thread t;
+                    bool should_detach = false;
+                    {
+                        std::lock_guard<std::mutex> lock(_threads_mtx);
+                        auto self_id = std::this_thread::get_id();
+                        auto it = std::find_if(_threads.begin(), _threads.end(), [self_id](auto& thread){ 
+                            return thread.joinable(); 
+                        });
+                        if (it == _threads.end()) break;
+                        if (it->get_id() == self_id) {
+                            should_detach = true;
+                        }
+                        t = std::move(*it);
+                        _threads.erase(it);
+                    }
+                    if (t.joinable()) {
+                        if (should_detach) t.detach();
+                        else t.join();
+                    }
+                }
+            }
+        }
+
+        namespace Async {
+            inline DelayFuture::operator std::future<void>() const {
+                auto ctx_ptr = Distributed::current_unit ? &Distributed::current_unit->_interrupt_ctx : nullptr;
+                auto s = seconds;
+                return std::async(std::launch::async, [s, ctx_ptr]() {
+                    if (ctx_ptr) {
+                        auto start = std::chrono::steady_clock::now();
+                        auto end = start + std::chrono::duration<float>(s);
+                        std::unique_lock<std::mutex> lock(ctx_ptr->mtx);
+                        while (std::chrono::steady_clock::now() < end) {
+                            if (ctx_ptr->is_interrupted.load()) return;
+                            auto now = std::chrono::steady_clock::now();
+                            if (now >= end) break;
+                            ctx_ptr->cv.wait_until(lock, end);
+                        }
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::duration<float>(s));
+                    }
+                });
             }
         }
 
@@ -268,16 +520,8 @@ namespace Horizon {
     namespace System {
 
         namespace Async {
-            inline std::future<void> delay(float seconds) {
-                auto ctx_ptr = Distributed::current_unit ? &Distributed::current_unit->_interrupt_ctx : nullptr;
-                return std::async(std::launch::async, [seconds, ctx_ptr]() {
-                    if (ctx_ptr) {
-                        std::unique_lock<std::mutex> lock(ctx_ptr->mtx);
-                        ctx_ptr->cv.wait_for(lock, std::chrono::duration<float>(seconds), [ctx_ptr]() { return ctx_ptr->is_interrupted.load(); });
-                    } else {
-                        std::this_thread::sleep_for(std::chrono::duration<float>(seconds));
-                    }
-                });
+            inline DelayFuture delay(float seconds) {
+                return DelayFuture{seconds};
             }
         }
 
@@ -314,16 +558,31 @@ namespace Horizon {
                 }
             }
             inline std::future<char> ReadKey() {
-                return std::async(std::launch::async, []() {
+                auto promise = std::make_shared<std::promise<char>>();
+                auto future = promise->get_future();
+                auto unit = Distributed::current_unit;
+                std::thread([promise, unit]() {
                     struct termios oldt, newt;
                     tcgetattr(STDIN_FILENO, &oldt);
                     newt = oldt;
                     newt.c_lflag &= ~(ICANON | ECHO);
                     tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-                    char c = getchar();
+                    char c = 0;
+                    struct pollfd fds[1];
+                    fds[0].fd = STDIN_FILENO;
+                    fds[0].events = POLLIN;
+                    while (true) {
+                        if (unit && unit->_is_killed) break;
+                        int ret = poll(fds, 1, 50);
+                        if (ret > 0 && (fds[0].revents & POLLIN)) {
+                            if (read(STDIN_FILENO, &c, 1) < 0) c = 0;
+                            break;
+                        }
+                    }
                     tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
-                    return c;
-                });
+                    promise->set_value(c);
+                }).detach();
+                return future;
             }
         }
 
@@ -1070,7 +1329,7 @@ namespace Horizon {
             std::string text;
             bool visible = true;
             std::mutex mtx;
-            Text(std::string t = "") : BaseUnit("Text"), text(t) {}
+            Text(std::string t = "", float x = 0, float y = 0) : System::Distributed::BaseUnit("Text"), text(t) {}
             void set_text(std::string t) { std::lock_guard<std::mutex> lock(mtx); text = t; }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -1164,6 +1423,9 @@ namespace Horizon {
     }
 
     template<typename T> std::string horizon_to_string(const T& val) { return "obj"; }
+    inline std::string horizon_to_string(char v) { return std::string(1, v); }
+    template<typename T> inline std::string horizon_to_string(const HorizonList<T>& val) { return val.toString(); }
+    template<typename K, typename V> inline std::string horizon_to_string(const HorizonMap<K, V>& val) { return val.toString(); }
     inline std::string horizon_to_string(const std::string& v) { return v; }
     inline std::string horizon_to_string(int v) { return std::to_string(v); }
     inline std::string horizon_to_string(unsigned int v) { return std::to_string(v); }

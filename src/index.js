@@ -84,6 +84,8 @@ Examples:
 `);
 }
 
+const fileToSource = new Map();
+
 async function runFile(filePath, metaOverrides = {}) {
     const ast = loadAst(filePath);
     // Overwrite metadata from CLI
@@ -95,9 +97,10 @@ async function runFile(filePath, metaOverrides = {}) {
 
     const analyzer = new SemanticAnalyzer();
     try {
-        analyzer.analyze(ast);
+        analyzer.analyze(ast, fileToSource);
     } catch (e) {
-        console.error('Semantic Error:', e.message);
+        if (e.prettyPrint) console.error(e.prettyPrint());
+        else console.error('Semantic Error:', e.message);
         process.exit(1);
     }
 
@@ -122,6 +125,7 @@ function loadAst(filePath, loadedFiles = new Set(), statements = []) {
     loadedFiles.add(absPath);
 
     const raw = fs.readFileSync(absPath, 'utf8');
+    fileToSource.set(absPath, raw);
     const input = preprocess(raw);
     const chars = new antlr4.InputStream(input);
     const lexer = new HorizonLexer(chars);
@@ -129,7 +133,7 @@ function loadAst(filePath, loadedFiles = new Set(), statements = []) {
     const parser = new HorizonParser(tokens);
 
     parser.removeErrorListeners();
-    const errorListener = new HorizonErrorListener();
+    const errorListener = new HorizonErrorListener(absPath, input);
     parser.addErrorListener(errorListener);
 
     const tree = parser.program();
@@ -218,9 +222,10 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
 
     const analyzer = new SemanticAnalyzer();
     try {
-        analyzer.analyze(ast);
+        analyzer.analyze(ast, fileToSource);
     } catch (e) {
-        console.error('Semantic Error:', e.message);
+        if (e.prettyPrint) console.error(e.prettyPrint());
+        else console.error('Semantic Error:', e.message);
         process.exit(1);
     }
 

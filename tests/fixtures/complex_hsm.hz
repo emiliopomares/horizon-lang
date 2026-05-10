@@ -59,7 +59,7 @@ unit TestUnit {
 
 u:TestUnit = new TestUnit(uuid=32767)
 a:TestUnit = u
-IO.Console.Log($"Press a key...", level=IO.Console.Level.Info)
-c:char .= IO.ReadKey()
-IO.Console.Log($"Read key {c}, killing unit")
+IO.Console.Log($"Waiting for 8 seconds...", level=IO.Console.Level.Info)
+.= Async.delay(8.0)
+IO.Console.Log($"killing unit")
 a.kill()

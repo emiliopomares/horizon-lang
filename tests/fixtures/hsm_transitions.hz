@@ -9,8 +9,8 @@ unit Sleeper {
 	noise() {
 		if (noiseCount<4) {
 			IO.Console.Log("    Uhu??? ... what's that?", color=IO.Console.Colors.Grey)
-			goto cycles.sleeping.light_sleep
 			noiseCount++
+			goto cycles.sleeping.light_sleep
 		}
 		else {
 			IO.Console.Log(" I heard something ... ", color=IO.Console.Colors.Grey)
@@ -20,7 +20,7 @@ unit Sleeper {
 
 	behavior: parallel {
 	
-		cycles: exclusive {
+		cycles: exclusive: {
 	
 			goto sleeping
 			
@@ -37,7 +37,7 @@ unit Sleeper {
 				}
 
 				light_sleep: {
-
+					IO.Console.Log("entering light sleep", color=IO.Console.Colors.Orange)
 					await Async.delay(4.0)
 					IO.Console.Log("Mumble mumble...., was nothing...", color=IO.Console.Colors.Grey)
 					goto parent.deep_sleep 
@@ -47,7 +47,7 @@ unit Sleeper {
 			
 			awake: {
 				awakeTime:float32 = Random.Uniform(from=6.0, to=9.0)
-				IO.Console.Log($"I'm awake!! (will sleep in {awakeTime} seconds)", color=IO.Console.Colors.Orange)
+				IO.Console.Log($"I'm awake!! (will sleep in {awakeTime} seconds)", color=IO.Console.Colors.Red)
 				await Async.delay(awakeTime)
 				goto parent.sleeping
 			}
@@ -55,9 +55,9 @@ unit Sleeper {
 		}
 		
 		counter: {
-			totalRunTime:float32 = 15.0
+			totalRunTime:float32 = 8.0
 			.= Async.delay(totalRunTime)
-			this.kill()	
+			IO.Console.Log($"{totalRunTime} seconds have passed...")
 		}
 	
 	}
@@ -79,6 +79,7 @@ unit NoisyNeighbor {
 	behavior {
 		loop {
 			key:char .= IO.ReadKey()
+			IO.Console.Log($"Key pressed: '{key}'")
 			makeNoise()
 		}
 	}
@@ -87,3 +88,8 @@ unit NoisyNeighbor {
 
 s:Sleeper = new Sleeper()
 n:NoisyNeighbor = new NoisyNeighbor(s)
+.= Async.delay(20)
+IO.Console.Log($"Killing and exiting")
+n.kill()
+s.kill()
+IO.Console.Log($"All done")

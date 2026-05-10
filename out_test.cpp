@@ -5,53 +5,100 @@
 #include <thread>
 #include <atomic>
 
-struct SlowReceiver : public Horizon::System::Distributed::BaseUnit {
-    static SlowReceiver* instance() { static SlowReceiver* inst = []() { auto u = new SlowReceiver(); u->_is_singleton = true; return u; }(); return inst; }
+struct TestUnit : public Horizon::System::Distributed::BaseUnit {
+    using _Type_uuid = int32_t;
+    _Type_uuid uuid;
+    std::string _requested_state_cycles;
+    std::string _requested_state_counter;
     void dispatchNotify(const std::string& method, const std::string& payload) override {
         try {
-            if (method == "signal") { this->signal(Horizon::horizon_from_string<std::string>(payload)); return; }
         } catch (...) {}
     }
-    virtual ~SlowReceiver() {} 
-    Horizon::System::Signal signal(std::string msg) {
-        Horizon::System::IO::Console::Log("Receiver: starting slow work (2s)...");
-        (Horizon::System::Async::delay(2.0f)).get();
-        Horizon::System::IO::Console::Log(std::string("Receiver: finished work: ") + Horizon::horizon_to_string(msg));
+    virtual ~TestUnit() {} 
+    Horizon::System::Signal saySleeping() {
+        Horizon::System::IO::Console::Log(std::string("I'm sleeping, ZZZZZ ") + Horizon::horizon_to_string(this->uuid), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Cyan);
         return {};
     }
-    SlowReceiver() : BaseUnit("SlowReceiver") {
+    Horizon::System::Signal sayAwake() {
+        Horizon::System::IO::Console::Log(std::string("I'm awake!! ") + Horizon::horizon_to_string(this->uuid), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Orange);
+        return {};
+    }
+    TestUnit(int32_t _uuid) : BaseUnit("TestUnit") {
+        this->uuid = 0;
+        Horizon::System::IO::Console::Log(std::string("Creating unit ") + Horizon::horizon_to_string(_uuid));
+        this->uuid = _uuid;
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    SlowReceiver* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<SlowReceiver*>(this)]() mutable {
+    TestUnit() : BaseUnit("TestUnit") {
+        this->uuid = 0;
+        Horizon::System::Distributed::Registry::get().registerInstance(this);
+    }
+    TestUnit* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<TestUnit*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
-        }); return this; }
-};
-
-struct SenderUnit : public Horizon::System::Distributed::BaseUnit {
-    static SenderUnit* instance() { static SenderUnit* inst = []() { auto u = new SenderUnit(); u->_is_singleton = true; return u; }(); return inst; }
-    void dispatchNotify(const std::string& method, const std::string& payload) override {
+    { std::lock_guard<std::mutex> lock(_self_ptr->_threads_mtx); _self_ptr->_threads.emplace_back([_self_ptr, this]() {
+        Horizon::System::Distributed::current_unit = _self_ptr;
+        _dispatch_cycles:
+        if (!_self_ptr->_is_killed) _self_ptr->_interrupt_ctx.reset();
         try {
-        } catch (...) {}
-    }
-    virtual ~SenderUnit() {} 
-    SenderUnit() : BaseUnit("SenderUnit") {
-        Horizon::System::Distributed::Registry::get().registerInstance(this);
-    }
-    SenderUnit* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<SenderUnit*>(this)]() mutable {
+            if (!_self_ptr->_requested_state_cycles.empty()) {
+                std::string _rs = _self_ptr->_requested_state_cycles;
+                _self_ptr->_requested_state_cycles = "";
+                if (_rs == "cycles") goto _state_cycles;
+                if (_rs == "cycles_sleeping") goto _state_cycles_sleeping;
+                if (_rs == "cycles_awake") goto _state_cycles_awake;
+            }
+            _state_cycles: ;
+            if (_self_ptr->_is_killed) return;
+            goto _state_cycles_sleeping;
+            _state_cycles_sleeping: ;
+            if (_self_ptr->_is_killed) return;
+            float sleepTime = Horizon::System::Random::Uniform(2.0f, 3.0f);
+            _self_ptr->saySleeping();
+            Horizon::System::await_future(Horizon::System::Async::delay(sleepTime), _self_ptr, _self_ptr->_requested_state_cycles);
+            goto _state_cycles_awake;
+            _state_cycles_awake: ;
+            if (_self_ptr->_is_killed) return;
+            float awakeTime = Horizon::System::Random::Uniform(2.0f, 3.0f);
+            _self_ptr->sayAwake();
+            Horizon::System::await_future(Horizon::System::Async::delay(awakeTime), _self_ptr, _self_ptr->_requested_state_cycles);
+            goto _state_cycles_sleeping;
+            while (!_self_ptr->_is_killed && _self_ptr->_requested_state_cycles.empty()) {
+                std::unique_lock<std::mutex> lock(_self_ptr->_interrupt_ctx.mtx);
+                _self_ptr->_interrupt_ctx.cv.wait(lock, [&](){ return _self_ptr->_is_killed || !_self_ptr->_requested_state_cycles.empty(); });
+            }
+            if (!_self_ptr->_is_killed) { throw Horizon::System::StateChangeException(); }
+        } catch (const Horizon::System::StateChangeException& e) { goto _dispatch_cycles; }
+    }); }
+    { std::lock_guard<std::mutex> lock(_self_ptr->_threads_mtx); _self_ptr->_threads.emplace_back([_self_ptr, this]() {
         Horizon::System::Distributed::current_unit = _self_ptr;
-    SlowReceiver* r = static_cast<SlowReceiver*>((new SlowReceiver())->_start_behavior());
-    (Horizon::System::Async::delay(0.5f)).get();
-    Horizon::System::IO::Console::Log("Sender: sending signal ^");
-    { auto _nt = r; if (_nt) std::thread([=]() mutable { _nt->dispatchNotify("signal", "Async Test"); }).detach(); }
-    Horizon::System::IO::Console::Log("Sender: Signal sent! I should see this immediately.");
-    (Horizon::System::Async::delay(3.0f)).get();
-    Horizon::System::IO::Console::Log("Sender: finished behavior.");
-        }); return this; }
+        _dispatch_counter:
+        if (!_self_ptr->_is_killed) _self_ptr->_interrupt_ctx.reset();
+        try {
+            if (!_self_ptr->_requested_state_counter.empty()) {
+                std::string _rs = _self_ptr->_requested_state_counter;
+                _self_ptr->_requested_state_counter = "";
+                if (_rs == "counter") goto _state_counter;
+            }
+            _state_counter: ;
+            if (_self_ptr->_is_killed) return;
+            float totalRunTime = 30.0f;
+            Horizon::System::await_future(Horizon::System::Async::delay(totalRunTime), _self_ptr, _self_ptr->_requested_state_counter);
+            _self_ptr->kill();
+            while (!_self_ptr->_is_killed && _self_ptr->_requested_state_counter.empty()) {
+                std::unique_lock<std::mutex> lock(_self_ptr->_interrupt_ctx.mtx);
+                _self_ptr->_interrupt_ctx.cv.wait(lock, [&](){ return _self_ptr->_is_killed || !_self_ptr->_requested_state_counter.empty(); });
+            }
+            if (!_self_ptr->_is_killed) { throw Horizon::System::StateChangeException(); }
+        } catch (const Horizon::System::StateChangeException& e) { goto _dispatch_counter; }
+    }); }
+        }); } return this; }
 };
 
 struct Main : public Horizon::System::Distributed::BaseUnit {
-    using _Type_s = SenderUnit*;
-    _Type_s s;
+    using _Type_u = TestUnit*;
+    _Type_u u;
+    using _Type_a = TestUnit*;
+    _Type_a a;
     static Main* instance() { static Main* inst = []() { auto u = new Main(); u->_is_singleton = true; return u; }(); return inst; }
     void dispatchNotify(const std::string& method, const std::string& payload) override {
         try {
@@ -59,13 +106,19 @@ struct Main : public Horizon::System::Distributed::BaseUnit {
     }
     virtual ~Main() {} 
     Main() : BaseUnit("Main") {
-        this->s = static_cast<SenderUnit*>((new SenderUnit())->_start_behavior());
+        this->u = static_cast<TestUnit*>((new TestUnit(32767))->_start_behavior());
+        this->a = this->u;
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    Main* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<Main*>(this)]() mutable {
+    Main* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<Main*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
-    if (_self_ptr->s) { _self_ptr->s->wait(); _self_ptr->s->kill(); }
-        }); return this; }
+    Horizon::System::IO::Console::Log(std::string("Waiting for 8 seconds..."), Horizon::System::IO::Console::Level::Info);
+    Horizon::System::await_future(Horizon::System::Async::delay(8.0f), _self_ptr, std::string(""));
+    Horizon::System::IO::Console::Log(std::string("killing unit"));
+    _self_ptr->a->kill();
+    if (_self_ptr->u) { _self_ptr->u->wait(); _self_ptr->u->kill(); }
+    if (_self_ptr->a) { _self_ptr->a->wait(); _self_ptr->a->kill(); }
+        }); } return this; }
 };
 
 

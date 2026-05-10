@@ -17,6 +17,27 @@ export class CppEmitter {
         this._inBehavior = false;
     }
 
+    _collectLabels(node, labels = []) {
+        if (!node) return labels;
+        if (node.type === 'NamedBlockDeclaration') {
+            labels.push(node.fullStateName || node.name);
+            for (const s of node.body) this._collectLabels(s, labels);
+        } else if (Array.isArray(node)) {
+            for (const s of node) this._collectLabels(s, labels);
+        } else if (node.body && Array.isArray(node.body)) {
+            for (const s of node.body) this._collectLabels(s, labels);
+        }
+        return labels;
+    }
+
+    _endsInJump(body) {
+        if (!body || body.length === 0) return false;
+        const last = body[body.length - 1];
+        if (last.type === 'GotoStatement' || last.type === 'ReturnStatement' || last.type === 'GuardGotoStatement') return true;
+        if (last.type === 'BlockStatement') return this._endsInJump(last.body);
+        return false;
+    }
+
     emit(ast) {
         this.output = '#include "src/runtime/cpp/horizon_runtime.hpp"\n#include <iostream>\n#include <string>\n#include <vector>\n#include <thread>\n#include <atomic>\n\n';
         if (ast.metadata) this.metadata = { ...ast.metadata.entries };
@@ -251,8 +272,9 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 this.indentLevel++;
                 
                 const props = node.body.filter(e => e.type === 'VariableDeclaration');
+                const methods = node.body.filter(e => e.type === 'MethodDeclaration');
                 const oldMemberVars = this._memberVars;
-                this._memberVars = new Set(props.map(p => p.name));
+                this._memberVars = new Set([...props.map(p => p.name), ...methods.map(m => m.name)]);
                 for (const prop of props) {
                     let typeStr = this.mapType(prop.varType || prop.type);
                     this.varTypeMap.set(`${node.name}.${prop.name}`, typeStr);
@@ -261,13 +283,24 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     this.output += this.indent() + `${typeAlias} ${prop.name};\n`;
                 }
 
+                // Emit _requested_state variables for each thread
+                const behaviors = node.body.filter(e => e.type === 'BehaviorDeclaration');
+                for (const b of behaviors) {
+                    if (b.behaviorType === 'parallel') {
+                        for (const thread of b.body.filter(s => s.type === 'NamedBlockDeclaration')) {
+                            this.output += this.indent() + `std::string _requested_state_${thread.name};\n`;
+                        }
+                    } else if (b.body.some(s => s.type === 'NamedBlockDeclaration')) {
+                        this.output += this.indent() + `std::string _requested_state_${node.name};\n`;
+                    }
+                }
+
                 let ctorDecl = node.body.find(e => e.type === 'ConstructorDeclaration');
                 if (!ctorDecl) {
                     this.output += `    static ${node.name}* instance() { static ${node.name}* inst = []() { auto u = new ${node.name}(); u->_is_singleton = true; return u; }(); return inst; }\n`;
                 }
                 this.output += '    void dispatchNotify(const std::string& method, const std::string& payload) override {\n';
                 this.output += '        try {\n';
-                const methods = node.body.filter(e => e.type === 'MethodDeclaration');
                 for (const m of methods) {
                     if (m.visibility !== 'remote') continue;
                     const arg = (m.parameters && m.parameters.length > 0) ? `Horizon::horizon_from_string<${this.mapType(m.parameters[0].varType || m.parameters[0].type)}>(payload)` : "";
@@ -327,10 +360,10 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 this.output += '        Horizon::System::Distributed::Registry::get().registerInstance(this);\n';
                 this.output += '    }\n';
                 this._currentUnitHasConstructor = !!ctorDecl;
-                this.output += `    ${node.name}* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<${node.name}*>(this)]() mutable {\n`;
+                this.output += `    ${node.name}* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<${node.name}*>(this), this]() mutable {\n`;
                 this.output += '        Horizon::System::Distributed::current_unit = _self_ptr;\n';
                 this.emitBehaviors(node.body, node._waitVars || []);
-                this.output += '        }); return this; }\n';
+                this.output += '        }); } return this; }\n';
                 
                 this.indentLevel--;
                 this.output += '};\n\n';
@@ -573,15 +606,25 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 const oldDeclared = new Set(this.declaredVars);
                 (node.parameters || []).forEach(p => this.declaredVars.add(p.name));
                 const params = (node.parameters || []).map(p => `${this.mapType(p.varType || p.type)} ${p.name}`).join(', ');
-                const returnType = node.returnType ? this.mapType(node.returnType) : 'Horizon::System::Signal';
-                let code = `([=](${params}) -> ${returnType} {\n`;
-                this.indentLevel++; code += this.visit(node.body); code += this.indent() + 'return {};\n'; this.indentLevel--;
+                const returnType = node.returnType ? this.mapType(node.returnType) : null;
+                const returnTypeStr = returnType ? ` -> ${returnType}` : "";
+                let code = `([=](${params})${returnTypeStr} {\n`;
+                this.indentLevel++; code += this.visit(node.body); 
+                if (returnType && returnType !== 'void') code += this.indent() + 'return {};\n';
+                this.indentLevel--;
                 code += this.indent() + '})';
                 this.declaredVars = oldDeclared;
                 return code;
             }
             case 'AwaitExpression': {
-                return `(${this.visit(node.expression)}).get()`;
+                const threadName = this._currentThreadName;
+                const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                const expr = this.visit(node.expression);
+                if (threadName || this._inBehavior) {
+                    const reqState = threadName ? `${prefix}->_requested_state_${threadName}` : `std::string("")`;
+                    return `Horizon::System::await_future(${expr}, ${prefix}, ${reqState})`;
+                }
+                return `(${expr}).get()`;
             }
             case 'NotifyStatement': {
                 const notifyTarget = this.visit(node.object);
@@ -593,8 +636,7 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             }
             case 'ReturnStatement': {
                 if (!node.argument) {
-                    // Check if we are in a unit method or lambda that returns Signal
-                    return 'return {};';
+                    return "return;";
                 }
                 const arg = this.visit(node.argument);
                 return `return ${arg}${arg.endsWith(';') ? '' : ';'}`;
@@ -645,40 +687,50 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             case 'GotoStatement': {
                 const label = node.resolvedStateName;
                 if (!label) return `/* unresolved goto ${node.target} */`;
-                return `goto _state_${label}`;
+                if (node.resolvedThreadName && node.resolvedThreadName !== this._currentThreadName) {
+                    const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                    return `${prefix}->_requested_state_${node.resolvedThreadName} = "${label}"; ${prefix}->_interrupt_ctx.interrupt_all(); return;`;
+                }
+                return `goto _state_${label};`;
             }
             case 'GuardGotoStatement': {
                 const label = node.resolvedStateName;
                 if (!label) return `/* unresolved guard-goto ${node.target} */`;
-                return `if (${this.visit(node.condition)}) goto _state_${label}`;
+                return `if (${this.visit(node.condition)}) { goto _state_${label}; }`;
             }
             case 'NamedBlockDeclaration': {
+                const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                const flatName = node.fullStateName || node.name;
+                let code = this.indent() + `_state_${flatName}: ;\n`;
+                code += this.indent() + `if (${prefix}->_is_killed) return;\n`;
+                
                 if (node.isExclusive) {
                     const subStates = node.body.filter(s => s.type === 'NamedBlockDeclaration');
                     const preamble = node.body.filter(s => s.type !== 'NamedBlockDeclaration');
-                    let code = '';
-                    this.indentLevel++;
                     for (const stmt of preamble) {
                         const sc = this.visit(stmt);
                         if (sc) code += this.indent() + sc.trim() + (sc.trim().endsWith(';') ? '' : ';') + '\n';
                     }
                     for (const state of subStates) {
-                        this.currentPath.push(state.name);
-                        const flatName = this.currentPath.join('_');
-                        const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
-                        code += this.indent() + `_state_${flatName}: { if (${prefix}->_is_killed) return; \n`;
-                        this.indentLevel++;
-                        const bodyCode = this.visit(state.body);
-                        code += bodyCode;
-                        this.indentLevel--;
-                        code += this.indent() + '}\n';
-                        this.currentPath.pop();
+                        code += this.visit(state);
                     }
-                    this.indentLevel--;
-                    return code;
                 } else {
-                    return this.visit(node.body);
+                    const bodyCode = this.visit(node.body);
+                    if (bodyCode) code += bodyCode;
                 }
+
+                // If this is a state in a behavior, and it doesn't end in a jump,
+                // we must "park" the thread here so it doesn't fall through to the next state.
+                if (this._inBehavior && this._currentThreadName && !this._endsInJump(node.body)) {
+                    const threadName = this._currentThreadName;
+                    code += this.indent() + `while (!${prefix}->_is_killed && ${prefix}->_requested_state_${threadName}.empty()) {\n`;
+                    code += this.indent() + `    std::unique_lock<std::mutex> lock(${prefix}->_interrupt_ctx.mtx);\n`;
+                    code += this.indent() + `    ${prefix}->_interrupt_ctx.cv.wait(lock, [&](){ return ${prefix}->_is_killed || !${prefix}->_requested_state_${threadName}.empty(); });\n`;
+                    code += this.indent() + `}\n`;
+                    code += this.indent() + `if (!${prefix}->_is_killed) { throw Horizon::System::StateChangeException(); }\n`;
+                }
+                
+                return code;
             }
             case 'MethodDeclaration': return '';
             case 'ConstructorDeclaration': return '';
@@ -721,17 +773,35 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                             }
                             continue;
                         }
-                        this.output += this.indent() + `_threads.emplace_back([this]() {\n`;
+                        const capture = (this._inBehavior) ? '_self_ptr, this' : 'this';
+                        const prefix = (this._inBehavior) ? '_self_ptr' : 'this';
+                        this.output += this.indent() + `{ std::lock_guard<std::mutex> lock(${prefix}->_threads_mtx); ${prefix}->_threads.emplace_back([${capture}]() {\n`;
                         this.indentLevel++;
-                        if (namedBlock.isExclusive) {
-                            const blockCode = this.visit(namedBlock);
-                            if (blockCode) this.output += blockCode;
-                        } else {
-                            const bodyCode = this.visit(namedBlock.body);
-                            if (bodyCode) this.output += bodyCode;
+                        this.output += this.indent() + `Horizon::System::Distributed::current_unit = ${prefix};\n`;
+                        
+                        const oldThreadName = this._currentThreadName;
+                        this._currentThreadName = namedBlock.name;
+                        
+                        this.output += this.indent() + `_dispatch_${namedBlock.name}:\n`;
+                        this.output += this.indent() + `if (!${prefix}->_is_killed) ${prefix}->_interrupt_ctx.reset();\n`;
+                        this.output += this.indent() + `try {\n`;
+                        this.indentLevel++;
+                        this.output += this.indent() + `if (!${prefix}->_requested_state_${namedBlock.name}.empty()) {\n`;
+                        this.output += this.indent() + `    std::string _rs = ${prefix}->_requested_state_${namedBlock.name};\n`;
+                        this.output += this.indent() + `    ${prefix}->_requested_state_${namedBlock.name} = "";\n`;
+                        const labels = this._collectLabels(namedBlock);
+                        for (const l of labels) {
+                            this.output += this.indent() + `    if (_rs == "${l}") goto _state_${l};\n`;
                         }
+                        this.output += this.indent() + `}\n`;
+
+                        const blockCode = this.visit(namedBlock);
+                        if (blockCode) this.output += blockCode;
                         this.indentLevel--;
-                        this.output += this.indent() + '});\n';
+                        this.output += this.indent() + `} catch (const Horizon::System::StateChangeException& e) { goto _dispatch_${namedBlock.name}; }\n`;
+                        this.indentLevel--;
+                        this.output += this.indent() + '}); }\n';
+                        this._currentThreadName = oldThreadName;
                     }
                 } else {
                     const hasStates = stmt.body.some(s => s.type === 'NamedBlockDeclaration');
@@ -745,15 +815,13 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                             }
                         }
                         for (const state of stmt.body.filter(s => s.type === 'NamedBlockDeclaration')) {
-                            const prefix = (this._inBehavior) ? '_self_ptr' : 'this';
-                            this.output += this.indent() + `_state_${state.name}: { if (${prefix}->_is_killed) return; \n`;
-                            this.indentLevel++;
-                            const bodyCode = this.visit(state.body);
-                            if (bodyCode) this.output += bodyCode;
-                            this.indentLevel--;
-                            this.output += this.indent() + '}\n';
+                            const code = this.visit(state);
+                            if (code) this.output += code;
                         }
                     } else {
+                        const prefix = (this._inBehavior) ? '_self_ptr' : 'this';
+                        this.output += this.indent() + `try {\n`;
+                        this.indentLevel++;
                         for (const bodyStmt of stmt.body) {
                             const code = this.visit(bodyStmt);
                             if (code) {
@@ -761,6 +829,8 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                                 this.output += (trimmed.startsWith('    ') ? '' : this.indent()) + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
                             }
                         }
+                        this.indentLevel--;
+                        this.output += this.indent() + `} catch (const Horizon::System::StateChangeException& e) { }\n`;
                     }
                 }
             } else if (stmt.type !== 'VariableDeclaration' && stmt.type !== 'UnitDeclaration' && stmt.type !== 'ImportDeclaration' && stmt.type !== 'MethodDeclaration' && stmt.type !== 'ConstructorDeclaration') {

@@ -1,0 +1,64 @@
+from Horizon.System import IO
+
+unit Main {
+    behavior {
+        IO.Console.Log("Testing Exceptions...", color=IO.Console.Colors.Green)
+        
+        {
+            IO.Console.Log("Inside try block")
+            throw new ValueError("Oops, something went wrong!")
+        }.onException(e: ValueError) {
+            IO.Console.Log($"Caught expected ValueError: {e.get_message()}", color=IO.Console.Colors.Orange)
+        }.onException(e: Exception) {
+            IO.Console.Log($"Caught generic Exception: {e.get_message()}", color=IO.Console.Colors.Red)
+        }.finally() {
+            IO.Console.Log("Cleanup in finally block")
+        }
+        
+        IO.Console.Log("Testing nested exceptions...")
+        
+        {
+            {
+                throw new RuntimeException("Nested error")
+            }.onException(e: ValueError) {
+                IO.Console.Log("This should NOT be caught here")
+            }
+        }.onException(e: Exception) {
+            IO.Console.Log($"Caught nested exception in outer block: {e.get_message()}", color=IO.Console.Colors.Cyan)
+        }
+
+        IO.Console.Log("Testing Division by Zero...")
+        {
+            let a = 10
+            let b = 0
+            let c = a / b
+        }.onException(e: ArithmeticException) {
+            IO.Console.Log($"Caught expected ArithmeticException: {e.get_message()}", color=IO.Console.Colors.Purple)
+        }
+
+        IO.Console.Log("Testing Null Reference Access...")
+        {
+            let mut s: Main = null
+            s.dispatchNotify("test", "payload")
+        }.onException(e: NullReferenceException) {
+            IO.Console.Log($"Caught expected NullReferenceException: {e.get_message()}", color=IO.Console.Colors.Grey)
+        }
+
+        IO.Console.Log("Testing Finally with UNCAUGHT exception...")
+        {
+            {
+                {
+                    throw new RuntimeException("This will not be caught locally")
+                }.finally() {
+                    IO.Console.Log("FINALLY block executed for uncaught exception", color=IO.Console.Colors.Green)
+                }
+            }.onException(e: ValueError) {
+                 IO.Console.Log("Should NOT be caught here")
+            }
+        }.onException(e: RuntimeException) {
+            IO.Console.Log($"Caught at top level: {e.get_message()}")
+        }
+        
+        IO.Console.Log("Tests Completed Successfully!", color=IO.Console.Colors.Green)
+    }
+}

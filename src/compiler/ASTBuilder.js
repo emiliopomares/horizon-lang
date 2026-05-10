@@ -6,6 +6,35 @@ import * as AST from './ast.js';
 
 class ASTBuilder extends HorizonParserVisitor {
     
+    _attachLoc(node, ctxOrToken) {
+        if (!node || !ctxOrToken) return node;
+        if (typeof node !== 'object' || Array.isArray(node)) return node;
+        
+        let line, column;
+        if (ctxOrToken.start) {
+            line = ctxOrToken.start.line;
+            column = ctxOrToken.start.column;
+        } else if (ctxOrToken.symbol) {
+            line = ctxOrToken.symbol.line;
+            column = ctxOrToken.symbol.column;
+        } else if (ctxOrToken.line != null) {
+            line = ctxOrToken.line;
+            column = ctxOrToken.column;
+        }
+
+        if (line != null) {
+            node.line = line;
+            node.column = column;
+        }
+        return node;
+    }
+
+    visit(ctx) {
+        if (!ctx) return null;
+        const node = super.visit(ctx);
+        return this._attachLoc(node, ctx);
+    }
+
     visitProgram(ctx) {
         const metadata = ctx.metaBlock() ? this.visit(ctx.metaBlock()) : null;
         const statements = ctx.statement() ? ctx.statement().map(stmt => this.visit(stmt)) : [];
@@ -512,9 +541,9 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitQualifiedName(ctx) {
         const idents = ctx.IDENT();
-        let expr = AST.Identifier(idents[0].getText());
+        let expr = this._attachLoc(AST.Identifier(idents[0].getText()), idents[0]);
         for (let i = 1; i < idents.length; i++) {
-            expr = AST.MemberAccess(expr, idents[i].getText());
+            expr = this._attachLoc(AST.MemberAccess(expr, idents[i].getText()), idents[i]);
         }
         return expr;
     }

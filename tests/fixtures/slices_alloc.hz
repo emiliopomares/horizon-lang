@@ -1,0 +1,32 @@
+from Horizon.System import IO
+
+unit Main {
+    behavior {
+        IO.Console.Log("Testing Preallocation...", color=IO.Console.Colors.Green)
+        let a: [int32] = [int32].alloc(10)
+        IO.Console.Log($"Allocated list size: {a.length}")
+        
+        for (let mut i: int32 = 0; i < 10; i++) {
+            a[i] = i * 10
+        }
+        IO.Console.Log($"List content: {a}")
+        
+        IO.Console.Log("Testing Slices...", color=IO.Console.Colors.Green)
+        let b = a[1:4]
+        IO.Console.Log($"a[1:4] = {b}")
+        
+        let c = a[:3]
+        IO.Console.Log($"a[:3] = {c}")
+        
+        let d = a[7:]
+        IO.Console.Log($"a[7:] = {d}")
+        
+        let e = a[::2]
+        IO.Console.Log($"a[::2] = {e}")
+        
+        let f = a[::-1]
+        IO.Console.Log($"a[::-1] = {f}")
+        
+        IO.Console.Log("Tests Completed Successfully!", color=IO.Console.Colors.Green)
+    }
+}
