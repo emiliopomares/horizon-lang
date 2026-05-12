@@ -22,7 +22,7 @@ unit Poller {
 p:Poller = new Poller()
 
 IO.Console.Log("Polling unit started. Press any key to stop...")
-key:char = IO.ReadKey()
+key:char .= IO.ReadKey()
 IO.Console.Log($"Stopping... key pressed: {key}")
 p.kill()
 IO.Console.Log("Poller stopped. Test finished.")

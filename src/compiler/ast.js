@@ -292,6 +292,26 @@ const FunctionType = (paramTypes, returnType) => ({
     returnType
 });
 
+// ─── Tuples ──────────────────────────────────────────────────────────
+
+// Tuple type: (int32, string, bool)
+const TupleType = (elements) => ({ type: 'TupleType', elements });
+
+// Tuple literal: (a, b, c)
+const TupleLiteral = (elements) => ({ type: 'TupleLiteral', elements });
+
+// Destructuring declaration: let (a, b) = expr
+const DestructuringDeclaration = (names, value, mutable = false) => ({ type: 'DestructuringDeclaration', names, value, mutable });
+
+// ─── Async Composition ───────────────────────────────────────────────
+
+// Async join: .= f1 && f2  →  resolves when ALL complete, returns tuple
+const AsyncJoinExpression = (operands) => ({ type: 'AsyncJoinExpression', operands });
+
+// Async race: .= f1 || f2  →  resolves when ANY completes, returns first result
+const AsyncRaceExpression = (operands) => ({ type: 'AsyncRaceExpression', operands });
+
+
 export {
     Program,
     VariableDeclaration,
@@ -345,5 +365,10 @@ export {
     VoidLiteral,
     LambdaExpression,
     FunctionType,
-    StructDeclaration
+    StructDeclaration,
+    TupleType,
+    TupleLiteral,
+    DestructuringDeclaration,
+    AsyncJoinExpression,
+    AsyncRaceExpression
 };

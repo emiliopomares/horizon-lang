@@ -258,7 +258,7 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitNamedBlockDecl(ctx) {
         const name = ctx.IDENT().getText();
-        const isExclusive = ctx.EXCLUSIVE() != null;
+        const isExclusive = ctx.EXCLUSIVE() != null || ctx.PARALLEL() != null;
         const stmts = ctx.behaviorStmt().map(s => this.visit(s)).filter(Boolean);
         return AST.NamedBlockDeclaration(name, isExclusive, stmts);
     }
@@ -564,6 +564,23 @@ class ASTBuilder extends HorizonParserVisitor {
         const callee = this.visit(ctx.expression());
         const argsCtx = ctx.argumentList();
         const args = argsCtx ? this.visit(argsCtx) : [];
+
+        // Detect destructuring from preprocessor: __horizon_destruct([a, b], expr)
+        const calleeName = callee.name || (callee.type === 'Identifier' ? callee.name : null);
+        if (calleeName === '__horizon_destruct' || calleeName === '__horizon_destruct_mut') {
+            const mutable = calleeName === '__horizon_destruct_mut';
+            // args[0] is the ListLiteral of names, args[1] is the value expression
+            const namesArg = args[0]?.value ?? args[0];
+            const valueArg = args[1]?.value ?? args[1];
+            const names = (namesArg?.elements || []).map(e => e.name || e);
+            // The value may be a BinaryExpression (&&/||) with AwaitExpression arms due to
+            // grammar precedence. Lift it into AsyncJoinExpression/AsyncRaceExpression.
+            const liftedValue = this._liftFutureComposition(valueArg);
+            // Wrap in AwaitExpression so CppEmitter handles the state-change check
+            const wrappedValue = (liftedValue !== valueArg) ? AST.AwaitExpression(liftedValue) : liftedValue;
+            return AST.DestructuringDeclaration(names, wrappedValue, mutable);
+        }
+
         return AST.FunctionCall(callee, args);
     }
 
@@ -600,12 +617,63 @@ class ASTBuilder extends HorizonParserVisitor {
         return { name: null, value: expr };
     }
 
+    /**
+     * Post-processes an expression that appears as the operand of `.=` or a
+     * `let (a,b) = .=` destructuring.
+     *
+     * Due to grammar precedence, `.= f1 && f2` parses as:
+     *   LogicalAndExpr( AwaitAssignExpr(f1), f2 )
+     * not as:
+     *   AwaitAssignExpr( LogicalAndExpr(f1, f2) )
+     *
+     * This function handles both cases:
+     *   - When called from visitAwaitAssignExpr, inner is already built (f1 && f2 is the inner)
+     *   - When called on the outer LogicalAndExpr, we unwrap AwaitExpression wrappers from each arm
+     *
+     * Returns AsyncJoinExpression, AsyncRaceExpression, or the original expr unchanged.
+     */
+    _liftFutureComposition(expr) {
+        if (!expr) return expr;
+
+        if (expr.type === 'BinaryExpression' && expr.operator === '&&') {
+            const operands = this._flattenBinary('&&', expr).map(o => this._unwrapAwait(o));
+            return AST.AsyncJoinExpression(operands.map(o => this._liftFutureComposition(o)));
+        }
+
+        if (expr.type === 'BinaryExpression' && expr.operator === '||') {
+            const operands = this._flattenBinary('||', expr).map(o => this._unwrapAwait(o));
+            return AST.AsyncRaceExpression(operands.map(o => this._liftFutureComposition(o)));
+        }
+
+        return expr;
+    }
+
+    /**
+     * If node is an AwaitExpression, unwrap it (the inner expression is the actual future).
+     * This is needed because `.= f` has higher precedence than `&&`, so `.= f1 && f2`
+     * parses with the `.= f1` becoming AwaitExpression(f1) before the && is processed.
+     */
+    _unwrapAwait(node) {
+        if (node && node.type === 'AwaitExpression') return node.expression;
+        return node;
+    }
+
+    /** Flatten a left-associative binary chain into an array of operands. */
+    _flattenBinary(op, expr) {
+        if (expr.type === 'BinaryExpression' && expr.operator === op) {
+            return [...this._flattenBinary(op, expr.left), expr.right];
+        }
+        return [expr];
+    }
+
     visitAwaitExpr(ctx) {
-        return AST.AwaitExpression(this.visit(ctx.expression()));
+        const inner = this.visit(ctx.expression());
+        return AST.AwaitExpression(this._liftFutureComposition(inner));
     }
 
     visitAwaitAssignExpr(ctx) {
-        return AST.AwaitExpression(this.visit(ctx.expression()));
+        const inner = this.visit(ctx.expression());
+        return AST.AwaitExpression(this._liftFutureComposition(inner));
     }
 
     visitAwaitParallelExpr(ctx) {

@@ -293,6 +293,14 @@ namespace Horizon {
             };
         }
 
+        template<typename T, typename U, typename S>
+        T await_future(T&& val, U* unit, const S& requested_state) {
+            if (unit->_is_killed || !requested_state.empty()) {
+                throw StateChangeException();
+            }
+            return std::forward<T>(val);
+        }
+
         template<typename U, typename S>
         void await_future(Async::DelayFuture f, U* unit, const S& requested_state) {
             auto start = std::chrono::steady_clock::now();
@@ -309,6 +317,102 @@ namespace Horizon {
             }
             if (unit->_is_killed || !requested_state.empty()) {
                 throw StateChangeException();
+            }
+        }
+
+        // ─── Async Join (&&) ────────────────────────────────────────────────────
+        // Polls all futures concurrently until ALL are ready, then returns a tuple.
+        // Respects unit kill/state-change interrupts.
+
+        namespace _detail {
+            // Check if all futures in a tuple are ready
+            template<typename Tuple, std::size_t... I>
+            bool all_ready(Tuple& futs, std::index_sequence<I...>) {
+                return (... && (std::get<I>(futs).wait_for(std::chrono::milliseconds(0)) == std::future_status::ready));
+            }
+
+            // Collect results from all futures into a tuple.
+            // Void futures become VoidResult{} in the tuple.
+            struct VoidResult {};
+
+            template<typename F>
+            auto get_one(F& f) {
+                using T = decltype(f.get());
+                if constexpr (std::is_void_v<T>) {
+                    f.get();
+                    return VoidResult{};
+                } else {
+                    return f.get();
+                }
+            }
+
+            template<typename Tuple, std::size_t... I>
+            auto collect_results(Tuple& futs, std::index_sequence<I...>) {
+                return std::make_tuple(get_one(std::get<I>(futs))...);
+            }
+
+            // Check if any future in a tuple is ready, return its index (-1 if none)
+            template<typename Tuple, std::size_t... I>
+            int any_ready(Tuple& futs, std::index_sequence<I...>) {
+                int idx = -1;
+                bool found = false;
+                (((!found && std::get<I>(futs).wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+                    ? (idx = (int)I, found = true, true) : false), ...);
+                return idx;
+            }
+        }
+
+        // ─── Async Composition Helpers ───────────────────────────────────────────
+        // Helper: convert any awaitable to a std::future<R>.
+        // For std::future<R>, moves it as-is.
+        // For DelayFuture and other types with .get(), wraps them in std::async.
+
+        template<typename F>
+        auto _to_future(F&& f) {
+            if constexpr (std::is_same_v<std::decay_t<F>, Async::DelayFuture>) {
+                // Wrap DelayFuture in an async thread
+                Async::DelayFuture df = f;
+                return std::async(std::launch::async, [df]() mutable { df.get(); });
+            } else {
+                return std::move(f);
+            }
+        }
+
+        // await_join: start ALL futures concurrently, wait until ALL complete, return std::tuple of results.
+        template<typename U, typename S, typename... Futures>
+        auto await_join(U* unit, const S& requested_state, Futures&&... futures) {
+            // Convert all operands to std::future
+            auto futs = std::make_tuple(_to_future(std::forward<Futures>(futures))...);
+            constexpr auto N = sizeof...(Futures);
+            while (true) {
+                if (unit->_is_killed || !requested_state.empty()) throw StateChangeException();
+                if (_detail::all_ready(futs, std::make_index_sequence<N>{})) {
+                    return _detail::collect_results(futs, std::make_index_sequence<N>{});
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+
+        // await_race: start ALL futures concurrently, return the result of whichever finishes first.
+        // All futures must yield the same type T.
+        template<typename U, typename S, typename F, typename... Rest>
+        auto await_race(U* unit, const S& requested_state, F&& first, Rest&&... rest) {
+            auto futs = std::make_tuple(_to_future(std::forward<F>(first)), _to_future(std::forward<Rest>(rest))...);
+            constexpr auto N = 1 + sizeof...(Rest);
+            while (true) {
+                if (unit->_is_killed || !requested_state.empty()) throw StateChangeException();
+                int idx = _detail::any_ready(futs, std::make_index_sequence<N>{});
+                if (idx >= 0) {
+                    std::optional<decltype(std::get<0>(futs).get())> result;
+                    std::size_t i = 0;
+                    auto try_get = [&](auto& f) {
+                        if ((int)i == idx) result = f.get();
+                        ++i;
+                    };
+                    std::apply([&](auto&... fs) { (try_get(fs), ...); }, futs);
+                    return *result;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
         }
 
@@ -387,28 +491,6 @@ namespace Horizon {
                 _is_killed = true; 
                 _interrupt_ctx.interrupt_all(); 
                 Registry::get().unregisterInstance(this); 
-                
-                while (true) {
-                    std::thread t;
-                    bool should_detach = false;
-                    {
-                        std::lock_guard<std::mutex> lock(_threads_mtx);
-                        auto self_id = std::this_thread::get_id();
-                        auto it = std::find_if(_threads.begin(), _threads.end(), [self_id](auto& thread){ 
-                            return thread.joinable(); 
-                        });
-                        if (it == _threads.end()) break;
-                        if (it->get_id() == self_id) {
-                            should_detach = true;
-                        }
-                        t = std::move(*it);
-                        _threads.erase(it);
-                    }
-                    if (t.joinable()) {
-                        if (should_detach) t.detach();
-                        else t.join();
-                    }
-                }
             }
         }
 
@@ -558,31 +640,19 @@ namespace Horizon {
                 }
             }
             inline std::future<char> ReadKey() {
-                auto promise = std::make_shared<std::promise<char>>();
-                auto future = promise->get_future();
-                auto unit = Distributed::current_unit;
-                std::thread([promise, unit]() {
+                auto prom = std::make_shared<std::promise<char>>();
+                std::thread([prom]() {
                     struct termios oldt, newt;
+                    char ch;
                     tcgetattr(STDIN_FILENO, &oldt);
                     newt = oldt;
                     newt.c_lflag &= ~(ICANON | ECHO);
                     tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-                    char c = 0;
-                    struct pollfd fds[1];
-                    fds[0].fd = STDIN_FILENO;
-                    fds[0].events = POLLIN;
-                    while (true) {
-                        if (unit && unit->_is_killed) break;
-                        int ret = poll(fds, 1, 50);
-                        if (ret > 0 && (fds[0].revents & POLLIN)) {
-                            if (read(STDIN_FILENO, &c, 1) < 0) c = 0;
-                            break;
-                        }
-                    }
+                    ch = getchar();
                     tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
-                    promise->set_value(c);
+                    prom->set_value(ch);
                 }).detach();
-                return future;
+                return prom->get_future();
             }
         }
 

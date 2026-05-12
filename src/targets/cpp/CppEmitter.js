@@ -8,7 +8,9 @@ export class CppEmitter {
         this.currentUnitName = '';
         this.metaOverrides = metaOverrides;
         this.metadata = {};
-        this.systemSymbolMap = new Map();
+        this.systemSymbolMap = new Map([
+            ['__horizon_exception_engine', 'Horizon::System::__horizon_exception_engine']
+        ]);
         this.structNames = new Set();
         this.unitNames = new Set();
         this._memberVars = new Set();
@@ -85,11 +87,13 @@ export class CppEmitter {
             }
             if (t.startsWith('outlet ')) return `Horizon::System::Dataflow::Outlet<${this.mapType(t.slice(7).trim())}>`;
             if (t.startsWith('inlet ')) return `Horizon::System::Dataflow::Inlet<${this.mapType(t.slice(6).trim())}>`;
-            if (t === 'int32' || t === 'Int') return 'int32_t';
-            if (t === 'float32' || t === 'Float') return 'float';
+            if (t === 'int32' || t === 'Int32' || t === 'int') return 'int32_t';
+            if (t === 'float32' || t === 'Float32' || t === 'float') return 'float';
             if (t === 'string' || t === 'String') return 'std::string';
             if (t === 'bool' || t === 'Bool') return 'bool';
             if (t === 'void') return 'Horizon::System::Signal';
+            if (t === 'Exception') return 'Horizon::System::Exception';
+            if (t === 'ValueError' || t === 'RuntimeException' || t === 'ArithmeticException' || t === 'NullReferenceException') return 'Horizon::System::Exception';
             if (this.structNames.has(t)) return t;
             if (this.unitNames.has(t)) return t + '*';
             if (t === 'Camera') return 'Horizon::System::Devices::Camera*';
@@ -126,20 +130,24 @@ export class CppEmitter {
             const innerStr = (inner === 'void' || (inner && inner.type === 'VoidType')) ? 'void' : this.mapType(inner);
             return `std::future<${innerStr}>`;
         }
+        if (t.type === 'TupleType') {
+            const elements = t.elements.map(e => this.mapType(e)).join(', ');
+            return `std::tuple<${elements}>`;
+        }
         if (t.type === 'FunctionType') {
             const paramTypes = t.paramTypes.map(p => this.mapType(p)).join(', ');
             const retType = (t.returnType === 'void' || (t.returnType && t.returnType.type === 'VoidType')) ? 'void' : this.mapType(t.returnType);
             return `std::function<${retType}(${paramTypes})>`;
         }
         if (t.type === 'NamedType') {
-console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.name));
             const base = t.name;
             if (base === 'function') {
                 const args = (t.genericArgs || []).map(a => this.mapType(a));
                 return `std::function<void(${args.join(', ')})>`;
             }
             let mappedBase = base;
-            if (this.systemSymbolMap.has(base)) mappedBase = this.systemSymbolMap.get(base);
+            if (base === 'Exception') mappedBase = 'Horizon::System::Exception';
+            else if (this.systemSymbolMap.has(base)) mappedBase = this.systemSymbolMap.get(base);
             if (t.genericArgs && t.genericArgs.length > 0) {
                 const args = t.genericArgs.map(a => this.mapType(a)).join(', ');
                 if (this.unitNames.has(base) || this.unitNames.has(mappedBase)) return `${mappedBase}<${args}>*`;
@@ -152,6 +160,30 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             return mappedBase;
         }
         return 'void';
+    }
+
+    /**
+     * Emit an operand for await_join/await_race.
+     * If the operand is itself a join/race expression (nested grouping), wrap it in
+     * std::async so it becomes a proper future before being passed to the outer operator.
+     */
+    _emitAsyncOperand(op) {
+        if (op.type === 'AsyncJoinExpression') {
+            // Wrap the inner join in a std::async lambda → produces Future<tuple<...>>
+            const threadName = this._currentThreadName;
+            const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+            const reqState = threadName ? `${prefix}->_requested_state_${threadName}` : `std::string("")`;
+            const innerParts = op.operands.map(o => this._emitAsyncOperand(o));
+            return `std::async(std::launch::async, [&](){ return Horizon::System::await_join(${prefix}, ${reqState}, ${innerParts.join(', ')}); })`;
+        }
+        if (op.type === 'AsyncRaceExpression') {
+            const threadName = this._currentThreadName;
+            const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+            const reqState = threadName ? `${prefix}->_requested_state_${threadName}` : `std::string("")`;
+            const innerParts = op.operands.map(o => this._emitAsyncOperand(o));
+            return `std::async(std::launch::async, [&](){ return Horizon::System::await_race(${prefix}, ${reqState}, ${innerParts.join(', ')}); })`;
+        }
+        return this.visit(op);
     }
 
     visit(node) {
@@ -206,6 +238,8 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     const mainUnit = { type: 'UnitDeclaration', name: 'Main', body: [...synthesizedMembers, ...mainStmts], _waitVars: unitVarNames };
                     this.visit(mainUnit);
                     this.output += '\nint main() {\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n';
+                } else {
+                    this.output += '\nint main() { return 0; }\n';
                 }
                 break;
             }
@@ -313,6 +347,7 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 for (const m of methods) {
                     const params = (m.parameters || []).map(p => `${this.mapType(p.varType || p.type)} ${p.name}`).join(', ');
                     const retType = this.mapType(m.returnType);
+                    this.currentReturnType = retType;
                     const overrideKeyword = m.override ? ' override' : '';
                     this.output += `    ${retType} ${m.name}(${params})${overrideKeyword} {\n`;
                     this.indentLevel++;
@@ -323,6 +358,7 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     }
                     this.indentLevel--;
                     this.output += '    }\n';
+                    this.currentReturnType = null;
                 }
 
                 if (ctorDecl) {
@@ -349,16 +385,18 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     this.currentCtorParams = null;
                 }
                 
-                const defaultInit = (baseClasses.length > 0) ? `: ${baseClasses[0]}("Unknown")` : ': BaseUnit("' + node.name + '")';
-                this.output += `    ${node.name}() ${defaultInit} {\n`;
-                for (const p of props.filter(p => p.value)) {
-                    const valCode = this.visit(p.value);
-                    let typeStr = this.mapType(p.varType || p.type);
-                    if ((typeStr.includes('Outlet') || typeStr.includes('Inlet')) && valCode === '{}') continue;
-                    this.output += `        this->${p.name} = ${valCode}${valCode.endsWith(';') ? '' : ';'}\n`;
+                if (!ctorDecl) {
+                    const defaultInit = (baseClasses.length > 0) ? `: ${baseClasses[0]}("Unknown")` : ': BaseUnit("' + node.name + '")';
+                    this.output += `    ${node.name}() ${defaultInit} {\n`;
+                    for (const p of props.filter(p => p.value)) {
+                        const valCode = this.visit(p.value);
+                        let typeStr = this.mapType(p.varType || p.type);
+                        if ((typeStr.includes('Outlet') || typeStr.includes('Inlet')) && valCode === '{}') continue;
+                        this.output += `        this->${p.name} = ${valCode}${valCode.endsWith(';') ? '' : ';'}\n`;
+                    }
+                    this.output += '        Horizon::System::Distributed::Registry::get().registerInstance(this);\n';
+                    this.output += '    }\n';
                 }
-                this.output += '        Horizon::System::Distributed::Registry::get().registerInstance(this);\n';
-                this.output += '    }\n';
                 this._currentUnitHasConstructor = !!ctorDecl;
                 this.output += `    ${node.name}* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<${node.name}*>(this), this]() mutable {\n`;
                 this.output += '        Horizon::System::Distributed::current_unit = _self_ptr;\n';
@@ -608,7 +646,7 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 const params = (node.parameters || []).map(p => `${this.mapType(p.varType || p.type)} ${p.name}`).join(', ');
                 const returnType = node.returnType ? this.mapType(node.returnType) : null;
                 const returnTypeStr = returnType ? ` -> ${returnType}` : "";
-                let code = `([=](${params})${returnTypeStr} {\n`;
+                let code = `([=, this](${params})${returnTypeStr} {\n`;
                 this.indentLevel++; code += this.visit(node.body); 
                 if (returnType && returnType !== 'void') code += this.indent() + 'return {};\n';
                 this.indentLevel--;
@@ -619,19 +657,53 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
             case 'AwaitExpression': {
                 const threadName = this._currentThreadName;
                 const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
-                const expr = this.visit(node.expression);
+                const inner = node.expression;
+
+                // If inner is already a composition node, delegate to it directly
+                if (inner.type === 'AsyncJoinExpression' || inner.type === 'AsyncRaceExpression') {
+                    return this.visit(inner);
+                }
+
+                const expr = this.visit(inner);
                 if (threadName || this._inBehavior) {
                     const reqState = threadName ? `${prefix}->_requested_state_${threadName}` : `std::string("")`;
                     return `Horizon::System::await_future(${expr}, ${prefix}, ${reqState})`;
                 }
                 return `(${expr}).get()`;
             }
+            case 'AsyncJoinExpression': {
+                const threadName = this._currentThreadName;
+                const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                const reqState = threadName ? `${prefix}->_requested_state_${threadName}` : `std::string("")`;
+                const parts = node.operands.map(op => this._emitAsyncOperand(op));
+                return `Horizon::System::await_join(${prefix}, ${reqState}, ${parts.join(', ')})`;
+            }
+            case 'AsyncRaceExpression': {
+                const threadName = this._currentThreadName;
+                const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                const reqState = threadName ? `${prefix}->_requested_state_${threadName}` : `std::string("")`;
+                const parts = node.operands.map(op => this._emitAsyncOperand(op));
+                return `Horizon::System::await_race(${prefix}, ${reqState}, ${parts.join(', ')})`;
+            }
+            case 'TupleLiteral': {
+                const elems = node.elements.map(e => this.visit(e)).join(', ');
+                return `std::make_tuple(${elems})`;
+            }
+            case 'DestructuringDeclaration': {
+                // Emit C++17 structured bindings: auto [a, b] = expr;
+                const valueCode = this.visit(node.value);
+                const names = node.names.join(', ');
+                const qualifier = node.mutable ? 'auto' : 'const auto';
+                // Register names as declared
+                for (const n of node.names) this.declaredVars.add(n);
+                return `${qualifier} [${names}] = ${valueCode};`;
+            }
             case 'NotifyStatement': {
                 const notifyTarget = this.visit(node.object);
                 const rawNotifyArg = (node.args || [])[0];
                 const notifyArg = rawNotifyArg ? this._serializeAsString(rawNotifyArg.value ?? rawNotifyArg) : '""';
                 const thisStr = notifyTarget.startsWith('this->') ? 'this' : '';
-                const captureList = thisStr ? `[=, ${thisStr}]` : '[=]';
+                const captureList = thisStr ? `[=, ${thisStr}]` : '[=, this]';
                 return `{ auto _nt = ${notifyTarget}; if (_nt) std::thread(${captureList}() mutable { _nt->dispatchNotify("${node.method}", ${notifyArg}); }).detach(); }`;
             }
             case 'ReturnStatement': {
@@ -682,14 +754,18 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                 const methodName = node.method;
                 const rawArg = (node.args || [])[0];
                 const broadcastArg = rawArg ? this._serializeAsString(rawArg.value ?? rawArg) : '""';
-                return `{ auto& _reg = Horizon::System::Distributed::Registry::get(); std::lock_guard<std::mutex> _lock(_reg.mtx); for (auto& [_k, _bu] : _reg.instances) { if (_bu && _bu->unitName == "${unitTypeName}") { auto _bu_copy = _bu; std::thread([=]() mutable { _bu_copy->dispatchNotify("${methodName}", ${broadcastArg}); }).detach(); } } }`;
+                return `{ auto& _reg = Horizon::System::Distributed::Registry::get(); std::lock_guard<std::mutex> _lock(_reg.mtx); for (auto& [_k, _bu] : _reg.instances) { if (_bu && _bu->unitName == "${unitTypeName}") { auto _bu_copy = _bu; std::thread([=, this]() mutable { _bu_copy->dispatchNotify("${methodName}", ${broadcastArg}); }).detach(); } } }`;
             }
             case 'GotoStatement': {
                 const label = node.resolvedStateName;
                 if (!label) return `/* unresolved goto ${node.target} */`;
                 if (node.resolvedThreadName && node.resolvedThreadName !== this._currentThreadName) {
                     const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
-                    return `${prefix}->_requested_state_${node.resolvedThreadName} = "${label}"; ${prefix}->_interrupt_ctx.interrupt_all(); return;`;
+                    let ret = 'return;';
+                    if (this._inBehavior !== true && this.currentReturnType !== 'void') {
+                        ret = 'return {};';
+                    }
+                    return `${prefix}->_requested_state_${node.resolvedThreadName} = "${label}"; ${prefix}->_interrupt_ctx.interrupt_all(); ${ret}`;
                 }
                 return `goto _state_${label};`;
             }
@@ -716,7 +792,13 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     }
                 } else {
                     const bodyCode = this.visit(node.body);
-                    if (bodyCode) code += bodyCode;
+                    if (bodyCode) {
+                        code += this.indent() + '{\n';
+                        this.indentLevel++;
+                        code += bodyCode;
+                        this.indentLevel--;
+                        code += this.indent() + '}\n';
+                    }
                 }
 
                 // If this is a state in a behavior, and it doesn't end in a jump,
@@ -846,10 +928,6 @@ console.log("MAPPING NAMED TYPE:", t.name, "HAS UNIT:", this.unitNames.has(t.nam
                     this.output += (trimmed.startsWith('    ') ? '' : this.indent()) + trimmed + (trimmed.endsWith(';') || this._isBlockEnd(trimmed) ? '' : ';') + '\n';
                 }
             }
-        }
-        for (const varName of waitVars) {
-            const prefix = (this._inBehavior) ? '_self_ptr' : 'this';
-            this.output += this.indent() + `if (${prefix}->${varName}) { ${prefix}->${varName}->wait(); ${prefix}->${varName}->kill(); }\n`;
         }
         this._inBehavior = oldInBehavior;
     }

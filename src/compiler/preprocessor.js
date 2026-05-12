@@ -172,8 +172,28 @@ function expandExceptions(content) {
 }
 
 /**
- * Apply all preprocessor transforms to source code.
+/**
+ * Expand tuple destructuring:
+ *   `let (a, b) = expr`   →  `let __destruct_mut_0 = (a, b); let __destruct_val_0 = expr`
+ * We use a special prefix __horizon_destruct(names)(expr) that ASTBuilder will convert
+ * to a DestructuringDeclaration node.
+ *
+ *   let (a, b, c) = expr   becomes:
+ *   __horizon_destruct([a,b,c], expr)
+ *
+ *   let mut (a, b) = expr  becomes:
+ *   __horizon_destruct_mut([a,b], expr)
  */
+function expandDestructuring(source) {
+    // Match: let [mut] (name, name, ...) = rest-of-line
+    const pattern = /^(\s*)let\s+(mut\s+)?\(([^)]+)\)\s*=\s*(.+)$/gm;
+    return source.replace(pattern, (match, indent, mutKw, nameList, rhs) => {
+        const names = nameList.split(',').map(n => n.trim()).join(', ');
+        const keyword = mutKw ? '__horizon_destruct_mut' : '__horizon_destruct';
+        return `${indent}${keyword}([${names}], ${rhs.trim()})`;
+    });
+}
+
 function preprocess(source) {
     // Hide strings to avoid accidental transforms inside literals
     const strings = [];
@@ -194,6 +214,7 @@ function preprocess(source) {
     result = expandGuardGoto(result);
     result = expandSlices(result);
     result = expandAlloc(result);
+    result = expandDestructuring(result);
     
     // Restore strings
     result = result.replace(/__HORIZON_STR_(\d+)__/g, (match, index) => {

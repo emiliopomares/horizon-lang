@@ -29,10 +29,6 @@ struct TestUnit : public Horizon::System::Distributed::BaseUnit {
         this->uuid = _uuid;
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    TestUnit() : BaseUnit("TestUnit") {
-        this->uuid = 0;
-        Horizon::System::Distributed::Registry::get().registerInstance(this);
-    }
     TestUnit* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<TestUnit*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
     { std::lock_guard<std::mutex> lock(_self_ptr->_threads_mtx); _self_ptr->_threads.emplace_back([_self_ptr, this]() {
@@ -52,16 +48,20 @@ struct TestUnit : public Horizon::System::Distributed::BaseUnit {
             goto _state_cycles_sleeping;
             _state_cycles_sleeping: ;
             if (_self_ptr->_is_killed) return;
+            {
             float sleepTime = Horizon::System::Random::Uniform(2.0f, 3.0f);
             _self_ptr->saySleeping();
             Horizon::System::await_future(Horizon::System::Async::delay(sleepTime), _self_ptr, _self_ptr->_requested_state_cycles);
             goto _state_cycles_awake;
+            }
             _state_cycles_awake: ;
             if (_self_ptr->_is_killed) return;
+            {
             float awakeTime = Horizon::System::Random::Uniform(2.0f, 3.0f);
             _self_ptr->sayAwake();
             Horizon::System::await_future(Horizon::System::Async::delay(awakeTime), _self_ptr, _self_ptr->_requested_state_cycles);
             goto _state_cycles_sleeping;
+            }
             while (!_self_ptr->_is_killed && _self_ptr->_requested_state_cycles.empty()) {
                 std::unique_lock<std::mutex> lock(_self_ptr->_interrupt_ctx.mtx);
                 _self_ptr->_interrupt_ctx.cv.wait(lock, [&](){ return _self_ptr->_is_killed || !_self_ptr->_requested_state_cycles.empty(); });
@@ -81,9 +81,11 @@ struct TestUnit : public Horizon::System::Distributed::BaseUnit {
             }
             _state_counter: ;
             if (_self_ptr->_is_killed) return;
+            {
             float totalRunTime = 30.0f;
             Horizon::System::await_future(Horizon::System::Async::delay(totalRunTime), _self_ptr, _self_ptr->_requested_state_counter);
             _self_ptr->kill();
+            }
             while (!_self_ptr->_is_killed && _self_ptr->_requested_state_counter.empty()) {
                 std::unique_lock<std::mutex> lock(_self_ptr->_interrupt_ctx.mtx);
                 _self_ptr->_interrupt_ctx.cv.wait(lock, [&](){ return _self_ptr->_is_killed || !_self_ptr->_requested_state_counter.empty(); });
@@ -116,8 +118,6 @@ struct Main : public Horizon::System::Distributed::BaseUnit {
     Horizon::System::await_future(Horizon::System::Async::delay(8.0f), _self_ptr, std::string(""));
     Horizon::System::IO::Console::Log(std::string("killing unit"));
     _self_ptr->a->kill();
-    if (_self_ptr->u) { _self_ptr->u->wait(); _self_ptr->u->kill(); }
-    if (_self_ptr->a) { _self_ptr->a->wait(); _self_ptr->a->kill(); }
         }); } return this; }
 };
 

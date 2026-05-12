@@ -85,7 +85,7 @@ behaviorStmt
     ;
 
 namedBlockDecl
-    : IDENT COLON (EXCLUSIVE COLON)? LBRACE nl* (behaviorStmt nl*)* RBRACE
+    : IDENT COLON (EXCLUSIVE | PARALLEL)? LBRACE nl* (behaviorStmt nl*)* RBRACE
     ;
 
 loopStmt

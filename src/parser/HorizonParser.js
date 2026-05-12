@@ -1522,13 +1522,12 @@ export default class HorizonParser extends antlr4.Parser {
 	        this.state = 378;
 	        this._errHandler.sync(this);
 	        _la = this._input.LA(1);
-	        if(_la===21) {
-	            this.state = 376;
-	            this.match(HorizonParser.EXCLUSIVE);
-	            this.state = 377;
-	            this.match(HorizonParser.COLON);
+	        if(_la===21 || _la===22) {
+	            this.consume();
+	            if (this._input.LA(1) === 83) {
+	                this.consume();
+	            }
 	        }
-
 	        this.state = 380;
 	        this.match(HorizonParser.LBRACE);
 	        this.state = 384;
@@ -5128,6 +5127,10 @@ class NamedBlockDeclContext extends antlr4.ParserRuleContext {
 
 	EXCLUSIVE() {
 	    return this.getToken(HorizonParser.EXCLUSIVE, 0);
+	};
+
+	PARALLEL() {
+	    return this.getToken(HorizonParser.PARALLEL, 0);
 	};
 
 	nl = function(i) {

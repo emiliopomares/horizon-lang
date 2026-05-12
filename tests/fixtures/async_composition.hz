@@ -1,0 +1,15 @@
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit Main {
+    behavior {
+        // Test 1: && Join — wait for two delays simultaneously
+        // Takes ~2s total instead of ~3s (1s + 2s sequential)
+        IO.Console.Log("=== Test 1: Async Join (&&) ===", color=IO.Console.Colors.Green)
+        IO.Console.Log("Starting 1s and 2s delays simultaneously...")
+        let (d1, d2) = .= Async.delay(1.0) && Async.delay(2.0)
+        IO.Console.Log("Both delays finished! (should have taken ~2s)", color=IO.Console.Colors.Cyan)
+
+        IO.Console.Log("All async composition tests passed!", color=IO.Console.Colors.Green)
+    }
+}
