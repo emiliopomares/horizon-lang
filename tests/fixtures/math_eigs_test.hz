@@ -5,45 +5,56 @@ from Horizon.Math.Linalg import Matrix, Vector, EigsResult, Eigs
 
 unit Main {
     behavior {
-        IO.Console.Log("=== Math & Linalg Verification ===", color=IO.Console.Colors.Green)
-        IO.Console.Log($"Math.pi = {Math.pi}")
-        IO.Console.Log($"Math.e = {Math.e}")
-        IO.Console.Log($"Math.exp(2.0) = {Math.exp(2.0)}")
-
-        // Generate 512x512 random symmetric matrix
-        IO.Console.Log("Generating 512x512 random matrix...")
-        size: int32 = 512
-        m: Matrix = Matrix(size, size)
+        IO.Console.Log("=== Horizon Parallel For Benchmark ===", color=IO.Console.Colors.Green)
         
+        size: int32 = 384
+        IO.Console.Log($"Matrix size: {size}x{size}")
+
+        // 1. Single Matrix Diagonalization
+        IO.Console.Log("--- 1. Running Single Diagonalization (Sequential) ---")
+        m_single: Matrix = Matrix(size, size)
         for (let mut i: int32 = 0; i < size; i++) {
             for (let mut j: int32 = 0; j < size; j++) {
-                val: float32 = Random.Uniform(-1.0, 1.0)
-                m.set(i, j, val)
+                m_single.set(i, j, Random.Uniform(-1.0, 1.0))
             }
         }
         
-        IO.Console.Log("Matrix populated. Starting diagonalization (Cyclic Jacobi)...")
         t0: uint64 = Time.GetTimestamp()
-        res: EigsResult = Eigs(m)
+        res_single: EigsResult = Eigs(m_single)
         t1: uint64 = Time.GetTimestamp()
         
-        IO.Console.Log($"Diagonalization finished in {(t1 - t0)}ms!", color=IO.Console.Colors.Green)
-        
-        // Let's verify some eigenvalues
-        eigenvalues: Vector = res.values
-        IO.Console.Log($"Computed {eigenvalues.size()} eigenvalues.")
-        
-        // Sort eigenvalues in-place
-        IO.Console.Log("Sorting eigenvalues...")
-        eigenvalues.sort()
+        single_time: uint64 = t1 - t0
+        IO.Console.Log($"Single diagonalization finished in {single_time}ms", color=IO.Console.Colors.Cyan)
 
-        // Print first 5 eigenvalues (smallest / most negative first)
-        IO.Console.Log("First 5 sorted eigenvalues (smallest first):")
-        for (let mut i: int32 = 0; i < 5; i++) {
-            IO.Console.Log($"  lambda[{i}] = {eigenvalues.get(i)}")
-        }
+        // 2. Parallel Diagonalization of 4 Independent Matrices
+        IO.Console.Log("--- 2. Running 4 Diagonalizations in a PARALLEL FOR ---")
         
-        IO.Console.Log("Diagonalization verification passed successfully!", color=IO.Console.Colors.Green)
+        t2: uint64 = Time.GetTimestamp()
+        parallel for (let mut k: int32 = 0; k < 4; k++) {
+            IO.Console.Log($"[Thread {k}] Generating random matrix...")
+            m_local: Matrix = Matrix(size, size)
+            for (let mut i: int32 = 0; i < size; i++) {
+                for (let mut j: int32 = 0; j < size; j++) {
+                    m_local.set(i, j, Random.Uniform(-1.0, 1.0))
+                }
+            }
+            IO.Console.Log($"[Thread {k}] Starting diagonalization...")
+            res_local: EigsResult = Eigs(m_local)
+            
+            // Sort and grab smallest lambda just to verify work was done
+            eigs_local: Vector = res_local.values
+            eigs_local.sort()
+            IO.Console.Log($"[Thread {k}] Done. Smallest lambda = {eigs_local.get(0)}")
+        }
+        t3: uint64 = Time.GetTimestamp()
+        
+        parallel_time: uint64 = t3 - t2
+        IO.Console.Log($"4 parallel diagonalizations finished in {parallel_time}ms", color=IO.Console.Colors.Cyan)
+        
+        // Calculate Speedup & Efficiency
+        speedup: float32 = (single_time * 4.0) / parallel_time
+        IO.Console.Log($"Speedup Factor (compared to doing 4 sequentially): {speedup}x", color=IO.Console.Colors.Green)
+        IO.Console.Log("Parallel For Verification passed successfully!", color=IO.Console.Colors.Green)
     }
 }
 

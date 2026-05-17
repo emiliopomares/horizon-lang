@@ -770,6 +770,25 @@ export class CppEmitter {
                     this.varTypeMap.set(node.id, elementType);
                 }
 
+                if (node.isParallel) {
+                    this.indentLevel++;
+                    const bodyCode = this.visit(node.body);
+                    this.indentLevel--;
+                    this.declaredVars = oldDeclared;
+                    return `{\n` +
+                           `${this.indent()}    std::vector<std::thread> _threads;\n` +
+                           `${this.indent()}    for (auto& ${node.id} : ${this.visit(node.iterable)}) {\n` +
+                           `${this.indent()}        _threads.emplace_back([&, &${node.id}_ref = ${node.id}]() {\n` +
+                           `${this.indent()}            auto& ${node.id} = ${node.id}_ref;\n` +
+                           `${bodyCode}` +
+                           `${this.indent()}        });\n` +
+                           `${this.indent()}    }\n` +
+                           `${this.indent()}    for (auto& _t : _threads) {\n` +
+                           `${this.indent()}        if (_t.joinable()) _t.join();\n` +
+                           `${this.indent()}    }\n` +
+                           `${this.indent()}}\n`;
+                }
+
                 let code = `for (auto& ${node.id} : ${this.visit(node.iterable)}) {\n`;
                 this.indentLevel++; code += this.visit(node.body); this.indentLevel--;
                 code += this.indent() + '}\n';
@@ -864,6 +883,30 @@ export class CppEmitter {
                 const bodyCode = this.visit(node.body);
                 this.indentLevel--;
                 this.declaredVars = oldDeclared;
+
+                if (node.isParallelRequested) {
+                    let loopVar = '';
+                    if (node.init) {
+                        if (node.init.type === 'VariableDeclaration') {
+                            loopVar = node.init.name;
+                        } else if (node.init.type === 'Assignment' && node.init.target.type === 'Identifier') {
+                            loopVar = node.init.target.name;
+                        }
+                    }
+                    const captureStr = loopVar ? `&, ${loopVar}` : '&';
+                    return `{\n` +
+                           `${this.indent()}    std::vector<std::thread> _threads;\n` +
+                           `${this.indent()}    for (${initCode}; ${condCode}; ${updateCode}) {\n` +
+                           `${this.indent()}        _threads.emplace_back([${captureStr}]() {\n` +
+                           `${bodyCode}` +
+                           `${this.indent()}        });\n` +
+                           `${this.indent()}    }\n` +
+                           `${this.indent()}    for (auto& _t : _threads) {\n` +
+                           `${this.indent()}        if (_t.joinable()) _t.join();\n` +
+                           `${this.indent()}    }\n` +
+                           `${this.indent()}}`;
+                }
+
                 return `for (${initCode}; ${condCode}; ${updateCode}) {\n${bodyCode}${this.indent()}}`;
             }
             case 'LoopStatement': {
