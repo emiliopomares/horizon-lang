@@ -66,6 +66,7 @@ namespace Horizon {
         void remove(const T& val) { auto it = std::find(this->begin(), this->end(), val); if (it != this->end()) this->erase(it); }
         void removeAt(size_t index) { if (index < this->size()) this->erase(this->begin() + index); }
         bool contains(const T& val) const { return std::find(this->begin(), this->end(), val) != this->end(); }
+        void sort() { std::sort(this->begin(), this->end()); }
 
         HorizonList<T> slice(int _start = -1000000, int _stop = -1000000, int step = 1) const {
             HorizonList<T> result;
@@ -131,6 +132,13 @@ namespace Horizon {
 
     namespace System {
         namespace Math {
+            static constexpr double pi = 3.14159265358979323846;
+            static constexpr double e = 2.71828182845904523536;
+
+            inline double exp(double x) {
+                return std::exp(x);
+            }
+
             template<typename T>
             struct Quaternion {
                 T w, x, y, z;
@@ -141,6 +149,175 @@ namespace Horizon {
                     return ss.str();
                 }
             };
+
+            namespace Linalg {
+                struct Vector {
+                    std::vector<double> data;
+
+                    Vector() = default;
+                    Vector(size_t size) : data(size, 0.0) {}
+                    Vector(std::initializer_list<double> list) : data(list) {}
+                    Vector(const std::vector<double>& v) : data(v) {}
+
+                    size_t size() const { return data.size(); }
+                    double get(size_t i) const { return data.at(i); }
+                    void set(size_t i, double val) { data.at(i) = val; }
+
+                    double& operator[](size_t i) { return data[i]; }
+                    const double& operator[](size_t i) const { return data[i]; }
+
+                    void sort() {
+                        std::sort(data.begin(), data.end());
+                    }
+
+                    std::string toString() const {
+                        std::stringstream ss;
+                        ss << "Vector[";
+                        for (size_t i = 0; i < data.size(); ++i) {
+                            ss << data[i] << (i + 1 == data.size() ? "" : ", ");
+                        }
+                        ss << "]";
+                        return ss.str();
+                    }
+                };
+
+                struct Matrix {
+                    size_t rows = 0;
+                    size_t cols = 0;
+                    std::vector<double> data;
+
+                    Matrix() = default;
+                    Matrix(size_t r, size_t c) : rows(r), cols(c), data(r * c, 0.0) {}
+                    Matrix(size_t r, size_t c, const std::vector<double>& d) : rows(r), cols(c), data(d) {}
+
+                    size_t getRows() const { return rows; }
+                    size_t getCols() const { return cols; }
+                    double get(size_t r, size_t c) const { return data.at(r * cols + c); }
+                    void set(size_t r, size_t c, double val) { data.at(r * cols + c) = val; }
+
+                    double& operator()(size_t r, size_t c) { return data[r * cols + c]; }
+                    const double& operator()(size_t r, size_t c) const { return data[r * cols + c]; }
+
+                    std::string toString() const {
+                        std::stringstream ss;
+                        ss << "Matrix(" << rows << "x" << cols << ")[\n";
+                        for (size_t i = 0; i < rows; ++i) {
+                            ss << "  [";
+                            for (size_t j = 0; j < cols; ++j) {
+                                ss << get(i, j) << (j + 1 == cols ? "" : ", ");
+                            }
+                            ss << "]" << (i + 1 == rows ? "" : ",\n");
+                        }
+                        ss << "\n]";
+                        return ss.str();
+                    }
+                };
+
+                struct EigsResult {
+                    Vector values;
+                    Matrix vectors;
+
+                    std::string toString() const {
+                        return "EigsResult(values=" + values.toString() + ")";
+                    }
+                };
+
+                inline EigsResult Eigs(const Matrix& A_in) {
+                    size_t n = A_in.rows;
+                    Matrix A = A_in;
+                    // Symmetrize
+                    for (size_t i = 0; i < n; ++i) {
+                        for (size_t j = i + 1; j < n; ++j) {
+                            double val = 0.5 * (A(i, j) + A(j, i));
+                            A(i, j) = val;
+                            A(j, i) = val;
+                        }
+                    }
+
+                    Matrix V(n, n);
+                    for (size_t i = 0; i < n; ++i) {
+                        V(i, i) = 1.0;
+                    }
+
+                    int max_sweeps = 50;
+                    double eps = 1e-15;
+
+                    for (int sweep = 0; sweep < max_sweeps; ++sweep) {
+                        double sum = 0.0;
+                        for (size_t i = 0; i < n; ++i) {
+                            for (size_t j = i + 1; j < n; ++j) {
+                                sum += std::abs(A(i, j));
+                            }
+                        }
+                        if (sum < eps) {
+                            break; // Converged!
+                        }
+
+                        double thresh = (sweep < 3) ? 0.2 * sum / (n * n) : 0.0;
+
+                        for (size_t p = 0; p < n; ++p) {
+                            for (size_t q = p + 1; q < n; ++q) {
+                                double apq = A(p, q);
+                                double abs_apq = std::abs(apq);
+                                if (sweep > 3 && abs_apq < eps) {
+                                    A(p, q) = 0.0;
+                                    A(q, p) = 0.0;
+                                    continue;
+                                }
+                                if (abs_apq < thresh) {
+                                    continue;
+                                }
+
+                                double app = A(p, p);
+                                double aqq = A(q, q);
+                                double diff = aqq - app;
+                                double t;
+                                if (std::abs(diff) < eps) {
+                                    t = (apq > 0) ? 1.0 : -1.0;
+                                } else {
+                                    double phi = 0.5 * diff / apq;
+                                    t = 1.0 / (std::abs(phi) + std::sqrt(1.0 + phi * phi));
+                                    if (phi < 0.0) t = -t;
+                                }
+
+                                double c = 1.0 / std::sqrt(1.0 + t * t);
+                                double s = t * c;
+                                double tau = s / (1.0 + c);
+
+                                A(p, p) = app - t * apq;
+                                A(q, q) = aqq + t * apq;
+                                A(p, q) = 0.0;
+                                A(q, p) = 0.0;
+
+                                for (size_t i = 0; i < n; ++i) {
+                                    if (i != p && i != q) {
+                                        double aip = A(i, p);
+                                        double aiq = A(i, q);
+                                        A(i, p) = aip - s * (aiq + tau * aip);
+                                        A(p, i) = A(i, p);
+                                        A(i, q) = aiq + s * (aip - tau * aiq);
+                                        A(q, i) = A(i, q);
+                                    }
+                                }
+
+                                for (size_t i = 0; i < n; ++i) {
+                                    double vip = V(i, p);
+                                    double viq = V(i, q);
+                                    V(i, p) = vip - s * (viq + tau * vip);
+                                    V(i, q) = viq + s * (vip - tau * viq);
+                                }
+                            }
+                        }
+                    }
+
+                    Vector eigenvalues(n);
+                    for (size_t i = 0; i < n; ++i) {
+                        eigenvalues[i] = A(i, i);
+                    }
+
+                    return { eigenvalues, V };
+                }
+            }
         }
 
         struct Type {
@@ -2412,6 +2589,10 @@ namespace Horizon {
         return v.toString();
     }
 
+    inline std::string horizon_to_string(const System::Math::Linalg::Vector& v) { return v.toString(); }
+    inline std::string horizon_to_string(const System::Math::Linalg::Matrix& v) { return v.toString(); }
+    inline std::string horizon_to_string(const System::Math::Linalg::EigsResult& v) { return v.toString(); }
+
     template<typename T>
     inline System::Type horizon_get_type(const T& val) {
         if constexpr (std::is_pointer_v<T>) {
@@ -2435,6 +2616,9 @@ namespace Horizon {
             else if constexpr (std::is_same_v<T, std::complex<double>>) return System::Type("complex64");
             else if constexpr (std::is_same_v<T, System::Math::Quaternion<float>>) return System::Type("quat32");
             else if constexpr (std::is_same_v<T, System::Math::Quaternion<double>>) return System::Type("quat64");
+            else if constexpr (std::is_same_v<T, System::Math::Linalg::Vector>) return System::Type("Vector");
+            else if constexpr (std::is_same_v<T, System::Math::Linalg::Matrix>) return System::Type("Matrix");
+            else if constexpr (std::is_same_v<T, System::Math::Linalg::EigsResult>) return System::Type("EigsResult");
             else return System::Type("unknown");
         }
     }

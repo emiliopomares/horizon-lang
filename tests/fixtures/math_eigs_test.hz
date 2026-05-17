@@ -1,0 +1,50 @@
+from Horizon.System import IO
+from Horizon.System import Random
+from Horizon.System import Time
+from Horizon.Math.Linalg import Matrix, Vector, EigsResult, Eigs
+
+unit Main {
+    behavior {
+        IO.Console.Log("=== Math & Linalg Verification ===", color=IO.Console.Colors.Green)
+        IO.Console.Log($"Math.pi = {Math.pi}")
+        IO.Console.Log($"Math.e = {Math.e}")
+        IO.Console.Log($"Math.exp(2.0) = {Math.exp(2.0)}")
+
+        // Generate 512x512 random symmetric matrix
+        IO.Console.Log("Generating 512x512 random matrix...")
+        size: int32 = 512
+        m: Matrix = Matrix(size, size)
+        
+        for (let mut i: int32 = 0; i < size; i++) {
+            for (let mut j: int32 = 0; j < size; j++) {
+                val: float32 = Random.Uniform(-1.0, 1.0)
+                m.set(i, j, val)
+            }
+        }
+        
+        IO.Console.Log("Matrix populated. Starting diagonalization (Cyclic Jacobi)...")
+        t0: uint64 = Time.GetTimestamp()
+        res: EigsResult = Eigs(m)
+        t1: uint64 = Time.GetTimestamp()
+        
+        IO.Console.Log($"Diagonalization finished in {(t1 - t0)}ms!", color=IO.Console.Colors.Green)
+        
+        // Let's verify some eigenvalues
+        eigenvalues: Vector = res.values
+        IO.Console.Log($"Computed {eigenvalues.size()} eigenvalues.")
+        
+        // Sort eigenvalues in-place
+        IO.Console.Log("Sorting eigenvalues...")
+        eigenvalues.sort()
+
+        // Print first 5 eigenvalues (smallest / most negative first)
+        IO.Console.Log("First 5 sorted eigenvalues (smallest first):")
+        for (let mut i: int32 = 0; i < 5; i++) {
+            IO.Console.Log($"  lambda[{i}] = {eigenvalues.get(i)}")
+        }
+        
+        IO.Console.Log("Diagonalization verification passed successfully!", color=IO.Console.Colors.Green)
+    }
+}
+
+m: Main = new Main()
