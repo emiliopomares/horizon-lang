@@ -1581,7 +1581,7 @@ namespace Horizon {
                     }).detach();
                 } else if (parts[0] == "RESP" && parts.size() >= 3) {
                     std::string reqId = parts[1];
-                    std::string response = parts[2];
+                    std::string response = (parts.size() >= 4) ? parts[3] : parts[2];
 
                     std::lock_guard<std::mutex> lock(_dm->rpcMtx);
                     auto it = _dm->pendingRpcs.find(reqId);
