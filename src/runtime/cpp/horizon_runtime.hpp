@@ -41,7 +41,9 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <sys/ioctl.h>
+#ifdef __linux__
 #include <linux/videodev2.h>
+#endif
 #include <cmath>
 
 namespace Horizon {
@@ -2219,6 +2221,7 @@ namespace Horizon {
         namespace Devices {
             inline HorizonList<std::string> FindDevices() {
                 HorizonList<std::string> devices;
+#ifdef __linux__
                 for (int i = 0; i < 16; ++i) {
                     std::string path = "/dev/video" + std::to_string(i);
                     int fd = open(path.c_str(), O_RDWR);
@@ -2230,10 +2233,13 @@ namespace Horizon {
                         close(fd);
                     }
                 }
+#endif
                 return devices;
             }
 
+#ifdef __linux__
             struct V4L2Buffer { void* start; size_t length; };
+#endif
             class Camera : public Distributed::BaseUnit {
             public:
                 Dataflow::Outlet<Image::Image> stream;
@@ -2241,6 +2247,7 @@ namespace Horizon {
                 Camera(std::string path = "/dev/video0") : BaseUnit("Camera"), devicePath(path) {
                     pumpThread = std::thread([this]() {
                         IO::Console::Log("Camera thread started for " + devicePath, IO::Console::Colors::Grey);
+#ifdef __linux__
                         int fd = -1;
                         for (int retry = 0; retry < 5; ++retry) {
                             fd = open(devicePath.c_str(), O_RDWR);
@@ -2303,6 +2310,10 @@ namespace Horizon {
                         }
                         ioctl(fd, VIDIOC_STREAMOFF, &type);
                         for (auto& b : buffers) munmap(b.start, b.length); close(fd);
+#else
+                        IO::Console::Log("Direct V4L2 camera capture is unsupported on this OS. Starting simulator...", IO::Console::Colors::Orange);
+                        runSimulation();
+#endif
                     });
                 }
                 void runSimulation() {
