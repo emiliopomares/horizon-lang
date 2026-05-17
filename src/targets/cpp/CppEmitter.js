@@ -522,7 +522,7 @@ export class CppEmitter {
                     }
                 }
                 const combinedWaitVars = [...(node._waitVars || []), ...unitMemberVars];
-                this.output += `    ${node.name}* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<${node.name}*>(this), this]() mutable {\n`;
+                this.output += `    ${node.name}* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<${node.name}*>(this), this]() mutable {\n`;
                 this.output += '        Horizon::System::Distributed::current_unit = _self_ptr;\n';
                 this.emitBehaviors(node.body, combinedWaitVars);
                 this.output += '        }); } return this; }\n';
