@@ -6,16 +6,41 @@ Horizon combines the familiarity of C-family syntax with built-in support for st
 
 ## Quick Start
 
+### 🐧 Linux Setup
+
 ```bash
-# Install dependencies
+# Install dependencies and bootstrap SDKs/models
 npm install
+make setup
 
-# Run a Horizon program (interpreter)
-npx hzc run examples/hello.hz
-
-# Transpile to C++
-npx hzc build examples/hello.hz -o hello.cpp
+# Transpile and compile a Horizon program to a native binary
+hc -c tests/fixtures/sprite_test.hz
+./out
 ```
+
+### 🍎 macOS Setup
+
+To compile and run graphics/UI features (such as sprites and viewports) on macOS, you need **XQuartz**:
+
+1. **Install XQuartz** via Homebrew:
+   ```bash
+   brew install --cask xquartz
+   ```
+   *(Be sure to log out of your macOS user session and log back in to register environment variables!)*
+
+2. **Bootstrap the project**:
+   ```bash
+   npm install
+   make setup
+   ```
+   *This automatically configures Python, downloads the macOS Universal2 ONNX Runtime C++ SDK, and fetches the required ML models!*
+
+3. **Compile & Run**:
+   Ensure XQuartz is launched, then compile and run your Horizon scripts:
+   ```bash
+   hc -c tests/fixtures/sprite_test.hz
+   ./out
+   ```
 
 ## Hello, World
 
