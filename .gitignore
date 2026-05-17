@@ -12,11 +12,25 @@ onnx/*.onnx
 onnx/*.pb
 models/
 weights/
+third_party/onnxruntime/
 
 # Python Environment
 env/
 __pycache__/
 *.pyc
+
+# Node Modules
+node_modules/
+
+# Compiled Binaries
+test_*
+poll_network
+channels
+runner_event
+runner_event_client
+runner_event_server
+broadcast_finder
+broadcast_server
 
 # Local Data
 faiss_db/
