@@ -95,7 +95,16 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.RequestStatement(obj, method, args);
     }
 
-    visitStmtExpression(ctx) { return this.visit(ctx.expression()); }
+    visitStmtExpression(ctx) { 
+        const expr = this.visit(ctx.expression());
+        if (expr && expr.type === 'BinaryExpression' && (expr.operator === '&&' || expr.operator === '||')) {
+            const lifted = this._liftFutureComposition(expr);
+            if (lifted !== expr) {
+                return AST.AwaitExpression(lifted);
+            }
+        }
+        return expr;
+    }
 
     visitLetDeclaration(ctx) {
         const name = ctx.IDENT().getText();
@@ -741,8 +750,20 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.BinaryExpression('||', this.visit(ctx.expression(0)), this.visit(ctx.expression(1)));
     }
 
+    visitInt8Type() { return 'int8'; }
+    visitInt16Type() { return 'int16'; }
     visitInt32Type() { return 'int32'; }
+    visitInt64Type() { return 'int64'; }
+    visitUint8Type() { return 'uint8'; }
+    visitUint16Type() { return 'uint16'; }
+    visitUint32Type() { return 'uint32'; }
+    visitUint64Type() { return 'uint64'; }
     visitFloat32Type() { return 'float32'; }
+    visitFloat64Type() { return 'float64'; }
+    visitComplex32Type() { return 'complex32'; }
+    visitComplex64Type() { return 'complex64'; }
+    visitQuat32Type() { return 'quat32'; }
+    visitQuat64Type() { return 'quat64'; }
     visitStringType() { return 'string'; }
     visitBoolType() { return 'bool'; }
     visitCharType() { return 'char'; }

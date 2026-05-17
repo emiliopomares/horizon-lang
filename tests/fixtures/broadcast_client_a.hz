@@ -1,0 +1,20 @@
+#meta = { 
+    appid = "com.axioma.clientA",
+    broadcastGroups = [ "com.axioma.broadcast", "com.perplexsoft.ai.models.furniture" ]
+}
+
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit MyServer {
+    +signal(msg: string) {
+        IO.Console.Log($"[Client A] Received signal: {msg}", color=IO.Console.Colors.Green)
+    }
+}
+
+ms: MyServer = new MyServer()
+
+IO.Console.Log("Client A started (Group: com.axioma.broadcast). Waiting for signals...")
+for (a:uint32 = 0; a < 10; a++) {
+    await Async.delay(1.0)
+}

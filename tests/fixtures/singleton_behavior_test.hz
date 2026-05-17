@@ -1,0 +1,26 @@
+from Horizon.System import IO
+
+unit S {
+    behavior {
+        IO.Console.Log("S behavior running (WRONG)")
+    }
+}
+
+unit T {
+    IO.Console.Log("T instance!")
+
+    a:uint64 = 0
+
+    printStuff() {
+        a += 1
+        IO.Console.Log($"I just printed stuff... {a}")
+    }
+}
+
+IO.Console.Log($"S type: {S.getType()}")
+IO.Console.Log("Done.")
+T.printStuff()
+T.printStuff()
+T.printStuff()
+t:T = new T()
+t.printStuff()

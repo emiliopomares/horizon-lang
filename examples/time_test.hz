@@ -1,0 +1,14 @@
+unit Main {
+    behavior {
+        t:uint64 = Time.GetTimestamp()
+        Log($"Timestamp: {t}")
+        
+        .= Async.delay(0.1)
+        
+        t2:uint64 = Time.GetTimestamp()
+        Log($"New Timestamp: {t2}")
+        Log($"Diff: {t2 - t} ms")
+    }
+}
+
+m:Main = new Main()

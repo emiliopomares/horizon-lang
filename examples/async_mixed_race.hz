@@ -1,0 +1,38 @@
+
+unit Main {
+    waitForKey() {
+        Log("Press any key to finish the wait...")
+        await IO.ReadKey()
+    }
+
+    behavior {
+        Log("=== Test: Async Race with void-like and value ===")
+        
+        // This should compile and run. 
+        // delay(2.0) returns void. waitForKey() returns void.
+        // So the race returns void.
+        Log("Waiting for 2s delay OR key press...")
+        start:float64 = Time.now()
+        .= Async.delay(2.0) || waitForKey()
+        end:float64 = Time.now()
+        Log($"Race finished in {end - start}s")
+
+        // Another test: Race with value and void
+        Log("=== Test: Async Race with value and void ===")
+        // delay(10.0) returns void. getMessage() returns string.
+        // So the race returns string.
+        Log("Waiting for 2s delay OR 'Hello' message (message will win)...")
+        res:string .= getMessage("Hello", 2.0) || Async.delay(10.0)
+        Log($"Result: {res}")
+
+        Log("=== Test: Async Race where void wins ===")
+        Log("Waiting for 1s delay OR 'Slow' message (delay will win)...")
+        res2:string .= Async.delay(1.0) || getMessage("Slow", 10.0)
+        Log($"Result (should be empty): '{res2}'")
+    }
+
+    getMessage(msg:string, delay:float64):string {
+        await Async.delay(delay)
+        return msg
+    }
+}

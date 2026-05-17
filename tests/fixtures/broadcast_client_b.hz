@@ -1,0 +1,20 @@
+#meta = { 
+    appid = "com.axioma.clientB",
+    broadcastGroups = [ "com.axioma.nobroadcast" ]
+}
+
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit MyServer {
+    +signal(msg: string) {
+        IO.Console.Log($"[Client B] ERROR: Received signal: {msg}", color=IO.Console.Colors.Red)
+    }
+}
+
+ms: MyServer = new MyServer()
+
+IO.Console.Log("Client B started (Group: com.axioma.nobroadcast). Should NOT receive signals.")
+for (a:uint32 = 0; a < 10; a++) {
+    await Async.delay(1.0)
+}

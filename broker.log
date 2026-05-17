@@ -1,0 +1,6 @@
+[HMB] Horizon Message Broker running at /tmp/horizon_broker.sock
+[HMB] New client connected on fd 11
+[HMB] Registered App: com.axioma.server (74432d0f-88ba-41d3-5d1f91736dcf) with 1 groups.
+[HMB] Updated App: com.axioma.server (74432d0f-88ba-41d3-5d1f91736dcf) now with 2 groups.
+[HMB] New client connected on fd 13
+[HMB] Registered App: com.axioma.finder (80508923-4727-40d6-f517c0beac49) with 1 groups.

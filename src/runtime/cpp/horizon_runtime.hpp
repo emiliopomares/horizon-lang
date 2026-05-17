@@ -1,6 +1,7 @@
 #pragma once
 
 #include <iostream>
+#include <cstdlib>
 #include <thread>
 #include <atomic>
 #include <mutex>
@@ -15,6 +16,7 @@
 #include <sstream>
 #include <iomanip>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/mman.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -28,7 +30,10 @@
 #include <net/if.h>
 #include <chrono>
 #include <netdb.h>
+#include <complex>
 #include <future>
+#include <optional>
+#include <cstdint>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <sys/ioctl.h>
@@ -36,6 +41,8 @@
 #include <cmath>
 
 namespace Horizon {
+    template<typename T> inline T horizon_from_string(const std::string& s);
+
     template<typename T> class HorizonList : public std::vector<T> {
     public:
         using std::vector<T>::vector;
@@ -123,6 +130,27 @@ namespace Horizon {
 
 
     namespace System {
+        namespace Math {
+            template<typename T>
+            struct Quaternion {
+                T w, x, y, z;
+                Quaternion(T w=1, T x=0, T y=0, T z=0) : w(w), x(x), y(y), z(z) {}
+                std::string toString() const {
+                    std::stringstream ss;
+                    ss << "quat(" << w << ", " << x << ", " << y << ", " << z << ")";
+                    return ss.str();
+                }
+            };
+        }
+
+        struct Type {
+            std::string name;
+            Type(std::string n = "unknown") : name(n) {}
+            bool operator==(const Type& other) const { return name == other.name; }
+            bool operator!=(const Type& other) const { return name != other.name; }
+            std::string toString() const { return name; }
+        };
+
         class Exception : public std::exception {
         protected:
             std::string message;
@@ -215,6 +243,8 @@ namespace Horizon {
 
         struct Signal {};
 
+        inline thread_local std::atomic<bool>* current_abort_flag = nullptr;
+
 
         template<typename T>
         inline T* check_null(T* ptr, const std::string& memberName) {
@@ -288,7 +318,11 @@ namespace Horizon {
                 float seconds; 
                 operator std::future<void>() const;
                 void get() const {
-                    std::this_thread::sleep_for(std::chrono::duration<float>(seconds));
+                    auto end = std::chrono::steady_clock::now() + std::chrono::duration<float>(seconds);
+                    while (std::chrono::steady_clock::now() < end) {
+                        if (current_abort_flag && current_abort_flag->load()) return;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
                 }
             };
         }
@@ -308,7 +342,7 @@ namespace Horizon {
             auto& ctx = unit->_interrupt_ctx;
             std::unique_lock<std::mutex> lock(ctx.mtx);
             while (std::chrono::steady_clock::now() < end) {
-                if (unit->_is_killed || !requested_state.empty()) {
+                if (unit->_is_killed || !requested_state.empty() || (current_abort_flag && current_abort_flag->load())) {
                     throw StateChangeException();
                 }
                 auto now = std::chrono::steady_clock::now();
@@ -360,6 +394,14 @@ namespace Horizon {
                     ? (idx = (int)I, found = true, true) : false), ...);
                 return idx;
             }
+
+            template<typename T> struct is_future : std::false_type {};
+            template<typename T> struct is_future<std::future<T>> : std::true_type {};
+            template<typename T> constexpr bool is_future_v = is_future<T>::value;
+
+            template<typename T, typename = void> struct is_waitable : std::false_type {};
+            template<typename T> struct is_waitable<T, std::void_t<decltype(std::declval<T>().get())>> : std::true_type {};
+            template<typename T> constexpr bool is_waitable_v = is_waitable<T>::value;
         }
 
         // ─── Async Composition Helpers ───────────────────────────────────────────
@@ -368,13 +410,80 @@ namespace Horizon {
         // For DelayFuture and other types with .get(), wraps them in std::async.
 
         template<typename F>
-        auto _to_future(F&& f) {
-            if constexpr (std::is_same_v<std::decay_t<F>, Async::DelayFuture>) {
-                // Wrap DelayFuture in an async thread
+        auto _to_future(F&& f, std::shared_ptr<std::atomic<bool>> abort_flag = nullptr) {
+            using T = std::decay_t<F>;
+            
+            // Case 1: Already a std::future
+            if constexpr (_detail::is_future_v<T>) {
+                return std::forward<F>(f);
+            }
+            // Case 2: DelayFuture
+            else if constexpr (std::is_same_v<T, Async::DelayFuture>) {
                 Async::DelayFuture df = f;
-                return std::async(std::launch::async, [df]() mutable { df.get(); });
-            } else {
-                return std::move(f);
+                std::promise<void> prom;
+                auto fut = prom.get_future();
+                std::thread([df, prom = std::move(prom), abort_flag]() mutable {
+                    if (abort_flag) current_abort_flag = abort_flag.get();
+                    try { df.get(); prom.set_value(); } catch (...) { prom.set_exception(std::current_exception()); }
+                    current_abort_flag = nullptr;
+                }).detach();
+                return fut;
+            }
+            // Case 3: Signal (already ready)
+            else if constexpr (std::is_same_v<T, Signal>) {
+                std::promise<void> prom;
+                prom.set_value();
+                return prom.get_future();
+            }
+            // Case 4: Invocable (lambda/function)
+            else if constexpr (std::is_invocable_v<T>) {
+                using R = std::invoke_result_t<T>;
+                if constexpr (_detail::is_waitable_v<R>) {
+                    using UR = decltype(std::declval<R>().get());
+                    if constexpr (std::is_void_v<UR>) {
+                        std::promise<void> prom;
+                        auto fut = prom.get_future();
+                        std::thread([f = std::forward<F>(f), prom = std::move(prom), abort_flag]() mutable {
+                            if (abort_flag) current_abort_flag = abort_flag.get();
+                            try { f().get(); prom.set_value(); } catch (...) { prom.set_exception(std::current_exception()); }
+                            current_abort_flag = nullptr;
+                        }).detach();
+                        return fut;
+                    } else {
+                        std::promise<UR> prom;
+                        auto fut = prom.get_future();
+                        std::thread([f = std::forward<F>(f), prom = std::move(prom), abort_flag]() mutable {
+                            if (abort_flag) current_abort_flag = abort_flag.get();
+                            try { prom.set_value(f().get()); } catch (...) { prom.set_exception(std::current_exception()); }
+                            current_abort_flag = nullptr;
+                        }).detach();
+                        return fut;
+                    }
+                } else if constexpr (std::is_void_v<R> || std::is_same_v<R, Signal>) {
+                    std::promise<void> prom;
+                    auto fut = prom.get_future();
+                    std::thread([f = std::forward<F>(f), prom = std::move(prom), abort_flag]() mutable {
+                        if (abort_flag) current_abort_flag = abort_flag.get();
+                        try { f(); prom.set_value(); } catch (...) { prom.set_exception(std::current_exception()); }
+                        current_abort_flag = nullptr;
+                    }).detach();
+                    return fut;
+                } else {
+                    std::promise<R> prom;
+                    auto fut = prom.get_future();
+                    std::thread([f = std::forward<F>(f), prom = std::move(prom), abort_flag]() mutable {
+                        if (abort_flag) current_abort_flag = abort_flag.get();
+                        try { prom.set_value(f()); } catch (...) { prom.set_exception(std::current_exception()); }
+                        current_abort_flag = nullptr;
+                    }).detach();
+                    return fut;
+                }
+            }
+            // Case 5: Direct value (already ready)
+            else {
+                std::promise<T> prom;
+                prom.set_value(std::forward<F>(f));
+                return prom.get_future();
             }
         }
 
@@ -393,24 +502,47 @@ namespace Horizon {
             }
         }
 
-        // await_race: start ALL futures concurrently, return the result of whichever finishes first.
-        // All futures must yield the same type T.
+        // await_race: start ALL futures concurrently, wait until FIRST completes, return its result.
         template<typename U, typename S, typename F, typename... Rest>
         auto await_race(U* unit, const S& requested_state, F&& first, Rest&&... rest) {
-            auto futs = std::make_tuple(_to_future(std::forward<F>(first)), _to_future(std::forward<Rest>(rest))...);
+            auto abort_flag = std::make_shared<std::atomic<bool>>(false);
+            auto futs = std::make_tuple(_to_future(std::forward<F>(first), abort_flag), _to_future(std::forward<Rest>(rest), abort_flag)...);
             constexpr auto N = 1 + sizeof...(Rest);
+            using ReturnType = decltype(std::get<0>(futs).get());
+
             while (true) {
-                if (unit->_is_killed || !requested_state.empty()) throw StateChangeException();
+                if (unit->_is_killed || !requested_state.empty()) {
+                    abort_flag->store(true);
+                    throw StateChangeException();
+                }
                 int idx = _detail::any_ready(futs, std::make_index_sequence<N>{});
                 if (idx >= 0) {
-                    std::optional<decltype(std::get<0>(futs).get())> result;
-                    std::size_t i = 0;
-                    auto try_get = [&](auto& f) {
-                        if ((int)i == idx) result = f.get();
-                        ++i;
-                    };
-                    std::apply([&](auto&... fs) { (try_get(fs), ...); }, futs);
-                    return *result;
+                    abort_flag->store(true);
+                    if constexpr (std::is_void_v<ReturnType>) {
+                        std::size_t i = 0;
+                        auto try_get = [&](auto& f) {
+                            if ((int)i == idx) f.get();
+                            ++i;
+                        };
+                        std::apply([&](auto&... fs) { (try_get(fs), ...); }, futs);
+                        return;
+                    } else {
+                        std::optional<ReturnType> result;
+                        std::size_t i = 0;
+                        auto try_get = [&](auto& f) {
+                            if ((int)i == idx) {
+                                if constexpr (std::is_convertible_v<decltype(f.get()), ReturnType>) {
+                                    result = f.get();
+                                } else {
+                                    f.get();
+                                }
+                            }
+                            ++i;
+                        };
+                        std::apply([&](auto&... fs) { (try_get(fs), ...); }, futs);
+                        if (result) return *result;
+                        return ReturnType{};
+                    }
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
@@ -421,6 +553,27 @@ namespace Horizon {
                 std::string id;
                 std::string uuid;
                 HorizonList<std::string> ports;
+                std::vector<std::string> groups;
+            };
+
+            struct GroupMatcher {
+                static bool match(const std::string& pattern, const std::string& group) {
+                    if (pattern == "*" || group == "*") return true;
+                    if (pattern.back() == '*') {
+                        std::string prefix = pattern.substr(0, pattern.size() - 1);
+                        return group.compare(0, prefix.size(), prefix) == 0;
+                    }
+                    return pattern == group;
+                }
+
+                static bool matchAny(const std::vector<std::string>& patterns, const std::vector<std::string>& groups) {
+                    for (auto& p : patterns) {
+                        for (auto& g : groups) {
+                            if (match(p, g)) return true;
+                        }
+                    }
+                    return false;
+                }
             };
 
             class BaseUnit;
@@ -437,6 +590,7 @@ namespace Horizon {
 
                 BaseUnit(std::string name) : unitName(name) { uuid = UUID::generate(); }
                 virtual ~BaseUnit() { kill(); }
+                virtual Type getType() const { return Type(unitName); }
 
                 static BaseUnit* current() { return current_unit; }
 
@@ -456,14 +610,9 @@ namespace Horizon {
                 void kill();
 
                 virtual void dispatchNotify(const std::string& method, const std::string& payload) = 0;
+                virtual std::string dispatchRequest(const std::string& method, const std::string& payload) { return ""; }
                 virtual BaseUnit* _start_behavior() { return this; }
                 virtual void draw(Display* d, ::Window w, GC gc) {}
-            };
-
-            class Node {
-            public:
-                static Node& get() { static Node inst; return inst; }
-                BaseUnit* findInstances(const std::string& appId) { return nullptr; }
             };
 
             class Registry {
@@ -475,15 +624,683 @@ namespace Horizon {
                 void unregisterInstance(BaseUnit* u) { std::lock_guard<std::mutex> lock(mtx); instances.erase(u->uuid); }
             };
 
+            // ─── Transport Interface ─────────────────────────────────────────
+            // Abstract interface for message-passing backends.
+            // Swappable backend (UDP Multicast vs Secure Local Broker).
+
+            class DiscoveryManager; // forward declaration
+
+            class Transport {
+            public:
+                virtual ~Transport() = default;
+
+                // Initialize the transport with a back-pointer to the DiscoveryManager
+                // that owns the shared state (appId, groups, remoteApps).
+                virtual void init(DiscoveryManager* dm) = 0;
+
+                // Shut down the transport (stop threads, close sockets, etc.)
+                virtual void shutdown() = 0;
+
+                // Send a broadcast message to all compatible apps on the network.
+                virtual void broadcast(const std::string& unitType, const std::string& method,
+                                      const std::string& payload, const std::string& group = "") = 0;
+
+                // Send a direct message to a specific app.
+                virtual void sendNotify(const std::string& targetAppId, const std::string& method,
+                                       const std::string& payload, const std::string& group = "") = 0;
+
+                // Send an RPC request.
+                virtual void sendRequest(const std::string& reqId, const std::string& targetAppId, const std::string& method,
+                                         const std::string& payload, const std::string& group = "") = 0;
+
+                // Notify transport that dynamic groups have changed (e.g. CLI attach).
+                virtual void updateGroups() = 0;
+            };
+
+            // ─── MulticastTransport ──────────────────────────────────────────
+            // UDP multicast transport (the original DiscoveryManager I/O logic).
+            // Reads/writes shared state via a back-pointer to DiscoveryManager.
+
+            class MulticastTransport : public Transport {
+                DiscoveryManager* _dm = nullptr;
+                int sock = -1;
+                std::thread listenThread;
+                std::thread heartbeatThread;
+                std::atomic<bool> active{false};
+
+            public:
+                void init(DiscoveryManager* dm) override;
+                void shutdown() override;
+
+                void broadcast(const std::string& unitType, const std::string& method,
+                              const std::string& payload, const std::string& group = "") override;
+                void sendNotify(const std::string& targetAppId, const std::string& method,
+                               const std::string& payload, const std::string& group = "") override;
+                void sendRequest(const std::string& reqId, const std::string& targetAppId, const std::string& method,
+                                 const std::string& payload, const std::string& group = "") override {}
+                void updateGroups() override {}
+
+            private:
+                void sendPacket(const std::string& data);
+                void heartbeatLoop();
+                void listenLoop();
+                void handlePacket(const std::string& pkt);
+            };
+
+            // ─── BrokerTransport ─────────────────────────────────────────────
+            // Secure Local Broker client (Unix Domain Sockets).
+            // Connects to /tmp/horizon_broker.sock. If broker is missing, logs warning and disables communication.
+
+            class BrokerTransport : public Transport {
+                DiscoveryManager* _dm = nullptr;
+                int sock = -1;
+                std::thread listenThread;
+                std::atomic<bool> active{false};
+
+            public:
+                void init(DiscoveryManager* dm) override;
+                void shutdown() override;
+
+                void broadcast(const std::string& unitType, const std::string& method,
+                              const std::string& payload, const std::string& group = "") override;
+                void sendNotify(const std::string& targetAppId, const std::string& method,
+                               const std::string& payload, const std::string& group = "") override;
+                void sendRequest(const std::string& reqId, const std::string& targetAppId, const std::string& method,
+                                 const std::string& payload, const std::string& group = "") override;
+                void updateGroups() override;
+
+            private:
+                void sendPacket(const std::string& data);
+                void listenLoop();
+                void handlePacket(const std::string& pkt);
+            };
+
+            class DiscoveryManager {
+            public:
+                static DiscoveryManager& get() { static DiscoveryManager dm; return dm; }
+
+                std::mutex mtx;
+                std::string localAppId = "local";
+                std::string localUuid = UUID::generate();
+                std::vector<std::string> attachedGroups;
+                std::map<std::string, AppDescriptor> remoteApps;
+
+                std::mutex rpcMtx;
+                std::unordered_map<std::string, std::shared_ptr<std::promise<std::string>>> pendingRpcs;
+
+                DiscoveryManager() {
+                    _transport = std::make_unique<BrokerTransport>();
+                    _transport->init(this);
+                }
+
+                ~DiscoveryManager() {
+                    if (_transport) _transport->shutdown();
+                }
+
+                void attachGroup(const std::string& g) {
+                    {
+                        std::lock_guard<std::mutex> lock(mtx);
+                        std::stringstream ss(g);
+                        std::string segment;
+                        while (std::getline(ss, segment, ',')) {
+                            if (!segment.empty() && std::find(attachedGroups.begin(), attachedGroups.end(), segment) == attachedGroups.end()) {
+                                attachedGroups.push_back(segment);
+                            }
+                        }
+                    }
+                    if (_transport) _transport->updateGroups();
+                }
+
+                void broadcast(const std::string& unitType, const std::string& method, const std::string& payload, const std::string& group = "") {
+                    _transport->broadcast(unitType, method, payload, group);
+                }
+
+                void sendNotify(const std::string& targetAppId, const std::string& method, const std::string& payload, const std::string& group = "") {
+                    _transport->sendNotify(targetAppId, method, payload, group);
+                }
+
+                void sendRequest(const std::string& reqId, const std::string& targetAppId, const std::string& method, const std::string& payload, const std::string& group = "") {
+                    _transport->sendRequest(reqId, targetAppId, method, payload, group);
+                }
+
+                void setTransport(std::unique_ptr<Transport> t) {
+                    if (_transport) _transport->shutdown();
+                    _transport = std::move(t);
+                    _transport->init(this);
+                }
+
+            private:
+                std::unique_ptr<Transport> _transport;
+            };
+
+            class RemoteLocator : public BaseUnit {
+            public:
+                std::string targetAppId;
+                RemoteLocator(std::string appId) : BaseUnit("RemoteLocator"), targetAppId(appId) {}
+                void dispatchNotify(const std::string& method, const std::string& payload) override {
+                    DiscoveryManager::get().sendNotify(targetAppId, method, payload);
+                }
+                std::string getTargetAppId() const { return targetAppId; }
+            };
+
+            class Node {
+            public:
+                static Node& get() { static Node inst; return inst; }
+                BaseUnit* findInstances(const std::string& appId) { 
+                    auto& dm = DiscoveryManager::get();
+                    std::lock_guard<std::mutex> lock(dm.mtx);
+
+                    // Check if local
+                    if (dm.localAppId == appId) {
+                        auto& reg = Registry::get();
+                        std::lock_guard<std::mutex> rlock(reg.mtx);
+                        if (!reg.instances.empty()) return reg.instances.begin()->second;
+                    }
+
+                    // Check remote apps for compatibility
+                    for (auto& [uuid, remote] : dm.remoteApps) {
+                        if (remote.id == appId) {
+                            if (GroupMatcher::matchAny(dm.attachedGroups, remote.groups)) {
+                                return new RemoteLocator(appId);
+                            }
+                        }
+                    }
+                    return nullptr;
+                }
+            };
+
+            class NullTargetRPC : public std::runtime_error {
+            public:
+                NullTargetRPC() : std::runtime_error("NullTargetRPC: No target found for RPC call.") {}
+            };
+
+            class MultipleTargetRPC : public std::runtime_error {
+            public:
+                MultipleTargetRPC() : std::runtime_error("MultipleTargetRPC: Multiple target instances found for RPC call.") {}
+            };
+
+            inline std::string checkRpcTarget(BaseUnit* target) {
+                if (!target) {
+                    throw NullTargetRPC();
+                }
+                std::string targetAppId = "";
+                auto* remote = dynamic_cast<RemoteLocator*>(target);
+                if (remote) {
+                    targetAppId = remote->getTargetAppId();
+                } else {
+                    targetAppId = target->appId;
+                }
+                if (targetAppId.empty()) {
+                    throw NullTargetRPC();
+                }
+                auto& dm = DiscoveryManager::get();
+                std::lock_guard<std::mutex> lock(dm.mtx);
+                int count = 0;
+                if (dm.localAppId == targetAppId) {
+                    auto& reg = Registry::get();
+                    std::lock_guard<std::mutex> regLock(reg.mtx);
+                    for (auto& [uuid, bu] : reg.instances) {
+                        if (bu && bu->appId == targetAppId) {
+                            count++;
+                        }
+                    }
+                }
+                for (auto& [uuid, remoteApp] : dm.remoteApps) {
+                    if (remoteApp.id == targetAppId) {
+                        if (GroupMatcher::matchAny(dm.attachedGroups, remoteApp.groups)) {
+                            count++;
+                        }
+                    }
+                }
+                if (count == 0) {
+                    throw NullTargetRPC();
+                }
+                if (count > 1) {
+                    throw MultipleTargetRPC();
+                }
+                return targetAppId;
+            }
+
+            template<typename ReturnType>
+            inline std::future<ReturnType> makeRpcRequest(BaseUnit* target, const std::string& method, const std::string& payload) {
+                std::string targetAppId = checkRpcTarget(target);
+                auto& dm = DiscoveryManager::get();
+                bool isLocal = false;
+                BaseUnit* localUnit = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(dm.mtx);
+                    if (dm.localAppId == targetAppId) {
+                        auto& reg = Registry::get();
+                        std::lock_guard<std::mutex> regLock(reg.mtx);
+                        for (auto& [uuid, bu] : reg.instances) {
+                            if (bu && bu->appId == targetAppId) {
+                                localUnit = bu;
+                                isLocal = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                auto promise = std::make_shared<std::promise<ReturnType>>();
+                if (isLocal && localUnit) {
+                    std::thread([promise, localUnit, method, payload]() {
+                        try {
+                            std::string resStr = localUnit->dispatchRequest(method, payload);
+                            promise->set_value(Horizon::horizon_from_string<ReturnType>(resStr));
+                        } catch (...) {
+                            promise->set_exception(std::current_exception());
+                        }
+                    }).detach();
+                    return promise->get_future();
+                }
+                std::string reqId = "RPC_" + UUID::generate();
+                auto strPromise = std::make_shared<std::promise<std::string>>();
+                {
+                    std::lock_guard<std::mutex> lock(dm.rpcMtx);
+                    dm.pendingRpcs[reqId] = strPromise;
+                }
+                dm.sendRequest(reqId, targetAppId, method, payload);
+                auto strFuture = strPromise->get_future();
+                std::thread([promise, strFuture = std::move(strFuture)]() mutable {
+                    try {
+                        std::string resStr = strFuture.get();
+                        promise->set_value(Horizon::horizon_from_string<ReturnType>(resStr));
+                    } catch (...) {
+                        promise->set_exception(std::current_exception());
+                    }
+                }).detach();
+                return promise->get_future();
+            }
+
+            inline void MulticastTransport::init(DiscoveryManager* dm) {
+                _dm = dm;
+                sock = socket(AF_INET, SOCK_DGRAM, 0);
+                if (sock < 0) { perror("Discovery socket"); return; }
+
+                int reuse = 1;
+                if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) perror("SO_REUSEADDR");
+                if (setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) < 0) perror("SO_REUSEPORT");
+
+                sockaddr_in addr = {0};
+                addr.sin_family = AF_INET;
+                addr.sin_port = htons(8888);
+                addr.sin_addr.s_addr = INADDR_ANY;
+
+                if (bind(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+                    perror("Discovery bind");
+                    return;
+                }
+
+                int loop = 1;
+                if (setsockopt(sock, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop)) < 0) perror("IP_MULTICAST_LOOP");
+
+                struct ip_mreq mreq;
+                mreq.imr_multiaddr.s_addr = inet_addr("239.0.0.1");
+                mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+                if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) perror("IP_ADD_MEMBERSHIP");
+
+                active = true;
+                listenThread = std::thread(&MulticastTransport::listenLoop, this);
+                heartbeatThread = std::thread(&MulticastTransport::heartbeatLoop, this);
+            }
+
+            inline void MulticastTransport::shutdown() {
+                active = false;
+                if (sock >= 0) { close(sock); sock = -1; }
+                if (listenThread.joinable()) listenThread.join();
+                if (heartbeatThread.joinable()) heartbeatThread.join();
+            }
+
+            inline void MulticastTransport::broadcast(const std::string& unitType, const std::string& method,
+                                                      const std::string& payload, const std::string& group) {
+                std::string targetGroup = group;
+                if (targetGroup.empty()) {
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    targetGroup = "*";
+                    for (auto& g : _dm->attachedGroups) {
+                        if (g != "*") { targetGroup = g; break; }
+                    }
+                }
+                std::string msg = "MSG\v" + unitType + "\v" + method + "\v" + payload + "\v" + targetGroup;
+                sendPacket(msg);
+            }
+
+            inline void MulticastTransport::sendNotify(const std::string& targetAppId, const std::string& method,
+                                                       const std::string& payload, const std::string& group) {
+                std::string targetGroup = group;
+                if (targetGroup.empty()) {
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    targetGroup = "*";
+                    for (auto& g : _dm->attachedGroups) {
+                        if (g != "*") { targetGroup = g; break; }
+                    }
+                }
+                std::string msg = "DIRECT\v" + targetAppId + "\v" + method + "\v" + payload + "\v" + targetGroup;
+                sendPacket(msg);
+            }
+
+            inline void MulticastTransport::sendPacket(const std::string& data) {
+                sockaddr_in addr = {0};
+                addr.sin_family = AF_INET;
+                addr.sin_port = htons(8888);
+                addr.sin_addr.s_addr = inet_addr("239.0.0.1");
+                sendto(sock, data.c_str(), data.size(), 0, (struct sockaddr*)&addr, sizeof(addr));
+            }
+
+            inline void MulticastTransport::heartbeatLoop() {
+                while (active) {
+                    std::string gs = "";
+                    {
+                        std::lock_guard<std::mutex> lock(_dm->mtx);
+                        for (size_t i = 0; i < _dm->attachedGroups.size(); ++i) {
+                            gs += _dm->attachedGroups[i] + (i == _dm->attachedGroups.size() - 1 ? "" : ",");
+                        }
+                    }
+                    std::string pkt = "HEART\v" + _dm->localUuid + "\v" + _dm->localAppId + "\v" + gs;
+                    sendPacket(pkt);
+                    std::this_thread::sleep_for(std::chrono::seconds(1));
+                }
+            }
+
+            inline void MulticastTransport::listenLoop() {
+                char buf[4096];
+                while (active) {
+                    struct sockaddr_in from;
+                    socklen_t fromlen = sizeof(from);
+                    int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (struct sockaddr*)&from, &fromlen);
+                    if (n <= 0) continue;
+                    buf[n] = '\0';
+                    std::string pkt(buf);
+                    handlePacket(pkt);
+                }
+            }
+
+            inline void MulticastTransport::handlePacket(const std::string& pkt) {
+                std::vector<std::string> parts;
+                std::stringstream ss(pkt);
+                std::string item;
+                while (std::getline(ss, item, '\v')) parts.push_back(item);
+
+                if (parts.empty()) return;
+
+                if (parts[0] == "HEART" && parts.size() >= 4) {
+                    if (parts[1] == _dm->localUuid) return;
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    AppDescriptor d;
+                    d.uuid = parts[1];
+                    d.id = parts[2];
+                    std::stringstream gss(parts[3]);
+                    std::string g;
+                    while (std::getline(gss, g, ',')) d.groups.push_back(g);
+                    _dm->remoteApps[d.uuid] = d;
+                } else if (parts[0] == "MSG" && parts.size() >= 5) {
+                    std::string unitType = parts[1];
+                    std::string method = parts[2];
+                    std::string payload = parts[3];
+                    std::string group = parts[4];
+                    
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    bool match = false;
+                    for (auto& myG : _dm->attachedGroups) {
+                        if (GroupMatcher::match(group, myG)) { match = true; break; }
+                    }
+                    if (!match) return;
+
+                    auto& reg = Registry::get();
+                    std::lock_guard<std::mutex> regLock(reg.mtx);
+                    for (auto& [uuid, bu] : reg.instances) {
+                        if (bu && bu->unitName == unitType) {
+                            bu->dispatchNotify(method, payload);
+                        }
+                    }
+                } else if (parts[0] == "DIRECT" && parts.size() >= 5) {
+                    std::string targetAppId = parts[1];
+                    std::string method = parts[2];
+                    std::string payload = parts[3];
+                    std::string group = parts[4];
+
+                    if (targetAppId != _dm->localAppId && targetAppId != "*") return;
+
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    bool match = false;
+                    for (auto& myG : _dm->attachedGroups) {
+                        if (GroupMatcher::match(group, myG)) { match = true; break; }
+                    }
+                    if (!match) return;
+
+                    auto& reg = Registry::get();
+                    std::lock_guard<std::mutex> regLock(reg.mtx);
+                    for (auto& [uuid, bu] : reg.instances) {
+                        bu->dispatchNotify(method, payload);
+                    }
+                }
+            }
+
+            inline void BrokerTransport::init(DiscoveryManager* dm) {
+                _dm = dm;
+                sock = socket(AF_UNIX, SOCK_STREAM, 0);
+                if (sock < 0) {
+                    std::cerr << "[Horizon] Error creating broker socket" << std::endl;
+                    return;
+                }
+
+                sockaddr_un addr = {0};
+                addr.sun_family = AF_UNIX;
+                strncpy(addr.sun_path, "/tmp/horizon_broker.sock", sizeof(addr.sun_path) - 1);
+
+                if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+                    std::cerr << "\n\033[1;33m[Horizon] Warning: Secure Message Broker is not running at /tmp/horizon_broker.sock.\033[0m" << std::endl;
+                    std::cerr << "\033[1;33m          Inter-app messaging, discovery, and broadcast are disabled.\033[0m\n" << std::endl;
+                    close(sock);
+                    sock = -1;
+                    return;
+                }
+
+                active = true;
+                updateGroups();
+                listenThread = std::thread(&BrokerTransport::listenLoop, this);
+            }
+
+            inline void BrokerTransport::shutdown() {
+                active = false;
+                if (sock >= 0) {
+                    ::shutdown(sock, SHUT_RDWR);
+                    close(sock);
+                    sock = -1;
+                }
+                if (listenThread.joinable()) {
+                    listenThread.join();
+                }
+            }
+
+            inline void BrokerTransport::updateGroups() {
+                if (sock < 0) return;
+                std::string gs = "";
+                {
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    for (size_t i = 0; i < _dm->attachedGroups.size(); ++i) {
+                        gs += _dm->attachedGroups[i] + (i == _dm->attachedGroups.size() - 1 ? "" : ",");
+                    }
+                }
+                std::string reg = "REG\v" + _dm->localUuid + "\v" + _dm->localAppId + "\v" + gs;
+                sendPacket(reg);
+            }
+
+            inline void BrokerTransport::broadcast(const std::string& unitType, const std::string& method,
+                                                   const std::string& payload, const std::string& group) {
+                if (sock < 0) return;
+                std::string targetGroup = group;
+                if (targetGroup.empty()) {
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    targetGroup = "*";
+                    for (auto& g : _dm->attachedGroups) {
+                        if (g != "*") { targetGroup = g; break; }
+                    }
+                }
+                std::string msg = "MSG\v" + unitType + "\v" + method + "\v" + payload + "\v" + targetGroup;
+                sendPacket(msg);
+            }
+
+            inline void BrokerTransport::sendNotify(const std::string& targetAppId, const std::string& method,
+                                                    const std::string& payload, const std::string& group) {
+                if (sock < 0) return;
+                std::string targetGroup = group;
+                if (targetGroup.empty()) {
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    targetGroup = "*";
+                    for (auto& g : _dm->attachedGroups) {
+                        if (g != "*") { targetGroup = g; break; }
+                    }
+                }
+                std::string msg = "DIRECT\v" + targetAppId + "\v" + method + "\v" + payload + "\v" + targetGroup;
+                sendPacket(msg);
+            }
+
+            inline void BrokerTransport::sendRequest(const std::string& reqId, const std::string& targetAppId, const std::string& method,
+                                                     const std::string& payload, const std::string& group) {
+                if (sock < 0) return;
+                std::string targetGroup = group;
+                if (targetGroup.empty()) {
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    targetGroup = "*";
+                    for (auto& g : _dm->attachedGroups) {
+                        if (g != "*") { targetGroup = g; break; }
+                    }
+                }
+                std::string msg = "REQ\v" + reqId + "\v" + _dm->localUuid + "\v" + targetAppId + "\v" + method + "\v" + payload + "\v" + targetGroup;
+                sendPacket(msg);
+            }
+
+            inline void BrokerTransport::sendPacket(const std::string& data) {
+                if (sock < 0) return;
+                std::string pkt = data + "\n";
+                send(sock, pkt.c_str(), pkt.size(), MSG_NOSIGNAL);
+            }
+
+            inline void BrokerTransport::listenLoop() {
+                char buf[4096];
+                std::string partial;
+                while (active && sock >= 0) {
+                    int n = recv(sock, buf, sizeof(buf) - 1, 0);
+                    if (n <= 0) {
+                        if (active) {
+                            std::cerr << "\n\033[1;31m[Horizon] Secure Broker disconnected. Messaging disabled.\033[0m\n" << std::endl;
+                        }
+                        break;
+                    }
+                    buf[n] = '\0';
+                    partial += buf;
+
+                    size_t pos;
+                    while ((pos = partial.find('\n')) != std::string::npos) {
+                        std::string pkt = partial.substr(0, pos);
+                        partial = partial.substr(pos + 1);
+                        handlePacket(pkt);
+                    }
+                }
+                active = false;
+                if (sock >= 0) {
+                    close(sock);
+                    sock = -1;
+                }
+            }
+
+            inline void BrokerTransport::handlePacket(const std::string& pkt) {
+                std::vector<std::string> parts;
+                std::stringstream ss(pkt);
+                std::string item;
+                while (std::getline(ss, item, '\v')) parts.push_back(item);
+
+                if (parts.empty()) return;
+
+                if (parts[0] == "HEART" && parts.size() >= 4) {
+                    if (parts[1] == _dm->localUuid) return;
+                    std::lock_guard<std::mutex> lock(_dm->mtx);
+                    AppDescriptor d;
+                    d.uuid = parts[1];
+                    d.id = parts[2];
+                    std::stringstream gss(parts[3]);
+                    std::string g;
+                    while (std::getline(gss, g, ',')) d.groups.push_back(g);
+                    _dm->remoteApps[d.uuid] = d;
+                } else if (parts[0] == "MSG" && parts.size() >= 5) {
+                    std::string unitType = parts[1];
+                    std::string method = parts[2];
+                    std::string payload = parts[3];
+
+                    // Dispatch to all local instances matching unitType
+                    auto& reg = Registry::get();
+                    std::lock_guard<std::mutex> regLock(reg.mtx);
+                    for (auto& [uuid, bu] : reg.instances) {
+                        if (bu && bu->unitName == unitType) {
+                            bu->dispatchNotify(method, payload);
+                        }
+                    }
+                } else if (parts[0] == "DIRECT" && parts.size() >= 4) {
+                    std::string targetAppId = parts[1];
+                    std::string method = parts[2];
+                    std::string payload = parts[3];
+
+                    // Dispatch to all local instances
+                    auto& reg = Registry::get();
+                    std::lock_guard<std::mutex> regLock(reg.mtx);
+                    for (auto& [uuid, bu] : reg.instances) {
+                        bu->dispatchNotify(method, payload);
+                    }
+                } else if (parts[0] == "REQ" && parts.size() >= 7) {
+                    std::string reqId = parts[1];
+                    std::string senderUuid = parts[2];
+                    std::string targetAppId = parts[3];
+                    std::string method = parts[4];
+                    std::string payload = parts[5];
+                    std::string targetGroup = parts[6];
+
+                    std::thread([this, reqId, senderUuid, method, payload, targetGroup]() {
+                        auto& reg = Registry::get();
+                        std::lock_guard<std::mutex> regLock(reg.mtx);
+                        std::string response = "";
+                        for (auto& [uuid, bu] : reg.instances) {
+                            if (bu) {
+                                std::string res = bu->dispatchRequest(method, payload);
+                                if (!res.empty()) {
+                                    response = res;
+                                    break;
+                                }
+                            }
+                        }
+                        if (sock >= 0) {
+                            std::string msg = "RESP\v" + reqId + "\v" + senderUuid + "\v" + response;
+                            sendPacket(msg);
+                        }
+                    }).detach();
+                } else if (parts[0] == "RESP" && parts.size() >= 3) {
+                    std::string reqId = parts[1];
+                    std::string response = parts[2];
+
+                    std::lock_guard<std::mutex> lock(_dm->rpcMtx);
+                    auto it = _dm->pendingRpcs.find(reqId);
+                    if (it != _dm->pendingRpcs.end()) {
+                        it->second->set_value(response);
+                        _dm->pendingRpcs.erase(it);
+                    }
+                }
+            }
+
             inline AppDescriptor getLocalApp() {
                 AppDescriptor d;
-                d.id = "local";
-                d.uuid = "0000-0000-0000-0000";
+                d.id = DiscoveryManager::get().localAppId;
+                d.uuid = DiscoveryManager::get().localUuid;
+                d.groups = DiscoveryManager::get().attachedGroups;
                 return d;
             }
 
             inline HorizonList<AppDescriptor> getNetworkApps() {
-                return HorizonList<AppDescriptor>();
+                std::lock_guard<std::mutex> lock(DiscoveryManager::get().mtx);
+                HorizonList<AppDescriptor> apps;
+                for (auto& [uuid, d] : DiscoveryManager::get().remoteApps) {
+                    apps.push_back(d);
+                }
+                return apps;
             }
 
             inline void BaseUnit::kill() { 
@@ -616,6 +1433,14 @@ namespace Horizon {
             }
         }
 
+        namespace Time {
+            inline uint64_t GetTimestamp() {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()
+                ).count();
+            }
+        }
+
         namespace IO {
 
 
@@ -639,19 +1464,81 @@ namespace Horizon {
                     Log(text, Level::Info, color);
                 }
             }
+
+            struct TermiosRestorer {
+                struct termios oldt;
+                std::atomic<bool> needs_restore{false};
+
+                TermiosRestorer() {
+                    std::atexit([]() {
+                        get().restore();
+                    });
+                }
+
+                static TermiosRestorer& get() {
+                    static TermiosRestorer instance;
+                    return instance;
+                }
+
+                void backup() {
+                    bool expected = false;
+                    if (needs_restore.compare_exchange_strong(expected, true)) {
+                        tcgetattr(STDIN_FILENO, &oldt);
+                    }
+                }
+
+                void restore() {
+                    bool expected = true;
+                    if (needs_restore.compare_exchange_strong(expected, false)) {
+                        tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+                    }
+                }
+            };
+
             inline std::future<char> ReadKey() {
                 auto prom = std::make_shared<std::promise<char>>();
-                std::thread([prom]() {
-                    struct termios oldt, newt;
-                    char ch;
-                    tcgetattr(STDIN_FILENO, &oldt);
-                    newt = oldt;
+                // Use a pipe to interrupt the blocking read if needed
+                int pipefds[2];
+                if (pipe(pipefds) == -1) { prom->set_value('\0'); return prom->get_future(); }
+
+                TermiosRestorer::get().backup();
+
+                std::thread([prom, p0 = pipefds[0], p1 = pipefds[1]]() {
+                    struct termios newt = TermiosRestorer::get().oldt;
+                    char ch = '\0';
                     newt.c_lflag &= ~(ICANON | ECHO);
                     tcsetattr(STDIN_FILENO, TCSANOW, &newt);
-                    ch = getchar();
-                    tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+
+                    struct pollfd fds[2];
+                    fds[0].fd = STDIN_FILENO;
+                    fds[0].events = POLLIN;
+                    fds[1].fd = p0;
+                    fds[1].events = POLLIN;
+
+                    // Also check global/unit kill flag? ReadKey is global here, so maybe just a timeout or external signal.
+                    // For now, we use the pipe to allow the process to exit or race to finish.
+                    while (true) {
+                        int ret = poll(fds, 2, 100);
+                        if (ret > 0) {
+                            if (fds[0].revents & POLLIN) {
+                                ch = getchar();
+                                break;
+                            }
+                            if (fds[1].revents & POLLIN) {
+                                break; // interrupted
+                            }
+                        }
+                        if (current_abort_flag && current_abort_flag->load()) break;
+                    }
+
+                    TermiosRestorer::get().restore();
+                    close(p0);
+                    close(p1);
                     prom->set_value(ch);
                 }).detach();
+                
+                // We should probably store p1 somewhere to interrupt it if the race ends...
+                // But for now, just making it not block the terminal restoration is a big win.
                 return prom->get_future();
             }
         }
@@ -1486,9 +2373,15 @@ namespace Horizon {
     template<typename T>
     inline T horizon_from_string(const std::string& s) {
         if constexpr (std::is_same_v<T, std::string>) return s;
-        else if constexpr (std::is_same_v<T, int32_t>) return s.empty() ? 0 : std::stoi(s);
-        else if constexpr (std::is_same_v<T, float>) return s.empty() ? 0.0f : std::stof(s);
         else if constexpr (std::is_same_v<T, bool>) return s == "true" || s == "1";
+        else if constexpr (std::is_floating_point_v<T>) return s.empty() ? 0.0f : static_cast<T>(std::stof(s));
+        else if constexpr (std::is_integral_v<T>) {
+            if constexpr (std::is_unsigned_v<T>) {
+                return s.empty() ? 0 : static_cast<T>(std::stoul(s));
+            } else {
+                return s.empty() ? 0 : static_cast<T>(std::stol(s));
+            }
+        }
         return T();
     }
 
@@ -1505,4 +2398,44 @@ namespace Horizon {
     inline std::string horizon_to_string(unsigned long long v) { return std::to_string(v); }
     inline std::string horizon_to_string(float v) { return std::to_string(v); }
     inline std::string horizon_to_string(double v) { return std::to_string(v); }
+    inline std::string horizon_to_string(const System::Type& v) { return v.toString(); }
+
+    template<typename T>
+    inline std::string horizon_to_string(const std::complex<T>& v) {
+        std::stringstream ss;
+        ss << v.real() << (v.imag() >= 0 ? "+" : "") << v.imag() << "i";
+        return ss.str();
+    }
+
+    template<typename T>
+    inline std::string horizon_to_string(const System::Math::Quaternion<T>& v) {
+        return v.toString();
+    }
+
+    template<typename T>
+    inline System::Type horizon_get_type(const T& val) {
+        if constexpr (std::is_pointer_v<T>) {
+            if (val) return val->getType();
+            return System::Type("null");
+        } else {
+            if constexpr (std::is_same_v<T, int8_t>) return System::Type("int8");
+            else if constexpr (std::is_same_v<T, int16_t>) return System::Type("int16");
+            else if constexpr (std::is_same_v<T, int32_t>) return System::Type("int32");
+            else if constexpr (std::is_same_v<T, int64_t>) return System::Type("int64");
+            else if constexpr (std::is_same_v<T, uint8_t>) return System::Type("uint8");
+            else if constexpr (std::is_same_v<T, uint16_t>) return System::Type("uint16");
+            else if constexpr (std::is_same_v<T, uint32_t>) return System::Type("uint32");
+            else if constexpr (std::is_same_v<T, uint64_t>) return System::Type("uint64");
+            else if constexpr (std::is_same_v<T, float>) return System::Type("float32");
+            else if constexpr (std::is_same_v<T, double>) return System::Type("float64");
+            else if constexpr (std::is_same_v<T, std::string>) return System::Type("string");
+            else if constexpr (std::is_same_v<T, bool>) return System::Type("bool");
+            else if constexpr (std::is_same_v<T, char>) return System::Type("char");
+            else if constexpr (std::is_same_v<T, std::complex<float>>) return System::Type("complex32");
+            else if constexpr (std::is_same_v<T, std::complex<double>>) return System::Type("complex64");
+            else if constexpr (std::is_same_v<T, System::Math::Quaternion<float>>) return System::Type("quat32");
+            else if constexpr (std::is_same_v<T, System::Math::Quaternion<double>>) return System::Type("quat64");
+            else return System::Type("unknown");
+        }
+    }
 }

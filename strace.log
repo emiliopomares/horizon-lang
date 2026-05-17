@@ -1,0 +1,177 @@
+8526  execve("./broadcast_finder", ["./broadcast_finder"], 0x7fffd880fbd8 /* 68 vars */) = 0
+8526  brk(NULL)                         = 0x5ec914e2e000
+8526  mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x743c70b3a000
+8526  access("/etc/ld.so.preload", R_OK) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/glibc-hwcaps/x86-64-v2/libonnxruntime.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+8526  newfstatat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/glibc-hwcaps/x86-64-v2/", 0x7ffc4568e4b0, 0) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/libonnxruntime.so.1", O_RDONLY|O_CLOEXEC) = 10
+8526  read(10, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+8526  fstat(10, {st_mode=S_IFREG|0755, st_size=16559416, ...}) = 0
+8526  mmap(NULL, 16581728, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 10, 0) = 0x743c6fa00000
+8526  mprotect(0x743c6fa76000, 15896576, PROT_NONE) = 0
+8526  mmap(0x743c6fa76000, 13058048, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x76000) = 0x743c6fa76000
+8526  mmap(0x743c706ea000, 2834432, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0xcea000) = 0x743c706ea000
+8526  mmap(0x743c7099f000, 184320, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0xf9e000) = 0x743c7099f000
+8526  mmap(0x743c709cc000, 17504, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0) = 0x743c709cc000
+8526  close(10)                         = 0
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/libstdc++.so.6", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 10
+8526  fstat(10, {st_mode=S_IFREG|0644, st_size=107271, ...}) = 0
+8526  mmap(NULL, 107271, PROT_READ, MAP_PRIVATE, 10, 0) = 0x743c70b1f000
+8526  close(10)                         = 0
+8526  openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libstdc++.so.6", O_RDONLY|O_CLOEXEC) = 10
+8526  read(10, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+8526  fstat(10, {st_mode=S_IFREG|0644, st_size=2653696, ...}) = 0
+8526  mmap(NULL, 2670920, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 10, 0) = 0x743c6f600000
+8526  mmap(0x743c6f6a2000, 1363968, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0xa2000) = 0x743c6f6a2000
+8526  mmap(0x743c6f7ef000, 557056, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x1ef000) = 0x743c6f7ef000
+8526  mmap(0x743c6f877000, 73728, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x276000) = 0x743c6f877000
+8526  mmap(0x743c6f889000, 12616, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0) = 0x743c6f889000
+8526  close(10)                         = 0
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 10
+8526  read(10, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+8526  fstat(10, {st_mode=S_IFREG|0644, st_size=178928, ...}) = 0
+8526  mmap(NULL, 181160, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 10, 0) = 0x743c70af2000
+8526  mmap(0x743c70af6000, 143360, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x4000) = 0x743c70af6000
+8526  mmap(0x743c70b19000, 16384, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x27000) = 0x743c70b19000
+8526  mmap(0x743c70b1d000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x2a000) = 0x743c70b1d000
+8526  close(10)                         = 0
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/libc.so.6", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 10
+8526  read(10, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0000\247\2\0\0\0\0\0"..., 832) = 832
+8526  pread64(10, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 896, 64) = 896
+8526  fstat(10, {st_mode=S_IFREG|0755, st_size=2326088, ...}) = 0
+8526  pread64(10, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 896, 64) = 896
+8526  mmap(NULL, 2371152, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 10, 0) = 0x743c6f200000
+8526  mmap(0x743c6f228000, 1675264, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x28000) = 0x743c6f228000
+8526  mmap(0x743c6f3c1000, 454656, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x1c1000) = 0x743c6f3c1000
+8526  mmap(0x743c6f430000, 24576, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x22f000) = 0x743c6f430000
+8526  mmap(0x743c6f436000, 52816, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0) = 0x743c6f436000
+8526  close(10)                         = 0
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/libdl.so.2", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libdl.so.2", O_RDONLY|O_CLOEXEC) = 10
+8526  read(10, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+8526  fstat(10, {st_mode=S_IFREG|0644, st_size=14560, ...}) = 0
+8526  mmap(NULL, 16400, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 10, 0) = 0x743c70aed000
+8526  mmap(0x743c70aee000, 4096, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x1000) = 0x743c70aee000
+8526  mmap(0x743c70aef000, 4096, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x2000) = 0x743c70aef000
+8526  mmap(0x743c70af0000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x2000) = 0x743c70af0000
+8526  close(10)                         = 0
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/librt.so.1", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/lib/x86_64-linux-gnu/librt.so.1", O_RDONLY|O_CLOEXEC) = 10
+8526  read(10, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+8526  fstat(10, {st_mode=S_IFREG|0644, st_size=14776, ...}) = 0
+8526  mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x743c70aeb000
+8526  mmap(NULL, 16400, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 10, 0) = 0x743c70ae6000
+8526  mmap(0x743c70ae7000, 4096, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x1000) = 0x743c70ae7000
+8526  mmap(0x743c70ae8000, 4096, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x2000) = 0x743c70ae8000
+8526  mmap(0x743c70ae9000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x2000) = 0x743c70ae9000
+8526  close(10)                         = 0
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/libpthread.so.0", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libpthread.so.0", O_RDONLY|O_CLOEXEC) = 10
+8526  read(10, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+8526  fstat(10, {st_mode=S_IFREG|0644, st_size=14560, ...}) = 0
+8526  mmap(NULL, 16400, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 10, 0) = 0x743c70ae1000
+8526  mmap(0x743c70ae2000, 4096, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x1000) = 0x743c70ae2000
+8526  mmap(0x743c70ae3000, 4096, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x2000) = 0x743c70ae3000
+8526  mmap(0x743c70ae4000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x2000) = 0x743c70ae4000
+8526  close(10)                         = 0
+8526  openat(AT_FDCWD, "/home/carla-pineapple/code/horizon-lang-claude/third_party/onnxruntime/lib/libm.so.6", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)
+8526  openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libm.so.6", O_RDONLY|O_CLOEXEC) = 10
+8526  read(10, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+8526  fstat(10, {st_mode=S_IFREG|0644, st_size=1096120, ...}) = 0
+8526  mmap(NULL, 1097752, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 10, 0) = 0x743c709d4000
+8526  mmap(0x743c709e5000, 569344, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x11000) = 0x743c709e5000
+8526  mmap(0x743c70a70000, 454656, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x9c000) = 0x743c70a70000
+8526  mmap(0x743c70adf000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 10, 0x10a000) = 0x743c70adf000
+8526  close(10)                         = 0
+8526  mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x743c709d2000
+8526  mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x743c6f9fd000
+8526  arch_prctl(ARCH_SET_FS, 0x743c6f9fdb00) = 0
+8526  set_tid_address(0x743c6f9fddd0)   = 8526
+8526  set_robust_list(0x743c6f9fdde0, 24) = 0
+8526  rseq(0x743c6f9fd6a0, 0x20, 0, 0x53053053) = 0
+8526  mprotect(0x743c6f430000, 16384, PROT_READ) = 0
+8526  mprotect(0x743c70adf000, 4096, PROT_READ) = 0
+8526  mprotect(0x743c70ae4000, 4096, PROT_READ) = 0
+8526  mprotect(0x743c70ae9000, 4096, PROT_READ) = 0
+8526  mprotect(0x743c70af0000, 4096, PROT_READ) = 0
+8526  mprotect(0x743c70b1d000, 4096, PROT_READ) = 0
+8526  mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x743c6f9fb000
+8526  mprotect(0x743c6f877000, 61440, PROT_READ) = 0
+8526  mprotect(0x743c7099f000, 176128, PROT_READ) = 0
+8526  mprotect(0x5ec902476000, 4096, PROT_READ) = 0
+8526  mprotect(0x743c70b81000, 8192, PROT_READ) = 0
+8526  prlimit64(0, RLIMIT_STACK, NULL, {rlim_cur=8192*1024, rlim_max=RLIM64_INFINITY}) = 0
+8526  getrandom("\x1e\xc3\xd5\xf3\x73\x7d\x35\xbe", 8, GRND_NONBLOCK) = 8
+8526  munmap(0x743c70b1f000, 107271)    = 0
+8526  futex(0x743c6f8897bc, FUTEX_WAKE_PRIVATE, 2147483647) = 0
+8526  brk(NULL)                         = 0x5ec914e2e000
+8526  brk(0x5ec914e61000)               = 0x5ec914e61000
+8526  socket(AF_UNIX, SOCK_STREAM, 0)   = 10
+8526  connect(10, {sa_family=AF_UNIX, sun_path="/tmp/horizon_broker.sock"}, 110) = 0
+8526  sendto(10, "REG\vfd8ca7d7-e8c5-4e62-b2f6fa9f6"..., 43, MSG_NOSIGNAL, NULL, 0) = 43
+8526  rt_sigaction(SIGRT_1, {sa_handler=0x743c6f2a1030, sa_mask=[], sa_flags=SA_RESTORER|SA_ONSTACK|SA_RESTART|SA_SIGINFO, sa_restorer=0x743c6f245f60}, NULL, 8) = 0
+8526  rt_sigprocmask(SIG_UNBLOCK, [RTMIN RT_1], NULL, 8) = 0
+8526  mmap(NULL, 8392704, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK, -1, 0) = 0x743c6e9ff000
+8526  madvise(0x743c6e9ff000, 4096, MADV_GUARD_INSTALL) = 0
+8526  rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0
+8526  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x743c6f1ff950, parent_tid=0x743c6f1ff950, exit_signal=0, stack=0x743c6e9ff000, stack_size=0x7ffb40, tls=0x743c6f1ff680} <unfinished ...>
+8528  rseq(0x743c6f1ff220, 0x20, 0, 0x53053053 <unfinished ...>
+8526  <... clone3 resumed> => {parent_tid=[8528]}, 88) = 8528
+8526  rt_sigprocmask(SIG_SETMASK, [] <unfinished ...>
+8528  <... rseq resumed>)               = 0
+8526  <... rt_sigprocmask resumed>, NULL, 8) = 0
+8528  set_robust_list(0x743c6f1ff960, 24 <unfinished ...>
+8526  futex(0x743c6f8897c8, FUTEX_WAKE_PRIVATE, 2147483647 <unfinished ...>
+8528  <... set_robust_list resumed>)    = 0
+8526  <... futex resumed>)              = 0
+8528  rt_sigprocmask(SIG_SETMASK, [] <unfinished ...>
+8526  sendto(10, "REG\vfd8ca7d7-e8c5-4e62-b2f6fa9f6"..., 75, MSG_NOSIGNAL, NULL, 0 <unfinished ...>
+8528  <... rt_sigprocmask resumed>, NULL, 8) = 0
+8528  recvfrom(10 <unfinished ...>
+8526  <... sendto resumed>)             = 75
+8526  mmap(NULL, 8392704, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK, -1, 0) = 0x743c6e1fe000
+8526  madvise(0x743c6e1fe000, 4096, MADV_GUARD_INSTALL) = 0
+8526  rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0
+8526  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x743c6e9fe950, parent_tid=0x743c6e9fe950, exit_signal=0, stack=0x743c6e1fe000, stack_size=0x7ffb40, tls=0x743c6e9fe680} => {parent_tid=[8529]}, 88) = 8529
+8526  rt_sigprocmask(SIG_SETMASK, [], NULL, 8) = 0
+8526  mmap(NULL, 8392704, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK, -1, 0) = 0x743c6d9fd000
+8526  madvise(0x743c6d9fd000, 4096, MADV_GUARD_INSTALL) = 0
+8526  rt_sigprocmask(SIG_BLOCK, ~[], [], 8) = 0
+8526  clone3({flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, child_tid=0x743c6e1fd950, parent_tid=0x743c6e1fd950, exit_signal=0, stack=0x743c6d9fd000, stack_size=0x7ffb40, tls=0x743c6e1fd680} => {parent_tid=[8530]}, 88) = 8530
+8526  rt_sigprocmask(SIG_SETMASK, [], NULL, 8) = 0
+8526  futex(0x743c6e1fd950, FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME, 8530, NULL, FUTEX_BITSET_MATCH_ANY <unfinished ...>
+8530  rseq(0x743c6e1fd220, 0x20, 0, 0x53053053) = 0
+8530  set_robust_list(0x743c6e1fd960, 24) = 0
+8530  rt_sigprocmask(SIG_SETMASK, [], NULL, 8) = 0
+8530  futex(0x743c6e9fe950, FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME, 8529, NULL, FUTEX_BITSET_MATCH_ANY <unfinished ...>
+8529  rseq(0x743c6e9fe220, 0x20, 0, 0x53053053) = 0
+8529  set_robust_list(0x743c6e9fe960, 24) = 0
+8529  rt_sigprocmask(SIG_SETMASK, [], NULL, 8) = 0
+8529  mmap(NULL, 134217728, PROT_NONE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x743c65800000
+8529  munmap(0x743c65800000, 41943040)  = 0
+8529  munmap(0x743c6c000000, 25165824)  = 0
+8529  mprotect(0x743c68000000, 135168, PROT_READ|PROT_WRITE) = 0
+8529  fstat(1, {st_mode=S_IFCHR|0600, st_rdev=makedev(0x88, 0x7), ...}) = 0
+8529  write(1, "Finder started. Waiting 2s for d"..., 48) = 48
+8529  futex(0x5ec914e471a0, FUTEX_WAIT_BITSET_PRIVATE, 0, {tv_sec=1661, tv_nsec=219676672}, FUTEX_BITSET_MATCH_ANY) = -1 ETIMEDOUT (Connection timed out)
+8529  futex(0x5ec914e47158, FUTEX_WAKE_PRIVATE, 1) = 0
+8529  write(1, "\33[31mFinder: Could not locate se"..., 72) = 72
+8529  write(1, "Finder finished.\33[0m\n", 21) = 21
+8529  rt_sigprocmask(SIG_BLOCK, ~[RT_1], NULL, 8) = 0
+8529  madvise(0x743c6e1fe000, 8368128, MADV_DONTNEED) = 0
+8529  exit(0)                           = ?
+8529  +++ exited with 0 +++
+8530  <... futex resumed>)              = 0
+8530  rt_sigprocmask(SIG_BLOCK, ~[RT_1], NULL, 8) = 0
+8530  madvise(0x743c6d9fd000, 8368128, MADV_DONTNEED) = 0
+8530  exit(0)                           = ?
+8526  <... futex resumed>)              = 0
+8530  +++ exited with 0 +++
+8526  close(10)                         = 0
+8526  futex(0x743c6f1ff950, FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME, 8528, NULL, FUTEX_BITSET_MATCH_ANY) = ?
+8528  <... recvfrom resumed> <unfinished ...>) = ?
+8528  +++ killed by SIGKILL +++
+8526  +++ killed by SIGKILL +++

@@ -108,6 +108,12 @@ class SemanticAnalyzer {
             }
             const fileScope = this.fileScopes.get(stmt._sourceFile);
             fileScope.add('__horizon_exception_engine');
+            fileScope.add('IO');
+            fileScope.add('Async');
+            fileScope.add('Math');
+            fileScope.add('Time');
+            fileScope.add('Log');
+            fileScope.add('__horizon_request');
             
             if (stmt.type === 'UnitDeclaration') {
                 fileScope.add(stmt.name);
@@ -271,7 +277,7 @@ class SemanticAnalyzer {
             for (const p of node.parameters || []) {
                 methodLexicalScope.symbols.add(p.name);
             }
-            const nextCtx = { ...ctx, lexicalScope: methodLexicalScope };
+            const nextCtx = { ...ctx, lexicalScope: methodLexicalScope, currentMethod: node };
             this.checkNodeBlock(node.body, nextCtx);
         } else if (node.type === 'LoopStatement') {
             const loopLexicalScope = { symbols: new Set(), parent: ctx.lexicalScope };
@@ -342,6 +348,11 @@ class SemanticAnalyzer {
             }
             
             ctx.lexicalScope.symbols.add(node.name);
+        } else if (node.type === 'DestructuringDeclaration') {
+            if (node.value) this.checkNode(node.value, ctx);
+            for (const name of node.names) {
+                ctx.lexicalScope.symbols.add(name);
+            }
         } else if (node.type === 'Assignment') {
             if (node.value) this.checkNode(node.value, ctx);
             if (node.target.type === 'Identifier') {
@@ -387,6 +398,8 @@ class SemanticAnalyzer {
             const calleeStr = this.getCalleeString(node.callee);
             if (calleeStr === 'IO.ReadKey') return 'Future<char>';
             if (calleeStr === 'Async.delay') return 'Future<void>';
+            if (calleeStr === 'Time.GetTimestamp') return 'uint64';
+            if (calleeStr === 'Log') return 'void';
             
             return calleeType;
         } else if (node.type === 'NewExpression') {
@@ -396,6 +409,7 @@ class SemanticAnalyzer {
             }
         } else if (node.type === 'AwaitExpression') {
             this.checkNode(node.expression, ctx);
+            if (ctx.currentMethod) ctx.currentMethod.isAsync = true;
         } else if (node.type === 'BreakStatement' || node.type === 'ContinueStatement') {
             // Nothing to check for now
         } else if (node.type === 'UnaryExpression') {

@@ -1,0 +1,706 @@
+// Generated from grammar/HorizonParser.g4 by ANTLR 4.13.1
+// jshint ignore: start
+import antlr4 from 'antlr4';
+
+// This class defines a complete generic visitor for a parse tree produced by HorizonParser.
+
+export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
+
+	// Visit a parse tree produced by HorizonParser#program.
+	visitProgram(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#nl.
+	visitNl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtDeclaration.
+	visitStmtDeclaration(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtAssignment.
+	visitStmtAssignment(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtModuleDecl.
+	visitStmtModuleDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtImport.
+	visitStmtImport(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtUnitDecl.
+	visitStmtUnitDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtInterfaceDecl.
+	visitStmtInterfaceDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtReturn.
+	visitStmtReturn(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtGoto.
+	visitStmtGoto(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtGuardGoto.
+	visitStmtGuardGoto(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtLoop.
+	visitStmtLoop(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtWhile.
+	visitStmtWhile(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtFor.
+	visitStmtFor(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtIf.
+	visitStmtIf(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtBreak.
+	visitStmtBreak(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtContinue.
+	visitStmtContinue(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtConnection.
+	visitStmtConnection(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtNotify.
+	visitStmtNotify(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtBroadcast.
+	visitStmtBroadcast(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtRequest.
+	visitStmtRequest(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtExpression.
+	visitStmtExpression(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#metaBlock.
+	visitMetaBlock(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#metaItem.
+	visitMetaItem(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#LetDeclaration.
+	visitLetDeclaration(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#ConstDeclaration.
+	visitConstDeclaration(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#TypedDeclaration.
+	visitTypedDeclaration(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#UninitializedDeclaration.
+	visitUninitializedDeclaration(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#UntypedAwaitDeclaration.
+	visitUntypedAwaitDeclaration(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#returnStmt.
+	visitReturnStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#unitDecl.
+	visitUnitDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#interfaceDecl.
+	visitInterfaceDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#interfaceMethodDecl.
+	visitInterfaceMethodDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#unitBodyElement.
+	visitUnitBodyElement(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#behaviorDecl.
+	visitBehaviorDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#behaviorStmt.
+	visitBehaviorStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#namedBlockDecl.
+	visitNamedBlockDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#loopStmt.
+	visitLoopStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#ifStmt.
+	visitIfStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#whileStmt.
+	visitWhileStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtForC.
+	visitStmtForC(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtForIn.
+	visitStmtForIn(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#methodDecl.
+	visitMethodDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#visibility.
+	visitVisibility(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#parameterList.
+	visitParameterList(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#parameter.
+	visitParameter(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#AssignExpr.
+	visitAssignExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#indexAccess.
+	visitIndexAccess(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#assignOp.
+	visitAssignOp(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#ModuleDeclRule.
+	visitModuleDeclRule(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#SimpleImport.
+	visitSimpleImport(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#DestructuredImport.
+	visitDestructuredImport(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#FromImport.
+	visitFromImport(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#FromSimpleImport.
+	visitFromSimpleImport(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#importList.
+	visitImportList(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#importItem.
+	visitImportItem(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#InterpStringLitExpr.
+	visitInterpStringLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#IndexAccessExpr.
+	visitIndexAccessExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#ComparisonExpr.
+	visitComparisonExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#AwaitAssignExpr.
+	visitAwaitAssignExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StringLitExpr.
+	visitStringLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#LogicalAndExpr.
+	visitLogicalAndExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#DictLiteral.
+	visitDictLiteral(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#QualifiedNameExpr.
+	visitQualifiedNameExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#EqualityExpr.
+	visitEqualityExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#UpdateExpr.
+	visitUpdateExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#UntypedLambdaExpression.
+	visitUntypedLambdaExpression(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#NullLitExpr.
+	visitNullLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#VoidLitExpr.
+	visitVoidLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#UnaryExpr.
+	visitUnaryExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#AwaitParallelExpr.
+	visitAwaitParallelExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#LogicalOrExpr.
+	visitLogicalOrExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#AwaitExpr.
+	visitAwaitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#ListLiteral.
+	visitListLiteral(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#MulDivExpr.
+	visitMulDivExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#FunctionCallExpr.
+	visitFunctionCallExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#IntLitExpr.
+	visitIntLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#FloatLitExpr.
+	visitFloatLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#TrueLitExpr.
+	visitTrueLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#NewExpr.
+	visitNewExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#CharLitExpr.
+	visitCharLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#ParenExpr.
+	visitParenExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#FalseLitExpr.
+	visitFalseLitExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#MemberAccessExpr.
+	visitMemberAccessExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#LambdaExpression.
+	visitLambdaExpression(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#AddSubExpr.
+	visitAddSubExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#argumentList.
+	visitArgumentList(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#argumentName.
+	visitArgumentName(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#argument.
+	visitArgument(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#qualifiedName.
+	visitQualifiedName(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Int8Type.
+	visitInt8Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Int16Type.
+	visitInt16Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Int32Type.
+	visitInt32Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Int64Type.
+	visitInt64Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Uint8Type.
+	visitUint8Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Uint16Type.
+	visitUint16Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Uint32Type.
+	visitUint32Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Uint64Type.
+	visitUint64Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Float32Type.
+	visitFloat32Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Float64Type.
+	visitFloat64Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Complex32Type.
+	visitComplex32Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Complex64Type.
+	visitComplex64Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Quat32Type.
+	visitQuat32Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Quat64Type.
+	visitQuat64Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StringType.
+	visitStringType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#BoolType.
+	visitBoolType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#CharType.
+	visitCharType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#VoidType.
+	visitVoidType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#AutoType.
+	visitAutoType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#FutureType.
+	visitFutureType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#ListType.
+	visitListType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#DictType.
+	visitDictType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#InletType.
+	visitInletType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#OutletType.
+	visitOutletType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#NamedType.
+	visitNamedType(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#TypeFunction.
+	visitTypeFunction(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+
+}

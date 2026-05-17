@@ -1,0 +1,37 @@
+#meta = { 
+    appid = "com.axioma.server",
+    broadcastGroups = [ "com.perplexsoft.ai.models.furniture","com.axioma.broadcast" ]
+}
+
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit MyServer {
+    behavior {
+        loop {
+            IO.Console.Log("Server broadcasting message...")
+            MyServer.*^signal("Hello from Server")
+            await Async.delay(2.0)
+        }
+    }
+    
+    +directSignal(msg: string) {
+        IO.Console.Log($"[Server] Received direct signal: {msg}", color=IO.Console.Colors.Cyan)
+    }
+
+    +checkCode(code:uint32):string {
+        IO.Console.Log($"[Server] somebody is asking for code {code}...", color=IO.Console.Colors.Red)
+        if (code==31416) {
+            return "valid"
+        }
+        if (code<1024) {
+            return "expired"
+        }
+        return "invalid"
+    }
+}
+
+s: MyServer = new MyServer()
+await Async.delay(20.0)
+IO.Console.Log("Killing and exitting...")
+s.kill()

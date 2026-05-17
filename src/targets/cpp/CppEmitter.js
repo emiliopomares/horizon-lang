@@ -87,8 +87,20 @@ export class CppEmitter {
             }
             if (t.startsWith('outlet ')) return `Horizon::System::Dataflow::Outlet<${this.mapType(t.slice(7).trim())}>`;
             if (t.startsWith('inlet ')) return `Horizon::System::Dataflow::Inlet<${this.mapType(t.slice(6).trim())}>`;
+            if (t === 'int8') return 'int8_t';
+            if (t === 'int16') return 'int16_t';
             if (t === 'int32' || t === 'Int32' || t === 'int') return 'int32_t';
+            if (t === 'int64') return 'int64_t';
+            if (t === 'uint8') return 'uint8_t';
+            if (t === 'uint16') return 'uint16_t';
+            if (t === 'uint32') return 'uint32_t';
+            if (t === 'uint64') return 'uint64_t';
             if (t === 'float32' || t === 'Float32' || t === 'float') return 'float';
+            if (t === 'float64' || t === 'double') return 'double';
+            if (t === 'complex32') return 'std::complex<float>';
+            if (t === 'complex64') return 'std::complex<double>';
+            if (t === 'quat32') return 'Horizon::System::Math::Quaternion<float>';
+            if (t === 'quat64') return 'Horizon::System::Math::Quaternion<double>';
             if (t === 'string' || t === 'String') return 'std::string';
             if (t === 'bool' || t === 'Bool') return 'bool';
             if (t === 'void') return 'Horizon::System::Signal';
@@ -96,6 +108,8 @@ export class CppEmitter {
             if (t === 'ValueError' || t === 'RuntimeException' || t === 'ArithmeticException' || t === 'NullReferenceException') return 'Horizon::System::Exception';
             if (this.structNames.has(t)) return t;
             if (this.unitNames.has(t)) return t + '*';
+            if (t === 'BaseUnit') return 'Horizon::System::Distributed::BaseUnit*';
+            if (t === 'Type') return 'Horizon::System::Type';
             if (t === 'Camera') return 'Horizon::System::Devices::Camera*';
             if (t === 'Window') return 'Horizon::UI::AppWindow*';
             if (t === 'Model') return 'Horizon::System::ML::Model*';
@@ -183,6 +197,9 @@ export class CppEmitter {
             const innerParts = op.operands.map(o => this._emitAsyncOperand(o));
             return `std::async(std::launch::async, [&](){ return Horizon::System::await_race(${prefix}, ${reqState}, ${innerParts.join(', ')}); })`;
         }
+        if (op.type === 'FunctionCall') {
+            return `[&](){ return ${this.visit(op)}; }`;
+        }
         return this.visit(op);
     }
 
@@ -209,9 +226,10 @@ export class CppEmitter {
                 for (const name of localStructs) this.structNames.add(name);
                 
                 for (const decl of topLevelDecls) this.visit(decl);
-                if (localUnitNames.has('Main')) {
-                    this.output += '\nint main() {\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n';
-                } else if (mainStmts.length > 0) {
+                
+                if (mainStmts.length > 0) {
+                    const entryUnitName = "__HorizonEntry";
+                    this.unitNames.add(entryUnitName);
                     const unitVars = mainStmts
                         .filter(s => (s.type === 'VariableDeclaration' && s.value) || (s.type === 'Assignment' && s.target.type === 'Identifier'))
                         .filter(s => {
@@ -235,9 +253,75 @@ export class CppEmitter {
                             const typeStr = s.value.callee.name || s.value.callee;
                             return { type: 'VariableDeclaration', name: s.target.name, varType: typeStr };
                         });
-                    const mainUnit = { type: 'UnitDeclaration', name: 'Main', body: [...synthesizedMembers, ...mainStmts], _waitVars: unitVarNames };
+                    const mainUnit = { type: 'UnitDeclaration', name: entryUnitName, body: [...synthesizedMembers, ...mainStmts], _waitVars: unitVarNames };
                     this.visit(mainUnit);
-                    this.output += '\nint main() {\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n';
+                    
+                    const metadata = node.metadata?.entries || {};
+                    const _getVal = (val) => {
+                        if (!val) return val;
+                        if (val.type === 'StringLiteral') return val.value;
+                        if (val.type === 'ListLiteral') return val.elements.map(e => _getVal(e));
+                        return val;
+                    };
+                    const appId = _getVal(metadata.appid) || "local";
+                    const groups = _getVal(metadata.broadcastGroups);
+                    
+                    let defaultGroupsStr = "";
+                    if (groups) {
+                        if (Array.isArray(groups)) {
+                            defaultGroupsStr = groups.map(g => `"${g}"`).join(', ');
+                        } else {
+                            defaultGroupsStr = `"${groups}"`;
+                        }
+                    } else {
+                        defaultGroupsStr = `"*"`
+                    }
+
+                    this.output += `\nint main(int argc, char** argv) {\n`;
+                    this.output += `    auto& dm = Horizon::System::Distributed::DiscoveryManager::get();\n`;
+                    this.output += `    std::string finalAppId = "${appId}";\n`;
+                    this.output += `    std::vector<std::string> defaultGroups = { ${defaultGroupsStr} };\n`;
+                    this.output += `    bool groupsOverridden = false;\n`;
+                    this.output += `    std::vector<std::string> cmdGroups;\n`;
+                    this.output += `\n`;
+                    this.output += `    auto parseGroups = [&](std::string val) {\n`;
+                    this.output += `        groupsOverridden = true;\n`;
+                    this.output += `        std::string clean = "";\n`;
+                    this.output += `        for (char c : val) {\n`;
+                    this.output += `            if (c != '[' && c != ']' && c != '"' && c != '\\'' && c != ' ') clean += c;\n`;
+                    this.output += `        }\n`;
+                    this.output += `        std::stringstream ss(clean);\n`;
+                    this.output += `        std::string segment;\n`;
+                    this.output += `        while (std::getline(ss, segment, ',')) {\n`;
+                    this.output += `            if (!segment.empty()) cmdGroups.push_back(segment);\n`;
+                    this.output += `        }\n`;
+                    this.output += `    };\n`;
+                    this.output += `\n`;
+                    this.output += `    for (int i = 1; i < argc; ++i) {\n`;
+                    this.output += `        std::string arg = argv[i];\n`;
+                    this.output += `        if ((arg == "-a" || arg == "--appid") && i + 1 < argc) {\n`;
+                    this.output += `            finalAppId = argv[++i];\n`;
+                    this.output += `        } else if (arg.rfind("--appid=", 0) == 0) {\n`;
+                    this.output += `            finalAppId = arg.substr(8);\n`;
+                    this.output += `        } else if ((arg == "-b" || arg == "--broadcastGroups") && i + 1 < argc) {\n`;
+                    this.output += `            parseGroups(argv[++i]);\n`;
+                    this.output += `        } else if (arg.rfind("--broadcastGroups=", 0) == 0) {\n`;
+                    this.output += `            parseGroups(arg.substr(18));\n`;
+                    this.output += `        } else {\n`;
+                    this.output += `            if (arg.rfind("-", 0) != 0) {\n`;
+                    this.output += `                cmdGroups.push_back(arg);\n`;
+                    this.output += `                groupsOverridden = true;\n`;
+                    this.output += `            }\n`;
+                    this.output += `        }\n`;
+                    this.output += `    }\n`;
+                    this.output += `\n`;
+                    this.output += `    dm.localAppId = finalAppId;\n`;
+                    this.output += `    if (groupsOverridden) {\n`;
+                    this.output += `        for (const auto& g : cmdGroups) dm.attachGroup(g);\n`;
+                    this.output += `    } else {\n`;
+                    this.output += `        for (const auto& g : defaultGroups) dm.attachGroup(g);\n`;
+                    this.output += `    }\n`;
+                    this.output += `    ${entryUnitName}* app = ((new ${entryUnitName}())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n`;
                 } else {
                     this.output += '\nint main() { return 0; }\n';
                 }
@@ -342,20 +426,52 @@ export class CppEmitter {
                 }
                 this.output += '        } catch (...) {}\n';
                 this.output += '    }\n';
+                this.output += '    std::string dispatchRequest(const std::string& method, const std::string& payload) override {\n';
+                this.output += '        try {\n';
+                for (const m of methods) {
+                    if (m.visibility !== 'remote') continue;
+                    const retType = this.mapType(m.returnType);
+                    if (retType === 'void' || retType === 'Horizon::System::Signal') continue;
+                    const arg = (m.parameters && m.parameters.length > 0) ? `Horizon::horizon_from_string<${this.mapType(m.parameters[0].varType || m.parameters[0].type)}>(payload)` : "";
+                    this.output += `            if (method == "${m.name}") { return Horizon::horizon_to_string(this->${m.name}(${arg})); }\n`;
+                }
+                this.output += '        } catch (...) {}\n';
+                this.output += '        return "";\n';
+                this.output += '    }\n';
                 this.output += `    virtual ~${node.name}() {} \n`;
                 
                 for (const m of methods) {
                     const params = (m.parameters || []).map(p => `${this.mapType(p.varType || p.type)} ${p.name}`).join(', ');
-                    const retType = this.mapType(m.returnType);
+                    let retType = this.mapType(m.returnType);
+                    const isAsync = m.isAsync || (m.returnType && (m.returnType === 'Future' || (typeof m.returnType === 'string' && m.returnType.startsWith('Future<'))));
+                    
+                    if (isAsync && !retType.startsWith('std::future<')) {
+                        const inner = (m.returnType === 'void' || (m.returnType && m.returnType.type === 'VoidType')) ? 'void' : retType;
+                        retType = `std::future<${inner}>`;
+                    }
+
                     this.currentReturnType = retType;
                     const overrideKeyword = m.override ? ' override' : '';
                     this.output += `    ${retType} ${m.name}(${params})${overrideKeyword} {\n`;
                     this.indentLevel++;
+                    
                     const bodyCode = this.visit(m.body);
-                    if (bodyCode) this.output += bodyCode;
-                    if (retType === 'Horizon::System::Signal') {
-                        this.output += this.indent() + 'return {};\n';
+                    if (isAsync) {
+                        this.output += this.indent() + `return std::async(std::launch::async, [=, this]() mutable {\n`;
+                        this.indentLevel++;
+                        if (bodyCode) this.output += bodyCode;
+                        if (m.returnType === 'void' || (m.returnType && m.returnType.type === 'VoidType') || !m.returnType) {
+                            this.output += this.indent() + 'return;\n';
+                        }
+                        this.indentLevel--;
+                        this.output += this.indent() + '});\n';
+                    } else {
+                        if (bodyCode) this.output += bodyCode;
+                        if (retType === 'Horizon::System::Signal') {
+                            this.output += this.indent() + 'return {};\n';
+                        }
                     }
+                    
                     this.indentLevel--;
                     this.output += '    }\n';
                     this.currentReturnType = null;
@@ -386,8 +502,8 @@ export class CppEmitter {
                 }
                 
                 if (!ctorDecl) {
-                    const defaultInit = (baseClasses.length > 0) ? `: ${baseClasses[0]}("Unknown")` : ': BaseUnit("' + node.name + '")';
-                    this.output += `    ${node.name}() ${defaultInit} {\n`;
+                    const defaultInit = (baseClasses.length > 0) ? `: ${baseClasses[0]}(_n)` : ': BaseUnit(_n)';
+                    this.output += `    ${node.name}(const std::string& _n = "${node.name}") ${defaultInit} {\n`;
                     for (const p of props.filter(p => p.value)) {
                         const valCode = this.visit(p.value);
                         let typeStr = this.mapType(p.varType || p.type);
@@ -497,15 +613,32 @@ export class CppEmitter {
             case 'ExpressionStatement': return this.visit(node.expression);
             case 'FunctionCall': {
                 let calleeStr = this.visit(node.callee);
+                if (calleeStr === '__horizon_request') {
+                    const targetExpr = this.visit(node.args[0].value || node.args[0]);
+                    const methodNameStr = this.visit(node.args[1].value || node.args[1]).replace(/^"|"$/g, '');
+                    const rawArg = node.args[2];
+                    const payloadStr = rawArg ? this._serializeAsString(rawArg.value ?? rawArg) : '""';
+                    const retType = this._getRemoteMethodReturnType(methodNameStr);
+                    return `Horizon::System::Distributed::makeRpcRequest<${retType}>(${targetExpr}, "${methodNameStr}", ${payloadStr})`;
+                }
                 if (calleeStr === 'IO.Console.Log') calleeStr = 'Horizon::System::IO::Console::Log';
+                if (calleeStr === 'Log') calleeStr = 'Horizon::System::IO::Console::Log';
                 if (calleeStr === 'IO.ReadKey') calleeStr = 'Horizon::System::IO::ReadKey';
+                if (calleeStr === 'Time.GetTimestamp') calleeStr = 'Horizon::System::Time::GetTimestamp';
                 if (calleeStr === 'Image.Crop') calleeStr = 'Horizon::Image::Crop';
                 if (calleeStr === 'Image.Rotate') calleeStr = 'Horizon::Image::Rotate';
+                
                 let argsStr = (node.args || []).map(arg => {
                     const v = this.visit(arg.value || arg);
                     if (arg.name === 'color') return `Horizon::System::IO::Console::Level::Info, ${v}`;
                     return v;
                 }).join(', ');
+
+                // Handle getType() specially to avoid double parens
+                if (calleeStr.startsWith('Horizon::horizon_get_type(')) {
+                    return calleeStr; // Already contains the call
+                }
+
                 return `${calleeStr}(${argsStr})`;
             }
             case 'NewExpression': {
@@ -522,6 +655,7 @@ export class CppEmitter {
                 let objStr = this.visit(node.object);
                 if (this.unitNames.has(objStr)) objStr += '::instance()';
                 if (node.member === 'length') return `${objStr}.size()`;
+                if (node.member === 'getType') return `Horizon::horizon_get_type(${objStr})`;
                 if (node.member === 'append') return `${objStr}.push_back`;
                 const objName = node.object.name || (node.object.type === 'IndexAccess' ? node.object.object.name : null);
                 let objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
@@ -571,6 +705,9 @@ export class CppEmitter {
                     return (this._inBehavior === true) ? '_self_ptr' : 'this';
                 }
                 if (node.name === 'IO') return 'Horizon::System::IO';
+                if (node.name === 'Async') return 'Horizon::System::Async';
+                if (node.name === 'Math') return 'Horizon::System::Math';
+                if (node.name === 'Time') return 'Horizon::System::Time';
                 if (node.name === 'Image') return 'Horizon::Image';
                 if (this.currentCtorParams?.has(node.name)) return `_${node.name}`;
                 if (this.systemSymbolMap.has(node.name)) return this.systemSymbolMap.get(node.name);
@@ -754,7 +891,7 @@ export class CppEmitter {
                 const methodName = node.method;
                 const rawArg = (node.args || [])[0];
                 const broadcastArg = rawArg ? this._serializeAsString(rawArg.value ?? rawArg) : '""';
-                return `{ auto& _reg = Horizon::System::Distributed::Registry::get(); std::lock_guard<std::mutex> _lock(_reg.mtx); for (auto& [_k, _bu] : _reg.instances) { if (_bu && _bu->unitName == "${unitTypeName}") { auto _bu_copy = _bu; std::thread([=, this]() mutable { _bu_copy->dispatchNotify("${methodName}", ${broadcastArg}); }).detach(); } } }`;
+                return `{ Horizon::System::Distributed::DiscoveryManager::get().broadcast("${unitTypeName}", "${methodName}", ${broadcastArg}); }`;
             }
             case 'GotoStatement': {
                 const label = node.resolvedStateName;
@@ -929,6 +1066,30 @@ export class CppEmitter {
                 }
             }
         }
+        
+        if (waitVars.length > 0) {
+            const prefix = (this._inBehavior) ? '_self_ptr' : 'this';
+            this.output += this.indent() + "// Wait for top-level instantiated units to finish\n";
+            for (const v of waitVars) {
+                this.output += this.indent() + `if (${prefix}->${v}) ${prefix}->${v}->wait();\n`;
+            }
+        }
+
         this._inBehavior = oldInBehavior;
+    }
+
+    _getRemoteMethodReturnType(methodName) {
+        if (this.ast && this.ast.statements) {
+            for (const stmt of this.ast.statements) {
+                if (stmt.type === 'UnitDeclaration') {
+                    for (const member of stmt.body) {
+                        if (member.type === 'MethodDeclaration' && member.name === methodName) {
+                            return this.mapType(member.returnType);
+                        }
+                    }
+                }
+            }
+        }
+        return 'std::string';
     }
 }

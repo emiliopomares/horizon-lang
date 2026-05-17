@@ -1,15 +1,32 @@
 from Horizon.System import IO
 from Horizon.System import Async
+from Horizon.System.Time import GetTimestamp
 
 unit Main {
+
+    waitForKey() {
+        await IO.ReadKey()
+    }
+
     behavior {
         // Test 1: && Join — wait for two delays simultaneously
         // Takes ~2s total instead of ~3s (1s + 2s sequential)
+        s1:uint64 = GetTimestamp()
         IO.Console.Log("=== Test 1: Async Join (&&) ===", color=IO.Console.Colors.Green)
-        IO.Console.Log("Starting 1s and 2s delays simultaneously...")
-        let (d1, d2) = .= Async.delay(1.0) && Async.delay(2.0)
-        IO.Console.Log("Both delays finished! (should have taken ~2s)", color=IO.Console.Colors.Cyan)
-
-        IO.Console.Log("All async composition tests passed!", color=IO.Console.Colors.Green)
+        IO.Console.Log("Starting 2s and 5s delays simultaneously...")
+        let (d1, d2) .= Async.delay(2.0) && Async.delay(5.0)
+        s2:uint64 = GetTimestamp()
+        IO.Console.Log($"Both delays finished! (should have taken ~5s) elapsed = {(s2-s1)}ms", color=IO.Console.Colors.Red)
+        .= Async.delay(2.0) || Async.delay(5.0) // no need for lhs here
+        s3:uint64 = GetTimestamp()
+        IO.Console.Log($"One delay finished! (should have taken ~2s) elapsed = {(s3-s2)}ms", color=IO.Console.Colors.Green)
+        IO.Console.Log("Void join finished!", color=IO.Console.Colors.Cyan)
+        IO.Console.Log("All async composition tests passed! Wait or press a key", color=IO.Console.Colors.Green)
+        .= Async.delay(8.0) || waitForKey() // wait or press a key
+        s4:uint64 = GetTimestamp()
+        IO.Console.Log($"Wait finished! (should have taken ~8s) elapsed = {(s4-s3)}ms", color=IO.Console.Colors.Grey)
     }
 }
+
+
+m:Main = new Main()

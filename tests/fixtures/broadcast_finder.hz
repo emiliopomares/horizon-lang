@@ -1,0 +1,36 @@
+#meta = { 
+    appid = "com.axioma.finder", 
+    broadcastGroups = ["com.axioma.broadcast"] 
+}
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System.Runtime import Find
+
+unit MyServer {
+    +directSignal(msg: string) { }
+}
+
+unit FinderApp {
+    f: BaseUnit = null
+
+    behavior {
+        IO.Console.Log("Finder started. Waiting 2s for discovery...")
+        await Async.delay(2.0)
+
+        this.f = Find("com.axioma.server")
+        if (this.f == null) {
+            IO.Console.Log("Finder: Could not locate server (group mismatch or not found).", color=IO.Console.Colors.Red)
+        } else {
+            IO.Console.Log("Finder: Server located! Sending signal...")
+            this.f^directSignal("I found you!")
+            result:string
+            code:uint32 = 31416
+            result .= this.f.^checkCode(code)
+            IO.Console.Log($"The code {code} is {result}")
+        }
+
+        IO.Console.Log("Finder finished.")
+    }
+}
+
+app: FinderApp = new FinderApp()

@@ -185,12 +185,89 @@ function expandExceptions(content) {
  *   __horizon_destruct_mut([a,b], expr)
  */
 function expandDestructuring(source) {
-    // Match: let [mut] (name, name, ...) = rest-of-line
-    const pattern = /^(\s*)let\s+(mut\s+)?\(([^)]+)\)\s*=\s*(.+)$/gm;
-    return source.replace(pattern, (match, indent, mutKw, nameList, rhs) => {
+    // Match: let [mut] (name, name, ...) [=|.=] rest-of-line
+    const pattern = /^(\s*)let\s+(mut\s+)?\(([^)]+)\)\s*(=|\.=)\s*(.+)$/gm;
+    return source.replace(pattern, (match, indent, mutKw, nameList, op, rhs) => {
         const names = nameList.split(',').map(n => n.trim()).join(', ');
         const keyword = mutKw ? '__horizon_destruct_mut' : '__horizon_destruct';
-        return `${indent}${keyword}([${names}], ${rhs.trim()})`;
+        // If op is '.=', we prepend it to the rhs if it's not already there
+        let finalRhs = rhs.trim();
+        if (op === '.=' && !finalRhs.startsWith('.=')) {
+            finalRhs = '.= ' + finalRhs;
+        }
+        return `${indent}${keyword}([${names}], ${finalRhs})`;
+    });
+}
+
+function expandRequest(source) {
+    let result = '';
+    let idx = 0;
+    while (idx < source.length) {
+        let nextDotCaret = source.indexOf('.^', idx);
+        if (nextDotCaret === -1) {
+            result += source.substring(idx);
+            break;
+        }
+
+        let afterDotCaret = nextDotCaret + 2;
+        let methodMatch = /^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/.exec(source.substring(afterDotCaret));
+        if (!methodMatch) {
+            result += source.substring(idx, afterDotCaret);
+            idx = afterDotCaret;
+            continue;
+        }
+
+        let methodName = methodMatch[1];
+        let parenStart = afterDotCaret + methodMatch[0].length - 1; // index of '('
+
+        let parenCount = 1;
+        let parenEnd = -1;
+        for (let i = parenStart + 1; i < source.length; i++) {
+            if (source[i] === '(') parenCount++;
+            else if (source[i] === ')') {
+                parenCount--;
+                if (parenCount === 0) {
+                    parenEnd = i;
+                    break;
+                }
+            }
+        }
+
+        if (parenEnd === -1) {
+            result += source.substring(idx, afterDotCaret);
+            idx = afterDotCaret;
+            continue;
+        }
+
+        let beforeDotCaret = source.substring(idx, nextDotCaret);
+        let exprMatch = /([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\s*$/.exec(beforeDotCaret);
+        if (!exprMatch) {
+            result += source.substring(idx, afterDotCaret);
+            idx = afterDotCaret;
+            continue;
+        }
+
+        let expr = exprMatch[1];
+        let exprStartIdx = beforeDotCaret.length - exprMatch[0].length;
+        
+        let args = source.substring(parenStart + 1, parenEnd);
+        
+        result += beforeDotCaret.substring(0, exprStartIdx);
+        result += `__horizon_request(${expr}, "${methodName}"${args.trim() ? ', ' + args.trim() : ''})`;
+        
+        idx = parenEnd + 1;
+    }
+    return result;
+}
+
+function expandAwaitAssign(source) {
+    const assignmentPattern = /^(\s*)([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\s*\.=\s*(.+)$/gm;
+    return source.replace(assignmentPattern, (match, indent, target, expr) => {
+        const trimmedTarget = target.trim();
+        if (trimmedTarget === 'let' || trimmedTarget === 'const' || trimmedTarget === 'return') {
+            return match;
+        }
+        return `${indent}${target} = await ${expr}`;
     });
 }
 
@@ -215,6 +292,8 @@ function preprocess(source) {
     result = expandSlices(result);
     result = expandAlloc(result);
     result = expandDestructuring(result);
+    result = expandRequest(result);
+    result = expandAwaitAssign(result);
     
     // Restore strings
     result = result.replace(/__HORIZON_STR_(\d+)__/g, (match, index) => {
@@ -225,3 +304,4 @@ function preprocess(source) {
 }
 
 export { preprocess };
+

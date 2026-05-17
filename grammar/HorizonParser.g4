@@ -215,8 +215,20 @@ qualifiedName
 
 // ─── Types ──────────────────────────────────────────────────────────
 type
-    : INT32                                                # Int32Type
+    : INT8                                                 # Int8Type
+    | INT16                                                # Int16Type
+    | INT32                                                # Int32Type
+    | INT64                                                # Int64Type
+    | UINT8                                                # Uint8Type
+    | UINT16                                               # Uint16Type
+    | UINT32                                               # Uint32Type
+    | UINT64                                               # Uint64Type
     | FLOAT32                                              # Float32Type
+    | FLOAT64                                              # Float64Type
+    | COMPLEX32                                            # Complex32Type
+    | COMPLEX64                                            # Complex64Type
+    | QUAT32                                               # Quat32Type
+    | QUAT64                                               # Quat64Type
     | STRING                                               # StringType
     | BOOL                                                 # BoolType
     | CHAR                                                 # CharType
