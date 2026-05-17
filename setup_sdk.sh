@@ -10,20 +10,31 @@ echo "=== Setting up Horizon SDKs and Dependencies ==="
 
 # 1. Setup ONNX Runtime C++ SDK (v1.20.1)
 if [ ! -d "$ONNXRUNTIME_DIR/lib" ] || [ ! -d "$ONNXRUNTIME_DIR/include" ]; then
+    OS_TYPE="$(uname -s)"
+    if [ "$OS_TYPE" = "Darwin" ]; then
+        echo "macOS detected. Downloading Universal2 SDK..."
+        SDK_URL="https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-osx-universal2-1.20.1.tgz"
+        SDK_FILENAME="onnxruntime-osx-universal2-1.20.1"
+    else
+        echo "Linux detected. Downloading Linux-x64 SDK..."
+        SDK_URL="https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz"
+        SDK_FILENAME="onnxruntime-linux-x64-1.20.1"
+    fi
+
     echo "ONNX Runtime C++ SDK (v1.20.1) not found. Downloading..."
     mkdir -p "$THIRD_PARTY_DIR"
-    TEMP_TGZ="/tmp/onnxruntime-linux-x64-1.20.1.tgz"
-    wget -O "$TEMP_TGZ" "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz"
+    TEMP_TGZ="/tmp/onnxruntime-sdk.tgz"
+    wget -O "$TEMP_TGZ" "$SDK_URL"
     
     echo "Extracting SDK..."
     TEMP_EXTRACT_DIR="/tmp/onnxruntime_extract"
     mkdir -p "$TEMP_EXTRACT_DIR"
     tar -xzf "$TEMP_TGZ" -C "$TEMP_EXTRACT_DIR"
     
-    # Move extracted folders (it extracts to onnxruntime-linux-x64-1.20.1/)
+    # Move extracted folders
     rm -rf "$ONNXRUNTIME_DIR"
     mkdir -p "$ONNXRUNTIME_DIR"
-    mv "$TEMP_EXTRACT_DIR"/onnxruntime-linux-x64-1.20.1/* "$ONNXRUNTIME_DIR"/
+    mv "$TEMP_EXTRACT_DIR"/"$SDK_FILENAME"/* "$ONNXRUNTIME_DIR"/
     
     # Cleanup
     rm -rf "$TEMP_EXTRACT_DIR"

@@ -247,7 +247,11 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
         console.log(`[hzc] Compiling with g++...`);
         const onnxInclude = path.join(projectRoot, 'third_party', 'onnxruntime', 'include');
         const onnxLib = path.join(projectRoot, 'third_party', 'onnxruntime', 'lib');
-        execSync(`g++ -std=c++20 -O3 -I "${runtimePath}" -I "${onnxInclude}" "${cppOutputPath}" -o "${binaryOutputPath}" -L "${onnxLib}" -lonnxruntime -lX11 -lpthread -Wl,-rpath,"${onnxLib}"`, { stdio: 'inherit' });
+        let macFlags = '';
+        if (process.platform === 'darwin') {
+            macFlags = ' -I/opt/X11/include -L/opt/X11/lib';
+        }
+        execSync(`g++ -std=c++20 -O3 -I "${runtimePath}" -I "${onnxInclude}"${macFlags} "${cppOutputPath}" -o "${binaryOutputPath}" -L "${onnxLib}" -lonnxruntime -lX11 -lpthread -Wl,-rpath,"${onnxLib}"`, { stdio: 'inherit' });
         console.log(`[hzc] Build successful -> ${binaryOutputPath}`);
     } catch (e) {
         console.error(`[hzc] GCC Compilation failed!`);
