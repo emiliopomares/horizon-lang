@@ -249,7 +249,7 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
         const onnxLib = path.join(projectRoot, 'third_party', 'onnxruntime', 'lib');
         let macFlags = '';
         if (process.platform === 'darwin') {
-            macFlags = ' -I/opt/X11/include -L/opt/X11/lib';
+            macFlags = ' -I/opt/X11/include -L/opt/X11/lib -x objective-c++ -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation';
         }
         execSync(`g++ -std=c++20 -O3 -I "${runtimePath}" -I "${onnxInclude}"${macFlags} "${cppOutputPath}" -o "${binaryOutputPath}" -L "${onnxLib}" -lonnxruntime -lX11 -lpthread -Wl,-rpath,"${onnxLib}"`, { stdio: 'inherit' });
         console.log(`[hzc] Build successful -> ${binaryOutputPath}`);

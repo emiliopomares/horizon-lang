@@ -2237,6 +2237,111 @@ namespace Horizon {
                 return devices;
             }
 
+#ifdef __APPLE__
+@interface MacCameraGrabber : NSObject<AVCaptureVideoDataOutputSampleBufferDelegate> {
+    AVCaptureSession* _session;
+    uint8_t* _rgbBuffer;
+    std::mutex _mutex;
+    std::atomic<bool> _newFrame;
+    int _width;
+    int _height;
+    BOOL _hasCamera;
+}
+- (BOOL)hasCamera;
+- (void)start;
+- (void)stop;
+- (bool)getFrame:(uint8_t*)dest;
+@end
+
+@implementation MacCameraGrabber
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _width = 640;
+        _height = 480;
+        _rgbBuffer = (uint8_t*)malloc(_width * _height * 3);
+        _newFrame = false;
+        _hasCamera = NO;
+        [self setupSession];
+    }
+    return self;
+}
+
+- (BOOL)hasCamera {
+    return _hasCamera;
+}
+
+- (void)setupSession {
+    _session = [[AVCaptureSession alloc] init];
+    _session.sessionPreset = AVCaptureSessionPreset640x480;
+    
+    AVCaptureDevice* device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+    if (!device) return;
+    
+    NSError* error = nil;
+    AVCaptureDeviceInput* input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+    if (!input) return;
+    
+    [_session addInput:input];
+    
+    AVCaptureVideoDataOutput* output = [[AVCaptureVideoDataOutput alloc] init];
+    [output setSampleBufferDelegate:self queue:dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0)];
+    output.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)};
+    [_session addOutput:output];
+    _hasCamera = YES;
+}
+
+- (void)start {
+    [_session startRunning];
+}
+
+- (void)stop {
+    [_session stopRunning];
+}
+
+- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer fromConnection:(AVCaptureConnection *)connection {
+    CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    CVPixelBufferLockBaseAddress(imageBuffer, 0);
+    
+    uint8_t* baseAddress = (uint8_t*)CVPixelBufferGetBaseAddress(imageBuffer);
+    int bytesPerRow = CVPixelBufferGetBytesPerRow(imageBuffer);
+    int width = CVPixelBufferGetWidth(imageBuffer);
+    int height = CVPixelBufferGetHeight(imageBuffer);
+    
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        for (int y = 0; y < height; ++y) {
+            uint8_t* srcRow = baseAddress + y * bytesPerRow;
+            uint8_t* dstRow = _rgbBuffer + y * width * 3;
+            for (int x = 0; x < width; ++x) {
+                dstRow[x * 3] = srcRow[x * 4 + 2];     // R
+                dstRow[x * 3 + 1] = srcRow[x * 4 + 1]; // G
+                dstRow[x * 3 + 2] = srcRow[x * 4];     // B
+            }
+        }
+        _newFrame = true;
+    }
+    
+    CVPixelBufferUnlockBaseAddress(imageBuffer, 0);
+}
+
+- (bool)getFrame:(uint8_t*)dest {
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_newFrame) {
+        memcpy(dest, _rgbBuffer, _width * _height * 3);
+        _newFrame = false;
+        return true;
+    }
+    return false;
+}
+
+- (void)dealloc {
+    [_session stopRunning];
+    free(_rgbBuffer);
+    [super dealloc];
+}
+@end
+#endif
 #ifdef __linux__
             struct V4L2Buffer { void* start; size_t length; };
 #endif
@@ -2310,6 +2415,27 @@ namespace Horizon {
                         }
                         ioctl(fd, VIDIOC_STREAMOFF, &type);
                         for (auto& b : buffers) munmap(b.start, b.length); close(fd);
+#elif defined(__APPLE__)
+                        MacCameraGrabber* grabber = [[MacCameraGrabber alloc] init];
+                        if ([grabber hasCamera]) {
+                            [grabber start];
+                            IO::Console::Log("macOS AVCapture session started successfully.", IO::Console::Colors::Cyan);
+                            while (active) {
+                                Image::Image img; img.width = 640; img.height = 480;
+                                auto imgBuf = std::shared_ptr<uint8_t[]>(new uint8_t[img.width * img.height * 3]);
+                                img.data = imgBuf.get();
+                                img._owner = imgBuf;
+                                if ([grabber getFrame:img.data]) {
+                                    stream = img;
+                                }
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            }
+                            [grabber stop];
+                        } else {
+                            IO::Console::Log("No physical camera detected on macOS. Starting simulator...", IO::Console::Colors::Orange);
+                            runSimulation();
+                        }
+                        [grabber release];
 #else
                         IO::Console::Log("Direct V4L2 camera capture is unsupported on this OS. Starting simulator...", IO::Console::Colors::Orange);
                         runSimulation();
