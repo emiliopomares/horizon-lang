@@ -15,6 +15,7 @@ import { MathModule, LinalgModule } from './system/math.js';
 import { UIModule }      from './ui.js';
 import { module as MLModule } from './system/ml.js';
 import { ImageModule } from './image.js';
+import { UI2DModule } from './system/ui2d.js';
 
 // ─── Internal store ─────────────────────────────────────────────────
 
@@ -43,6 +44,8 @@ register(LinalgModule);
 register(UIModule);
 register(MLModule);
 register(ImageModule);
+register(UI2DModule);
+
 
 // ─── Public API ─────────────────────────────────────────────────────
 

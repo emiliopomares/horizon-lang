@@ -514,9 +514,17 @@ export class CppEmitter {
                     this.output += '    }\n';
                 }
                 this._currentUnitHasConstructor = !!ctorDecl;
+                const unitMemberVars = [];
+                for (const prop of props) {
+                    let typeStr = this.varTypeMap.get(`${node.name}.${prop.name}`) || this.mapType(prop.varType || prop.type);
+                    if (typeStr && typeStr.endsWith('*')) {
+                        unitMemberVars.push(prop.name);
+                    }
+                }
+                const combinedWaitVars = [...(node._waitVars || []), ...unitMemberVars];
                 this.output += `    ${node.name}* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<${node.name}*>(this), this]() mutable {\n`;
                 this.output += '        Horizon::System::Distributed::current_unit = _self_ptr;\n';
-                this.emitBehaviors(node.body, node._waitVars || []);
+                this.emitBehaviors(node.body, combinedWaitVars);
                 this.output += '        }); } return this; }\n';
                 
                 this.indentLevel--;

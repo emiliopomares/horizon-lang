@@ -3,6 +3,11 @@ export const ImageModule = {
     cppRoot: 'Horizon::Image',
     symbols: {
         'Image': { type: 'Struct', cppName: 'Image' },
+        'Load': {
+            kind: 'function',
+            signature: '(path: string) -> Image',
+            cppName: 'Load'
+        },
         'Resize': {
             type: 'Unit',
             cppName: 'Resize',

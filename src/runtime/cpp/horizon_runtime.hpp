@@ -1,5 +1,9 @@
 #pragma once
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#include "stb_image.h"
+
 #include <iostream>
 #include <cstdlib>
 #include <thread>
@@ -151,6 +155,20 @@ namespace Horizon {
             };
 
             namespace Linalg {
+                struct Vector2 {
+                    float x = 0.0f;
+                    float y = 0.0f;
+
+                    Vector2() = default;
+                    Vector2(float x, float y) : x(x), y(y) {}
+
+                    std::string toString() const {
+                        std::stringstream ss;
+                        ss << "Vector2(" << x << ", " << y << ")";
+                        return ss.str();
+                    }
+                };
+
                 struct Vector {
                     std::vector<double> data;
 
@@ -1586,12 +1604,26 @@ namespace Horizon {
     namespace Image {
         struct Image {
             int width = 0, height = 0;
+            int channels = 3;
             uint8_t* data = nullptr;
             std::shared_ptr<void> _owner;
             
             Image() {}
-            Image(int w, int h, uint8_t* d, std::shared_ptr<void> o = nullptr) : width(w), height(h), data(d), _owner(o) {}
+            Image(int w, int h, int c, uint8_t* d, std::shared_ptr<void> o = nullptr) : width(w), height(h), channels(c), data(d), _owner(o) {}
         };
+
+        inline Image Load(const std::string& path) {
+            int w = 0, h = 0, c = 0;
+            uint8_t* raw_data = stbi_load(path.c_str(), &w, &h, &c, 0);
+            if (!raw_data) {
+                std::cerr << "WARNING: Failed to load image from path: " << path << " (Reason: " << stbi_failure_reason() << ")\n";
+                return Image();
+            }
+            auto owner = std::shared_ptr<uint8_t>(raw_data, [](uint8_t* p) {
+                if (p) stbi_image_free(p);
+            });
+            return Image(w, h, c, raw_data, owner);
+        }
     }
     namespace System {
 
@@ -2545,6 +2577,120 @@ namespace Horizon {
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
+
+        class Sprite : public System::Distributed::BaseUnit {
+        public:
+            System::Math::Linalg::Vector2 position;
+            System::Math::Linalg::Vector2 scale;
+            float rotation = 0.0f;
+            Image::Image lastImg;
+            std::mutex mtx;
+
+            Sprite() : BaseUnit("Sprite"), position(0.0f, 0.0f), scale(1.0f, 1.0f), rotation(0.0f) {}
+
+            void set_position(float x, float y) {
+                std::lock_guard<std::mutex> lock(mtx);
+                position.x = x;
+                position.y = y;
+            }
+            void set_scale(float sx, float sy) {
+                std::lock_guard<std::mutex> lock(mtx);
+                scale.x = sx;
+                scale.y = sy;
+            }
+            void set_rotation(float r) {
+                std::lock_guard<std::mutex> lock(mtx);
+                rotation = r;
+            }
+            void set_image(const Image::Image& img) {
+                std::lock_guard<std::mutex> lock(mtx);
+                lastImg = img;
+            }
+
+            void draw(Display* d, ::Window win, GC gc) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (!lastImg.data || lastImg.width <= 0 || lastImg.height <= 0) return;
+
+                int srcW = lastImg.width;
+                int srcH = lastImg.height;
+                int srcC = lastImg.channels;
+
+                int dstW = (int)(srcW * std::abs(scale.x));
+                int dstH = (int)(srcH * std::abs(scale.y));
+                if (dstW <= 0 || dstH <= 0) return;
+
+                std::vector<uint32_t> local_buffer(dstW * dstH, 0);
+                std::vector<XPoint> opaque_points;
+                opaque_points.reserve(dstW * dstH);
+
+                float cos_r = std::cos(-rotation);
+                float sin_r = std::sin(-rotation);
+
+                float srcCX = srcW / 2.0f;
+                float srcCY = srcH / 2.0f;
+                float dstCX = dstW / 2.0f;
+                float dstCY = dstH / 2.0f;
+
+                float scX = scale.x != 0.0f ? scale.x : 1.0f;
+                float scY = scale.y != 0.0f ? scale.y : 1.0f;
+
+                for (int dy = 0; dy < dstH; ++dy) {
+                    for (int dx = 0; dx < dstW; ++dx) {
+                        float tx = (dx - dstCX) / scX;
+                        float ty = (dy - dstCY) / scY;
+                        float sx = tx * cos_r - ty * sin_r + srcCX;
+                        float sy = tx * sin_r + ty * cos_r + srcCY;
+
+                        int isx = (int)std::round(sx);
+                        int isy = (int)std::round(sy);
+
+                        if (isx >= 0 && isx < srcW && isy >= 0 && isy < srcH) {
+                            int srcIdx = (isy * srcW + isx) * srcC;
+                            uint8_t r = lastImg.data[srcIdx];
+                            uint8_t g = lastImg.data[srcIdx + 1];
+                            uint8_t b = lastImg.data[srcIdx + 2];
+                            uint8_t a = (srcC >= 4) ? lastImg.data[srcIdx + 3] : 255;
+
+                            if (a > 127) {
+                                local_buffer[dy * dstW + dx] = (255 << 24) | (r << 16) | (g << 8) | b;
+                                opaque_points.push_back({ (short)dx, (short)dy });
+                            }
+                        }
+                    }
+                }
+
+                int depth = DefaultDepth(d, DefaultScreen(d));
+                XImage* ximg = XCreateImage(d, DefaultVisual(d, DefaultScreen(d)), depth, ZPixmap, 0,
+                                            (char*)local_buffer.data(), dstW, dstH, 32, 0);
+
+                Pixmap mask_pixmap = XCreatePixmap(d, win, dstW, dstH, 1);
+                GC temp_mask_gc = XCreateGC(d, mask_pixmap, 0, NULL);
+
+                XSetForeground(d, temp_mask_gc, 0);
+                XFillRectangle(d, mask_pixmap, temp_mask_gc, 0, 0, dstW, dstH);
+
+                if (!opaque_points.empty()) {
+                    XSetForeground(d, temp_mask_gc, 1);
+                    XDrawPoints(d, mask_pixmap, temp_mask_gc, opaque_points.data(), opaque_points.size(), CoordModeOrigin);
+                }
+
+                int px = (int)position.x - dstW / 2;
+                int py = (int)position.y - dstH / 2;
+                XSetClipMask(d, gc, mask_pixmap);
+                XSetClipOrigin(d, gc, px, py);
+
+                XPutImage(d, win, gc, ximg, 0, 0, px, py, dstW, dstH);
+
+                XSetClipMask(d, gc, None);
+
+                ximg->data = nullptr;
+                XDestroyImage(ximg);
+
+                XFreeGC(d, temp_mask_gc);
+                XFreePixmap(d, mask_pixmap);
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
     }
 
     template<typename T>
@@ -2589,6 +2735,7 @@ namespace Horizon {
         return v.toString();
     }
 
+    inline std::string horizon_to_string(const System::Math::Linalg::Vector2& v) { return v.toString(); }
     inline std::string horizon_to_string(const System::Math::Linalg::Vector& v) { return v.toString(); }
     inline std::string horizon_to_string(const System::Math::Linalg::Matrix& v) { return v.toString(); }
     inline std::string horizon_to_string(const System::Math::Linalg::EigsResult& v) { return v.toString(); }
@@ -2616,6 +2763,7 @@ namespace Horizon {
             else if constexpr (std::is_same_v<T, std::complex<double>>) return System::Type("complex64");
             else if constexpr (std::is_same_v<T, System::Math::Quaternion<float>>) return System::Type("quat32");
             else if constexpr (std::is_same_v<T, System::Math::Quaternion<double>>) return System::Type("quat64");
+            else if constexpr (std::is_same_v<T, System::Math::Linalg::Vector2>) return System::Type("Vector2");
             else if constexpr (std::is_same_v<T, System::Math::Linalg::Vector>) return System::Type("Vector");
             else if constexpr (std::is_same_v<T, System::Math::Linalg::Matrix>) return System::Type("Matrix");
             else if constexpr (std::is_same_v<T, System::Math::Linalg::EigsResult>) return System::Type("EigsResult");

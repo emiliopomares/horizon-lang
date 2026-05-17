@@ -1,0 +1,68 @@
+#meta = {appid = "com.axioma.sprite_test"}
+from Horizon.UI import Window
+from Horizon.UI2D import Sprite
+from Horizon.Math.Linalg import Vector2
+from Horizon.Image import Image, Load
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit TennisBall {
+    sprite: Sprite = new Sprite()
+    velX: float32 = 6.0
+    velY: float32 = 4.5
+    posX: float32 = 150.0
+    posY: float32 = 150.0
+    
+    behavior {
+        IO.Console.Log("Initializing TennisBall behavior...")
+        img: Image = Load("tests/fixtures/resources/sprites/tennis-ball.png")
+        this.sprite.set_image(img)
+        this.sprite.set_scale(0.15, 0.15) // Scale ball to a nice visual size (~76x76 pixels)
+        this.sprite.set_position(this.posX, this.posY)
+        
+        while (true) {
+            // Physics / movement logic
+            this.posX = this.posX + this.velX
+            this.posY = this.posY + this.velY
+            
+            // Border collision detection (window size is 640x480)
+            // Center is (posX, posY), sprite radius is ~38 pixels
+            if (this.posX < 38.0 || this.posX > 602.0) {
+                this.velX = -this.velX
+                IO.Console.Log("Bounce Horizontal!")
+            }
+            if (this.posY < 38.0 || this.posY > 442.0) {
+                this.velY = -this.velY
+                IO.Console.Log("Bounce Vertical!")
+            }
+            
+            this.sprite.set_position(this.posX, this.posY)
+            
+            // Add subtle continuous rotation as the ball rolls/flies!
+            this.sprite.set_rotation(this.sprite.rotation + 0.05)
+            
+            await Async.delay(0.016) // ~60 FPS
+        }
+    }
+}
+
+unit Main {
+    win: Window = new Window("Horizon 2D Sprite Bouncer")
+    ball: TennisBall = new TennisBall()
+    
+    behavior {
+        IO.Console.Log("Opening window and adding Sprite...")
+        this.win.root = this.ball.sprite
+    }
+
+    dispose() {
+        this.ball.kill()
+    }
+}
+
+main: Main = new Main()
+IO.Console.Log("Running Sprite Bouncer animation demo for 8 seconds...")
+.= Async.delay(8.0)
+IO.Console.Log("Disposing Main, which will kill the TennisBall and allow graceful exit...")
+main.dispose()
+IO.Console.Log("Finished Sprite Bouncer animation successfully!")

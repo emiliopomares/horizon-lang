@@ -45,6 +45,14 @@ export const LinalgModule = {
             type: 'Struct',
             cppName: 'EigsResult',
         },
+        'Vector2': {
+            type: 'Struct',
+            cppName: 'Vector2',
+            properties: {
+                'x': { type: 'float32' },
+                'y': { type: 'float32' }
+            }
+        },
         'Eigs': {
             kind: 'function',
             signature: '(m: Matrix) -> EigsResult',
