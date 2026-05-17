@@ -9,19 +9,21 @@ ONNXRUNTIME_DIR="$THIRD_PARTY_DIR/onnxruntime"
 echo "=== Setting up Horizon SDKs and Dependencies ==="
 
 # 1. Setup ONNX Runtime C++ SDK (v1.20.1)
-if [ ! -d "$ONNXRUNTIME_DIR/lib" ] || [ ! -d "$ONNXRUNTIME_DIR/include" ]; then
     OS_TYPE="$(uname -s)"
     if [ "$OS_TYPE" = "Darwin" ]; then
-        echo "macOS detected. Downloading Universal2 SDK..."
+        EXPECTED_LIB="$ONNXRUNTIME_DIR/lib/libonnxruntime.dylib"
         SDK_URL="https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-osx-universal2-1.20.1.tgz"
         SDK_FILENAME="onnxruntime-osx-universal2-1.20.1"
+        echo "macOS detected."
     else
-        echo "Linux detected. Downloading Linux-x64 SDK..."
+        EXPECTED_LIB="$ONNXRUNTIME_DIR/lib/libonnxruntime.so"
         SDK_URL="https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz"
         SDK_FILENAME="onnxruntime-linux-x64-1.20.1"
+        echo "Linux detected."
     fi
 
-    echo "ONNX Runtime C++ SDK (v1.20.1) not found. Downloading..."
+if [ ! -f "$EXPECTED_LIB" ] || [ ! -d "$ONNXRUNTIME_DIR/include" ]; then
+    echo "ONNX Runtime C++ SDK (v1.20.1) not found or incorrect platform. Downloading..."
     mkdir -p "$THIRD_PARTY_DIR"
     TEMP_TGZ="/tmp/onnxruntime-sdk.tgz"
     wget -O "$TEMP_TGZ" "$SDK_URL"
