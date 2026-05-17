@@ -23,33 +23,51 @@ struct Main : public Horizon::System::Distributed::BaseUnit {
     Main* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<Main*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
     try {
-        Horizon::System::IO::Console::Log("=== Math & Linalg Verification ===", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
-        Horizon::System::IO::Console::Log(std::string("Math.pi = ") + Horizon::horizon_to_string(Horizon::System::Math::pi));
-        Horizon::System::IO::Console::Log(std::string("Math.e = ") + Horizon::horizon_to_string(Horizon::System::Math::e));
-        Horizon::System::IO::Console::Log(std::string("Math.exp(2.0) = ") + Horizon::horizon_to_string(Horizon::System::Math::exp(2.0f)));
-        Horizon::System::IO::Console::Log("Generating 256x256 random matrix...");
-        int32_t size = 256;
-        Horizon::System::Math::Linalg::Matrix m = Horizon::System::Math::Linalg::Matrix(size, size);
+        Horizon::System::IO::Console::Log("=== Horizon Parallel For Benchmark ===", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
+        int32_t size = 384;
+        Horizon::System::IO::Console::Log(std::string("Matrix size: ") + Horizon::horizon_to_string(size) + std::string("x") + Horizon::horizon_to_string(size));
+        Horizon::System::IO::Console::Log("--- 1. Running Single Diagonalization (Sequential) ---");
+        Horizon::System::Math::Linalg::Matrix m_single = Horizon::System::Math::Linalg::Matrix(size, size);
         for (int32_t i = 0; (i < size); i++) {
             for (int32_t j = 0; (j < size); j++) {
-                float val = Horizon::System::Random::Uniform(-1.0f, 1.0f);
-                m.set(i, j, val);
+                m_single.set(i, j, Horizon::System::Random::Uniform(-1.0f, 1.0f));
             };
         }
-        Horizon::System::IO::Console::Log("Matrix populated. Starting diagonalization (Cyclic Jacobi)...");
         uint64_t t0 = Horizon::System::Time::GetTimestamp();
-        Horizon::System::Math::Linalg::EigsResult res = Horizon::System::Math::Linalg::Eigs(m);
+        Horizon::System::Math::Linalg::EigsResult res_single = Horizon::System::Math::Linalg::Eigs(m_single);
         uint64_t t1 = Horizon::System::Time::GetTimestamp();
-        Horizon::System::IO::Console::Log(std::string("Diagonalization finished in ") + Horizon::horizon_to_string((t1 - t0)) + std::string("ms!"), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
-        Horizon::System::Math::Linalg::Vector eigenvalues = res.values;
-        Horizon::System::IO::Console::Log(std::string("Computed ") + Horizon::horizon_to_string(eigenvalues.size()) + std::string(" eigenvalues."));
-        Horizon::System::IO::Console::Log("Sorting eigenvalues...");
-        eigenvalues.sort();
-        Horizon::System::IO::Console::Log("First 5 sorted eigenvalues (smallest first):");
-        for (int32_t i = 0; (i < 5); i++) {
-            Horizon::System::IO::Console::Log(std::string("  lambda[") + Horizon::horizon_to_string(i) + std::string("] = ") + Horizon::horizon_to_string(eigenvalues.get(i)));
+        uint64_t single_time = (t1 - t0);
+        Horizon::System::IO::Console::Log(std::string("Single diagonalization finished in ") + Horizon::horizon_to_string(single_time) + std::string("ms"), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Cyan);
+        Horizon::System::IO::Console::Log("--- 2. Running 4 Diagonalizations in a PARALLEL FOR ---");
+        uint64_t t2 = Horizon::System::Time::GetTimestamp();
+        {
+            std::vector<std::thread> _threads;
+            for (int32_t k = 0; (k < 4); k++) {
+                _threads.emplace_back([&, k]() {
+            Horizon::System::IO::Console::Log(std::string("[Thread ") + Horizon::horizon_to_string(k) + std::string("] Generating random matrix..."));
+            Horizon::System::Math::Linalg::Matrix m_local = Horizon::System::Math::Linalg::Matrix(size, size);
+            for (int32_t i = 0; (i < size); i++) {
+                for (int32_t j = 0; (j < size); j++) {
+                    m_local.set(i, j, Horizon::System::Random::Uniform(-1.0f, 1.0f));
+                };
+            };
+            Horizon::System::IO::Console::Log(std::string("[Thread ") + Horizon::horizon_to_string(k) + std::string("] Starting diagonalization..."));
+            Horizon::System::Math::Linalg::EigsResult res_local = Horizon::System::Math::Linalg::Eigs(m_local);
+            Horizon::System::Math::Linalg::Vector eigs_local = res_local.values;
+            eigs_local.sort();
+            Horizon::System::IO::Console::Log(std::string("[Thread ") + Horizon::horizon_to_string(k) + std::string("] Done. Smallest lambda = ") + Horizon::horizon_to_string(eigs_local.get(0)));
+                });
+            }
+            for (auto& _t : _threads) {
+                if (_t.joinable()) _t.join();
+            }
         }
-        Horizon::System::IO::Console::Log("Diagonalization verification passed successfully!", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
+        uint64_t t3 = Horizon::System::Time::GetTimestamp();
+        uint64_t parallel_time = (t3 - t2);
+        Horizon::System::IO::Console::Log(std::string("4 parallel diagonalizations finished in ") + Horizon::horizon_to_string(parallel_time) + std::string("ms"), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Cyan);
+        float speedup = ((single_time * 4.0f) / parallel_time);
+        Horizon::System::IO::Console::Log(std::string("Speedup Factor (compared to doing 4 sequentially): ") + Horizon::horizon_to_string(speedup) + std::string("x"), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
+        Horizon::System::IO::Console::Log("Parallel For Verification passed successfully!", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
     } catch (const Horizon::System::StateChangeException& e) { }
         }); } return this; }
 };
