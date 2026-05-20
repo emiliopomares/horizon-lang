@@ -37,7 +37,7 @@ struct MyServer : public Horizon::System::Distributed::BaseUnit {
     MyServer(const std::string& _n = "MyServer") : BaseUnit(_n) {
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    MyServer* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<MyServer*>(this), this]() mutable {
+    MyServer* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<MyServer*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
     try {
         while (!_self_ptr->_is_killed) {
@@ -67,12 +67,13 @@ struct __HorizonEntry : public Horizon::System::Distributed::BaseUnit {
         this->s = static_cast<MyServer*>((new MyServer())->_start_behavior());
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    __HorizonEntry* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
+    __HorizonEntry* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
     Horizon::System::await_future(Horizon::System::Async::delay(20.0f), _self_ptr, std::string(""));
     Horizon::System::IO::Console::Log("Killing and exitting...");
     _self_ptr->s->kill();
     // Wait for top-level instantiated units to finish
+    if (_self_ptr->s) _self_ptr->s->wait();
     if (_self_ptr->s) _self_ptr->s->wait();
         }); } return this; }
 };

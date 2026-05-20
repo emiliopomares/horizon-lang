@@ -25,7 +25,7 @@ struct MyServer : public Horizon::System::Distributed::BaseUnit {
     MyServer(const std::string& _n = "MyServer") : BaseUnit(_n) {
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    MyServer* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<MyServer*>(this), this]() mutable {
+    MyServer* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<MyServer*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
         }); } return this; }
 };
@@ -48,7 +48,7 @@ struct FinderApp : public Horizon::System::Distributed::BaseUnit {
         this->f = nullptr;
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    FinderApp* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<FinderApp*>(this), this]() mutable {
+    FinderApp* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<FinderApp*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
     try {
         Horizon::System::IO::Console::Log("Finder started. Waiting 2s for discovery...");
@@ -66,6 +66,8 @@ struct FinderApp : public Horizon::System::Distributed::BaseUnit {
         }
         Horizon::System::IO::Console::Log("Finder finished.");
     } catch (const Horizon::System::StateChangeException& e) { }
+    // Wait for top-level instantiated units to finish
+    if (_self_ptr->f) _self_ptr->f->wait();
         }); } return this; }
 };
 
@@ -87,10 +89,11 @@ struct __HorizonEntry : public Horizon::System::Distributed::BaseUnit {
         this->app = static_cast<FinderApp*>((new FinderApp())->_start_behavior());
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    __HorizonEntry* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
+    __HorizonEntry* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
     /* Unknown node type: ModuleDeclaration */;
     // Wait for top-level instantiated units to finish
+    if (_self_ptr->app) _self_ptr->app->wait();
     if (_self_ptr->app) _self_ptr->app->wait();
         }); } return this; }
 };
