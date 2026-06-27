@@ -20,11 +20,11 @@ struct Main : public Horizon::System::Distributed::BaseUnit {
     Main(const std::string& _n = "Main") : BaseUnit(_n) {
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    Main* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<Main*>(this), this]() mutable {
+    Main* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<Main*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
     try {
         Horizon::System::IO::Console::Log("=== Horizon Parallel For Benchmark ===", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
-        int32_t size = 384;
+        int32_t size = 512;
         Horizon::System::IO::Console::Log(std::string("Matrix size: ") + Horizon::horizon_to_string(size) + std::string("x") + Horizon::horizon_to_string(size));
         Horizon::System::IO::Console::Log("--- 1. Running Single Diagonalization (Sequential) ---");
         Horizon::System::Math::Linalg::Matrix m_single = Horizon::System::Math::Linalg::Matrix(size, size);
@@ -33,6 +33,7 @@ struct Main : public Horizon::System::Distributed::BaseUnit {
                 m_single.set(i, j, Horizon::System::Random::Uniform(-1.0f, 1.0f));
             };
         }
+        m_single.idiosincrize();
         uint64_t t0 = Horizon::System::Time::GetTimestamp();
         Horizon::System::Math::Linalg::EigsResult res_single = Horizon::System::Math::Linalg::Eigs(m_single);
         uint64_t t1 = Horizon::System::Time::GetTimestamp();
@@ -90,9 +91,10 @@ struct __HorizonEntry : public Horizon::System::Distributed::BaseUnit {
         this->m = static_cast<Main*>((new Main())->_start_behavior());
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    __HorizonEntry* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
+    __HorizonEntry* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
     // Wait for top-level instantiated units to finish
+    if (_self_ptr->m) _self_ptr->m->wait();
     if (_self_ptr->m) _self_ptr->m->wait();
         }); } return this; }
 };

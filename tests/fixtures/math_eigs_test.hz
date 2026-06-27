@@ -5,6 +5,7 @@ from Horizon.Math.Linalg import Matrix, Vector, EigsResult, Eigs
 
 unit Main {
     behavior {
+        
         IO.Console.Log("=== Horizon Parallel For Benchmark ===", color=IO.Console.Colors.Green)
         
         size: int32 = 512

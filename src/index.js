@@ -19,11 +19,24 @@ import { HorizonErrorListener } from './compiler/errors.js';
 import { ASTBuilder } from './compiler/ASTBuilder.js';
 import { NodeInterpreter } from './targets/node/NodeInterpreter.js';
 import { CppEmitter } from './targets/cpp/CppEmitter.js';
+import { WasmEmitter } from './targets/wasm/WasmEmitter.js';
+import { NodeWasmRuntime } from './runtime/wasm/node_runtime.js';
 import { preprocess } from './compiler/preprocessor.js';
 import { SemanticAnalyzer } from './compiler/SemanticAnalyzer.js';
+import { loadPluginsFromArgs } from './plugins/loader.js';
+import { pluginRegistry } from './plugins/registry.js';
 
 function main() {
     const args = process.argv.slice(2);
+
+    const __filename = fileURLToPath(import.meta.url);
+    const projectRoot = path.resolve(path.dirname(__filename), '..');
+
+    // Load and register compiler plugins
+    const plugins = loadPluginsFromArgs(args, projectRoot);
+    for (const plugin of plugins) {
+        pluginRegistry.register(plugin);
+    }
 
     if (args.length === 0) {
         printUsage();
@@ -43,24 +56,57 @@ function main() {
         }
     }
 
+    // Parse --target flag (can be --target=wasm or --target wasm)
+    let target = null;
+    const targetFlagIndex = args.indexOf('--target');
+    if (targetFlagIndex !== -1 && targetFlagIndex + 1 < args.length) {
+        target = args[targetFlagIndex + 1];
+    } else {
+        const targetArg = args.find(arg => arg.startsWith('--target='));
+        if (targetArg) {
+            target = targetArg.substring(9);
+        }
+    }
+
     switch (command) {
         case 'run':
             if (!args[1]) {
                 console.error('Error: No input file specified.');
                 process.exit(1);
             }
-            runFile(args[1], metaOverrides);
+            if (args[1].endsWith('.hzc') || target === 'wasm') {
+                runWasm(args[1]);
+            } else {
+                runFile(args[1], metaOverrides);
+            }
             break;
 
         case 'build':
-        case '-c':
+        case '-c': {
             if (!args[1]) {
                 console.error('Error: No input file specified.');
                 process.exit(1);
             }
             const outputFlag = args.indexOf('-o');
             const output = outputFlag !== -1 ? args[outputFlag + 1] : null;
-            buildFile(args[1], output, metaOverrides);
+            
+            if (target === 'wasm' || target === 'bytecode') {
+                buildWasm(args[1], output, metaOverrides);
+            } else {
+                buildFile(args[1], output, metaOverrides);
+            }
+            break;
+        }
+
+        case 'compile-wasm':
+        case 'wasm':
+            if (!args[1]) {
+                console.error('Error: No input file specified.');
+                process.exit(1);
+            }
+            const wasmOutputFlag = args.indexOf('-o');
+            const wasmOutput = wasmOutputFlag !== -1 ? args[wasmOutputFlag + 1] : null;
+            buildWasm(args[1], wasmOutput, metaOverrides);
             break;
 
         default:
@@ -75,12 +121,23 @@ function printUsage() {
 🌅 Horizon Language Compiler v0.1.0
 
 Usage:
-  hzc run <file.hz>                Interpret a Horizon file
-  hzc build <file.hz> [-o output]  Transpile to C++
+  hzc run <file.hz>                     Interpret a Horizon file
+  hzc build <file.hz> [-o output]       Transpile to C++ (default) or WASM
+  hzc compile-wasm <file.hz> [-o out]   Compile to WASM bytecode (.hzc)
+
+Options:
+  --target <target>                     Compilation target:
+                                          - cpp (default), transpiler
+                                          - wasm, bytecode
+  --plugin <path>                       Path to dynamic plugin manifest.json
+  --load-plugin <name>                  Force load a discovered plugin (even if loadByDefault is false)
+  --exclude-plugin <name>               Exclude a plugin from being loaded
 
 Examples:
   hzc run hello.hz
   hzc build hello.hz -o hello.cpp
+  hzc build hello.hz --target wasm -o hello.hzc
+  hzc compile-wasm hello.hz -o hello.hzc
 `);
 }
 
@@ -245,16 +302,80 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
 
     try {
         console.log(`[hzc] Compiling with g++...`);
-        const onnxInclude = path.join(projectRoot, 'third_party', 'onnxruntime', 'include');
-        const onnxLib = path.join(projectRoot, 'third_party', 'onnxruntime', 'lib');
+        let includeFlags = '';
+        let linkFlags = '';
+        for (const plugin of pluginRegistry.plugins) {
+            if (plugin.cpp) {
+                if (plugin.cpp.includePaths) {
+                    for (const p of plugin.cpp.includePaths) {
+                        const resolvedPath = p.replace('{projectRoot}', projectRoot);
+                        includeFlags += ` -I"${resolvedPath}"`;
+                    }
+                }
+                if (plugin.cpp.linkFlags) {
+                    const resolvedLink = plugin.cpp.linkFlags.replace(/{projectRoot}/g, projectRoot);
+                    linkFlags += ` ${resolvedLink}`;
+                }
+            }
+        }
+
         let macFlags = '';
         if (process.platform === 'darwin') {
             macFlags = ' -I/opt/X11/include -L/opt/X11/lib -x objective-c++ -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation';
         }
-        execSync(`g++ -std=c++20 -O3 -I "${runtimePath}" -I "${onnxInclude}"${macFlags} "${cppOutputPath}" -o "${binaryOutputPath}" -L "${onnxLib}" -lonnxruntime -lX11 -lpthread -Wl,-rpath,"${onnxLib}"`, { stdio: 'inherit' });
+        const cmd = `g++ -std=c++20 -O3 -I"${projectRoot}" -I"${runtimePath}"${includeFlags}${macFlags} "${cppOutputPath}" -o "${binaryOutputPath}"${linkFlags} -lX11 -lpthread`;
+        console.log(`[hzc] Running: ${cmd}`);
+        execSync(cmd, { stdio: 'inherit' });
         console.log(`[hzc] Build successful -> ${binaryOutputPath}`);
     } catch (e) {
         console.error(`[hzc] GCC Compilation failed!`);
+        process.exit(1);
+    }
+}
+
+function buildWasm(filePath, outputPath, metaOverrides = {}) {
+    const ast = loadAst(filePath);
+
+    const analyzer = new SemanticAnalyzer();
+    try {
+        analyzer.analyze(ast, fileToSource);
+    } catch (e) {
+        if (e.prettyPrint) console.error(e.prettyPrint());
+        else console.error('Semantic Error:', e.message);
+        process.exit(1);
+    }
+
+    const hzcOutputPath = outputPath
+        ? (outputPath.endsWith('.hzc') ? outputPath : `${outputPath}.hzc`)
+        : filePath.replace(/\.hz$/, '.hzc');
+
+    const emitter = new WasmEmitter();
+    let wasmBytes;
+    try {
+        wasmBytes = emitter.emit(ast);
+    } catch (e) {
+        console.error(`[hzc] WASM compilation failed:`, e.stack || e);
+        process.exit(1);
+    }
+
+    fs.writeFileSync(hzcOutputPath, Buffer.from(wasmBytes));
+    console.log(`[hzc] Generated WASM bytecode -> ${hzcOutputPath} (${wasmBytes.length} bytes)`);
+}
+
+async function runWasm(filePath) {
+    if (!fs.existsSync(filePath)) {
+        if (fs.existsSync(filePath + '.hzc')) filePath += '.hzc';
+        else {
+            console.error(`Error: File not found: ${filePath}`);
+            process.exit(1);
+        }
+    }
+    const wasmBytes = fs.readFileSync(filePath);
+    const runtime = new NodeWasmRuntime();
+    try {
+        await runtime.run(wasmBytes);
+    } catch (e) {
+        console.error(`Runtime error:`, e.stack || e);
         process.exit(1);
     }
 }

@@ -15,18 +15,24 @@ struct YoloV8FaceDecoder : public Horizon::System::Distributed::BaseUnit {
         try {
         } catch (...) {}
     }
+    std::string dispatchRequest(const std::string& method, const std::string& payload) override {
+        try {
+        } catch (...) {}
+        return "";
+    }
     virtual ~YoloV8FaceDecoder() {} 
-    YoloV8FaceDecoder() : BaseUnit("YoloV8FaceDecoder") {
+    YoloV8FaceDecoder(const std::string& _n = "YoloV8FaceDecoder") : BaseUnit(_n) {
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    YoloV8FaceDecoder* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<YoloV8FaceDecoder*>(this)]() mutable {
+    YoloV8FaceDecoder* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<YoloV8FaceDecoder*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
-    _self_ptr->input.onUpdate(([=](Horizon::HorizonList<float> data) -> Horizon::System::Signal {
+    _self_ptr->input.onUpdate(([=, this](Horizon::HorizonList<float> data) {
         if ((data.size() == 0)) {
-            return {};
+            return;
         }
         int32_t numBoxes = 8400;
         Horizon::HorizonList<Horizon::System::ML::VisionDetection> candidates = {};
+        bool hasLandmarks = (data.size() >= (15 * 8400));
         for (int32_t i = 0; (i < 8400); i++) {
             float score_raw = data[((4 * numBoxes) + i)];
             float score = (1.0f / (1.0f + exp(-score_raw)));
@@ -42,6 +48,13 @@ struct YoloV8FaceDecoder : public Horizon::System::Distributed::BaseUnit {
                 det.height = (h / 640.0f);
                 det.x = ((cx / 640.0f) - (det.width / 2.0f));
                 det.y = ((cy / 640.0f) - (det.height / 2.0f));
+                if (hasLandmarks) {
+                    Horizon::HorizonList<float> lms = {};
+                    for (int32_t j = 0; (j < 10); j++) {
+                        lms.push_back((data[(((5 + j) * numBoxes) + i)] / 640.0f));
+                    };
+                    det.landmarks = lms;
+                };
                 candidates.push_back(det);
             };
         };
@@ -104,9 +117,8 @@ struct YoloV8FaceDecoder : public Horizon::System::Distributed::BaseUnit {
             Horizon::System::IO::Console::Log(std::string("[Face] Detected ") + Horizon::horizon_to_string(finalResults.size()) + std::string(" faces"), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
         }
         _self_ptr->outputs = finalResults;
-        return {};
     }));
-        }); return this; }
+        }); } return this; }
 };
 
 struct YoloDecoder : public Horizon::System::Distributed::BaseUnit {
@@ -119,15 +131,20 @@ struct YoloDecoder : public Horizon::System::Distributed::BaseUnit {
         try {
         } catch (...) {}
     }
+    std::string dispatchRequest(const std::string& method, const std::string& payload) override {
+        try {
+        } catch (...) {}
+        return "";
+    }
     virtual ~YoloDecoder() {} 
-    YoloDecoder() : BaseUnit("YoloDecoder") {
+    YoloDecoder(const std::string& _n = "YoloDecoder") : BaseUnit(_n) {
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    YoloDecoder* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<YoloDecoder*>(this)]() mutable {
+    YoloDecoder* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<YoloDecoder*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
-    _self_ptr->input.onUpdate(([=](Horizon::HorizonList<float> grid) -> Horizon::System::Signal {
+    _self_ptr->input.onUpdate(([=, this](Horizon::HorizonList<float> grid) {
         if ((grid.size() == 0)) {
-            return {};
+            return;
         }
         Horizon::HorizonList<Horizon::System::ML::VisionDetection> candidates = {};
         int32_t gridH = 13;
@@ -236,9 +253,8 @@ struct YoloDecoder : public Horizon::System::Distributed::BaseUnit {
             Horizon::System::IO::Console::Log(std::string("[Yolo] Found ") + Horizon::horizon_to_string(finalResults.size()) + std::string(" detections after NMS"), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Purple);
         }
         _self_ptr->outputs = finalResults;
-        return {};
     }));
-        }); return this; }
+        }); } return this; }
 };
 
 struct FaceVisionSystem : public Horizon::System::Distributed::BaseUnit {
@@ -260,13 +276,19 @@ struct FaceVisionSystem : public Horizon::System::Distributed::BaseUnit {
     _Type_decoder decoder;
     using _Type_proc = Horizon::Image::Resize*;
     _Type_proc proc;
+    std::string _requested_state_FaceVisionSystem;
     static FaceVisionSystem* instance() { static FaceVisionSystem* inst = []() { auto u = new FaceVisionSystem(); u->_is_singleton = true; return u; }(); return inst; }
     void dispatchNotify(const std::string& method, const std::string& payload) override {
         try {
         } catch (...) {}
     }
+    std::string dispatchRequest(const std::string& method, const std::string& payload) override {
+        try {
+        } catch (...) {}
+        return "";
+    }
     virtual ~FaceVisionSystem() {} 
-    FaceVisionSystem() : BaseUnit("FaceVisionSystem") {
+    FaceVisionSystem(const std::string& _n = "FaceVisionSystem") : BaseUnit(_n) {
         this->cams = {};
         this->cam = nullptr;
         this->win = nullptr;
@@ -278,82 +300,143 @@ struct FaceVisionSystem : public Horizon::System::Distributed::BaseUnit {
         this->proc = nullptr;
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    FaceVisionSystem* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<FaceVisionSystem*>(this)]() mutable {
+    FaceVisionSystem* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<FaceVisionSystem*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
-    _state_init: { if (_self_ptr->_is_killed) return; 
-        Horizon::System::IO::Console::Log("Initializing Face Vision System (YOLOv8)...", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
-        _self_ptr->cams = Horizon::System::Devices::FindDevices();
-        std::string path = "/dev/video0";
-        if ((_self_ptr->cams.size() > 0)) {
-            path = _self_ptr->cams[0];
-        };
-        _self_ptr->cam = Horizon::System::Devices::GetCamera(path);
-        _self_ptr->win = static_cast<Horizon::UI::AppWindow*>((new Horizon::UI::AppWindow("Horizon AI Face Tracker"))->_start_behavior());
-        _self_ptr->root = static_cast<Horizon::UI::StackLayout*>((new Horizon::UI::StackLayout())->_start_behavior());
-        Horizon::UI::FillLayout* videoLayer = static_cast<Horizon::UI::FillLayout*>((new Horizon::UI::FillLayout())->_start_behavior());
-        _self_ptr->video = static_cast<Horizon::UI::Video*>((new Horizon::UI::Video())->_start_behavior());
-        videoLayer->set_child(_self_ptr->video);
-        Horizon::UI::StackLayout* overlayLayer = static_cast<Horizon::UI::StackLayout*>((new Horizon::UI::StackLayout())->_start_behavior());
-        for (int32_t i = 0; (i < 20); i++) {
-            Horizon::UI::BoundingBox* box = static_cast<Horizon::UI::BoundingBox*>((new Horizon::UI::BoundingBox("Rather Handsome Face"))->_start_behavior());
-            _self_ptr->bboxes.push_back(box);
-            overlayLayer->add(box);
-        };
-        _self_ptr->root->add(videoLayer);
-        _self_ptr->root->add(overlayLayer);
-        _self_ptr->win->root = _self_ptr->root;
-        _self_ptr->ml = static_cast<Horizon::System::ML::Model*>((new Horizon::System::ML::Model("./onnx/yolov8n-face.onnx"))->_start_behavior());
-        _self_ptr->decoder = static_cast<YoloV8FaceDecoder*>((new YoloV8FaceDecoder())->_start_behavior());
-        _self_ptr->proc = static_cast<Horizon::Image::Resize*>((new Horizon::Image::Resize(640, 640))->_start_behavior());
-        _self_ptr->cam->stream.connect(_self_ptr->video->input);
-        _self_ptr->cam->stream.connect(_self_ptr->proc->input);
-        _self_ptr->ml->mapInput("images", _self_ptr->proc->output);
-        _self_ptr->ml->mapOutput("output0", _self_ptr->decoder->input);
-        _self_ptr->decoder->outputs.onUpdate(([=](Horizon::HorizonList<Horizon::System::ML::VisionDetection> results) -> Horizon::System::Signal {
-            int32_t boxIdx = 0;
-            for (auto& det : results) {
-                if ((boxIdx < 20)) {
-                    Horizon::UI::BoundingBox* box = _self_ptr->bboxes[boxIdx];
-                    box->update(det.x, det.y, det.width, det.height);
-                    box->show();
-                    boxIdx = (boxIdx + 1);
-                };
+    _state_FaceVisionSystem_init: ;
+    if (_self_ptr->_is_killed) return;
+    {
+    Horizon::System::IO::Console::Log("Initializing Face Vision System (YOLOv8)...", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
+    _self_ptr->cams = Horizon::System::Devices::FindDevices();
+    std::string path = "/dev/video0";
+    if ((_self_ptr->cams.size() > 0)) {
+        path = _self_ptr->cams[0];
+    };
+    _self_ptr->cam = Horizon::System::Devices::GetCamera(path);
+    _self_ptr->win = static_cast<Horizon::UI::AppWindow*>((new Horizon::UI::AppWindow("Horizon AI Face Tracker"))->_start_behavior());
+    _self_ptr->root = static_cast<Horizon::UI::StackLayout*>((new Horizon::UI::StackLayout())->_start_behavior());
+    Horizon::UI::FillLayout* videoLayer = static_cast<Horizon::UI::FillLayout*>((new Horizon::UI::FillLayout())->_start_behavior());
+    _self_ptr->video = static_cast<Horizon::UI::Video*>((new Horizon::UI::Video())->_start_behavior());
+    videoLayer->set_child(_self_ptr->video);
+    Horizon::UI::StackLayout* overlayLayer = static_cast<Horizon::UI::StackLayout*>((new Horizon::UI::StackLayout())->_start_behavior());
+    for (int32_t i = 0; (i < 20); i++) {
+        Horizon::UI::BoundingBox* box = static_cast<Horizon::UI::BoundingBox*>((new Horizon::UI::BoundingBox("Rather Handsome Face"))->_start_behavior());
+        _self_ptr->bboxes.push_back(box);
+        overlayLayer->add(box);
+    };
+    _self_ptr->root->add(videoLayer);
+    _self_ptr->root->add(overlayLayer);
+    _self_ptr->win->root = _self_ptr->root;
+    _self_ptr->ml = static_cast<Horizon::System::ML::Model*>((new Horizon::System::ML::Model("./onnx/yolov8n-face.onnx"))->_start_behavior());
+    _self_ptr->decoder = static_cast<YoloV8FaceDecoder*>((new YoloV8FaceDecoder())->_start_behavior());
+    _self_ptr->proc = static_cast<Horizon::Image::Resize*>((new Horizon::Image::Resize(640, 640))->_start_behavior());
+    _self_ptr->cam->stream.connect(_self_ptr->video->input);
+    _self_ptr->cam->stream.connect(_self_ptr->proc->input);
+    _self_ptr->ml->mapInput("images", _self_ptr->proc->output);
+    _self_ptr->ml->mapOutput("output0", _self_ptr->decoder->input);
+    _self_ptr->decoder->outputs.onUpdate(([=, this](Horizon::HorizonList<Horizon::System::ML::VisionDetection> results) {
+        int32_t boxIdx = 0;
+        for (auto& det : results) {
+            if ((boxIdx < 20)) {
+                Horizon::UI::BoundingBox* box = _self_ptr->bboxes[boxIdx];
+                box->update(det.x, det.y, det.width, det.height);
+                box->show();
+                boxIdx = (boxIdx + 1);
             };
-            for (int32_t i = boxIdx; (i < 20); i++) {
-                _self_ptr->bboxes[i]->hide();
-            };
-            return {};
-        }));
-        Horizon::System::IO::Console::Log("Face Tracking Active.", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Orange);
-        goto _state_running;
+        };
+        for (int32_t i = boxIdx; (i < 20); i++) {
+            _self_ptr->bboxes[i]->hide();
+        };
+    }));
+    Horizon::System::IO::Console::Log("Face Tracking Active.", Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Orange);
+    _self_ptr->_requested_state_FaceVisionSystem = "FaceVisionSystem_running"; _self_ptr->_interrupt_ctx.interrupt_all(); return;;
     }
-    _state_running: { if (_self_ptr->_is_killed) return; 
+    _state_FaceVisionSystem_running: ;
+    if (_self_ptr->_is_killed) return;
+    {
 
     }
-        }); return this; }
+    // Wait for top-level instantiated units to finish
+    if (_self_ptr->cam) _self_ptr->cam->wait();
+    if (_self_ptr->win) _self_ptr->win->wait();
+    if (_self_ptr->root) _self_ptr->root->wait();
+    if (_self_ptr->video) _self_ptr->video->wait();
+    if (_self_ptr->ml) _self_ptr->ml->wait();
+    if (_self_ptr->decoder) _self_ptr->decoder->wait();
+    if (_self_ptr->proc) _self_ptr->proc->wait();
+        }); } return this; }
 };
 
-struct Main : public Horizon::System::Distributed::BaseUnit {
+struct __HorizonEntry : public Horizon::System::Distributed::BaseUnit {
     using _Type_system = FaceVisionSystem*;
     _Type_system system;
-    static Main* instance() { static Main* inst = []() { auto u = new Main(); u->_is_singleton = true; return u; }(); return inst; }
+    static __HorizonEntry* instance() { static __HorizonEntry* inst = []() { auto u = new __HorizonEntry(); u->_is_singleton = true; return u; }(); return inst; }
     void dispatchNotify(const std::string& method, const std::string& payload) override {
         try {
         } catch (...) {}
     }
-    virtual ~Main() {} 
-    Main() : BaseUnit("Main") {
+    std::string dispatchRequest(const std::string& method, const std::string& payload) override {
+        try {
+        } catch (...) {}
+        return "";
+    }
+    virtual ~__HorizonEntry() {} 
+    __HorizonEntry(const std::string& _n = "__HorizonEntry") : BaseUnit(_n) {
         this->system = static_cast<FaceVisionSystem*>((new FaceVisionSystem())->_start_behavior());
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    Main* _start_behavior() { if (_is_singleton) return this; _threads.emplace_back([_self_ptr = static_cast<Main*>(this)]() mutable {
+    __HorizonEntry* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
-    (Horizon::System::Async::delay(20.0f)).get();
-    if (_self_ptr->system) { _self_ptr->system->wait(); _self_ptr->system->kill(); }
-        }); return this; }
+    Horizon::System::await_future(Horizon::System::Async::delay(20.0f), _self_ptr, std::string(""));
+    // Wait for top-level instantiated units to finish
+    if (_self_ptr->system) _self_ptr->system->wait();
+    if (_self_ptr->system) _self_ptr->system->wait();
+        }); } return this; }
 };
 
 
-int main() {
-    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;
+int main(int argc, char** argv) {
+    auto& dm = Horizon::System::Distributed::DiscoveryManager::get();
+    std::string finalAppId = "local";
+    std::vector<std::string> defaultGroups = { "*" };
+    bool groupsOverridden = false;
+    std::vector<std::string> cmdGroups;
+
+    auto parseGroups = [&](std::string val) {
+        groupsOverridden = true;
+        std::string clean = "";
+        for (char c : val) {
+            if (c != '[' && c != ']' && c != '"' && c != '\'' && c != ' ') clean += c;
+        }
+        std::stringstream ss(clean);
+        std::string segment;
+        while (std::getline(ss, segment, ',')) {
+            if (!segment.empty()) cmdGroups.push_back(segment);
+        }
+    };
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if ((arg == "-a" || arg == "--appid") && i + 1 < argc) {
+            finalAppId = argv[++i];
+        } else if (arg.rfind("--appid=", 0) == 0) {
+            finalAppId = arg.substr(8);
+        } else if ((arg == "-b" || arg == "--broadcastGroups") && i + 1 < argc) {
+            parseGroups(argv[++i]);
+        } else if (arg.rfind("--broadcastGroups=", 0) == 0) {
+            parseGroups(arg.substr(18));
+        } else {
+            if (arg.rfind("-", 0) != 0) {
+                cmdGroups.push_back(arg);
+                groupsOverridden = true;
+            }
+        }
+    }
+
+    dm.localAppId = finalAppId;
+    if (groupsOverridden) {
+        for (const auto& g : cmdGroups) dm.attachGroup(g);
+    } else {
+        for (const auto& g : defaultGroups) dm.attachGroup(g);
+    }
+    __HorizonEntry* app = ((new __HorizonEntry())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;
 }

@@ -27,7 +27,6 @@
 #include <unistd.h>
 #include <poll.h>
 #include <fcntl.h>
-#include <onnxruntime_cxx_api.h>
 #include <termios.h>
 #include <cstring>
 #include <ifaddrs.h>
@@ -157,6 +156,7 @@
 
 namespace Horizon {
     template<typename T> inline T horizon_from_string(const std::string& s);
+    template<typename T> std::string horizon_to_string(const T& val);
 
     template<typename T> class HorizonList : public std::vector<T> {
     public:
@@ -252,6 +252,15 @@ namespace Horizon {
 
             inline double exp(double x) {
                 return std::exp(x);
+            }
+            inline double sin(double x) {
+                return std::sin(x);
+            }
+            inline double cos(double x) {
+                return std::cos(x);
+            }
+            inline double sqrt(double x) {
+                return std::sqrt(x);
             }
 
             template<typename T>
@@ -919,6 +928,11 @@ namespace Horizon {
                 virtual std::string dispatchRequest(const std::string& method, const std::string& payload) { return ""; }
                 virtual BaseUnit* _start_behavior() { return this; }
                 virtual void draw(Display* d, ::Window w, GC gc) {}
+                virtual void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) { draw(d, w, gc); }
+                virtual void handleMousePress(int mx, int my) {}
+                virtual void handleMouseDrag(int mx, int my) {}
+                virtual void handleMouseRelease(int mx, int my) {}
+                virtual System::Math::Linalg::Vector2 getPosition() const { return System::Math::Linalg::Vector2(0.0f, 0.0f); }
             };
 
             class Registry {
@@ -1712,6 +1726,22 @@ namespace Horizon {
         }
 
     }
+    
+    // Forward declarations of horizon_to_string overloads
+    inline std::string horizon_to_string(char v);
+    inline std::string horizon_to_string(bool v);
+    template<typename T> inline std::string horizon_to_string(const HorizonList<T>& val);
+    template<typename K, typename V> inline std::string horizon_to_string(const HorizonMap<K, V>& val);
+    inline std::string horizon_to_string(const std::string& v);
+    inline std::string horizon_to_string(int v);
+    inline std::string horizon_to_string(unsigned int v);
+    inline std::string horizon_to_string(long v);
+    inline std::string horizon_to_string(unsigned long v);
+    inline std::string horizon_to_string(long long v);
+    inline std::string horizon_to_string(unsigned long long v);
+    inline std::string horizon_to_string(float v);
+    inline std::string horizon_to_string(double v);
+
     namespace Image {
         struct Image {
             int width = 0, height = 0;
@@ -1777,11 +1807,17 @@ namespace Horizon {
                 namespace Level {
                     enum Type { Info, Warning, Error };
                 }
-                inline void Log(const std::string& text, Level::Type level = Level::Info, const std::string& color = "") {
-                    std::cout << color << text << Colors::Reset << std::endl;
+                template<typename T>
+                inline void Log(const T& val, Level::Type level = Level::Info, const std::string& color = "") {
+                    if constexpr (std::is_convertible_v<T, std::string>) {
+                        std::cout << color << val << Colors::Reset << std::endl;
+                    } else {
+                        std::cout << color << horizon_to_string(val) << Colors::Reset << std::endl;
+                    }
                 }
-                inline void Log(const std::string& text, const std::string& color) {
-                    Log(text, Level::Info, color);
+                template<typename T>
+                inline void Log(const T& val, const std::string& color) {
+                    Log(val, Level::Info, color);
                 }
             }
 
@@ -2018,314 +2054,8 @@ namespace Horizon {
     }
     namespace System {
 
-        namespace ML {
-            class ITensorBridge {
-            public:
-                virtual ~ITensorBridge() = default;
-                virtual std::vector<float> pack() = 0;
-                virtual void unpack(const std::vector<float>& data) = 0;
-            };
+        // namespace ML was moved to plugins/horizon-ml/horizon_ml.hpp
 
-            class ImageTensorBridge : public ITensorBridge {
-            private:
-                Image::Image lastImage;
-                std::function<void(const Image::Image&)> onUpdate;
-                bool rgb = false; float scale = 1.0f; float offset = 0.0f;
-            public:
-                Dataflow::Inlet<Image::Image> input;
-                Dataflow::Outlet<Image::Image> output;
-
-                ImageTensorBridge(bool rgbOrder = true, float s = 1.0f, float o = 0.0f) 
-                    : rgb(rgbOrder), scale(s), offset(o) {
-                    input.onUpdate([this](const Image::Image& img) {
-                        lastImage = img;
-                        if (onUpdate) onUpdate(img);
-                    });
-                }
-                
-                void setNormalization(float s, float o) { scale = s; offset = o; }
-
-                void setOnUpdate(std::function<void(const Image::Image&)> cb) { onUpdate = cb; }
-
-                std::vector<float> pack() override {
-                    if (!lastImage.data) return {};
-                    // std::vector<float> tensor(3 * lastImage.height * lastImage.width);
-                    int h = lastImage.height, w = lastImage.width;
-                    std::vector<float> tensor(3 * h * w);
-                    for (int i = 0; i < h * w; ++i) {
-                        for (int c = 0; c < 3; ++c) {
-                            int srcIdx = i * 3 + (rgb ? c : (2 - c));
-                            tensor[c * h * w + i] = (float)lastImage.data[srcIdx] * scale + offset;
-                        }
-                    }
-                    return tensor;
-                }
-
-                void unpack(const std::vector<float>& data) override {
-                    if (lastImage.width > 0 && lastImage.height > 0) {
-                        Image::Image dst;
-                        dst.width = lastImage.width; dst.height = lastImage.height;
-                        auto buf = std::shared_ptr<uint8_t[]>(new uint8_t[dst.width * dst.height * 3]);
-                        dst.data = buf.get();
-                        dst._owner = buf;
-                        int h = dst.height, w = dst.width;
-                        for (int i = 0; i < h * w; ++i) {
-                            for (int c = 0; c < 3; ++c) {
-                                int dstIdx = i * 3 + (rgb ? c : (2 - c));
-                                float val = (data[c * h * w + i] - offset) * scale;
-                                dst.data[dstIdx] = (uint8_t)std::clamp((float)val, 0.0f, 255.0f);
-                            }
-                        }
-                        output = dst;
-                    }
-                }
-            };
-
-            struct VisionDetection {
-                std::string label; float confidence; float x, y, width, height;
-                HorizonList<float> landmarks;
-                VisionDetection() {}
-                VisionDetection(std::string l, float c, float _x, float _y, float _w, float _h)
-                    : label(l), confidence(c), x(_x), y(_y), width(_w), height(_h) {}
-            };
-
-            class GenericTensorBridge : public ITensorBridge {
-            private:
-                HorizonList<float> lastList;
-                std::function<void()> onUpdate;
-            public:
-                Dataflow::Inlet<HorizonList<float>> input;
-                Dataflow::Outlet<HorizonList<float>> output;
-
-                GenericTensorBridge() {
-                    input.onUpdate([this](const HorizonList<float>& list) {
-                        lastList = list;
-                        if (onUpdate) onUpdate();
-                    });
-                }
-
-                void setOnUpdate(std::function<void()> cb) { onUpdate = cb; }
-
-                std::vector<float> pack() override {
-                    return std::vector<float>(lastList.begin(), lastList.end());
-                }
-
-                void unpack(const std::vector<float>& data) override {
-                    HorizonList<float> hl;
-                    hl.assign(data.begin(), data.end());
-                    output = hl;
-                }
-            };
-
-            class FAISS : public Distributed::BaseUnit {
-            public:
-                FAISS() : BaseUnit("FAISS") {}
-                
-                void search(HorizonList<float> vector, std::function<void(std::string)> callback) {
-                    std::thread([=]() {
-                        std::string json = "{\"vector\": [";
-                        for (size_t i = 0; i < vector.size(); ++i) {
-                            json += std::to_string(vector[i]) + (i == vector.size() - 1 ? "" : ",");
-                        }
-                        json += "], \"k\": 1}";
-                        
-                        std::string cmd = "curl -s -X POST http://localhost:5005/search -H \"Content-Type: application/json\" -d '" + json + "'";
-                        FILE* pipe = popen(cmd.c_str(), "r");
-                        if (!pipe) return;
-                        char buffer[128];
-                        std::string result = "";
-                        while (!feof(pipe)) {
-                            if (fgets(buffer, 128, pipe) != NULL) result += buffer;
-                        }
-                        pclose(pipe);
-                        if (callback) callback(result);
-                    }).detach();
-                }
-                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
-            };
-
-            class Model : public Distributed::BaseUnit {
-            private:
-                std::string modelPath;
-                std::unique_ptr<Ort::Session> session;
-                Ort::Env env;
-                std::vector<std::string> _inputNameStrings;
-                std::vector<std::string> _outputNameStrings;
-                std::vector<const char*> inputNames;
-                std::vector<const char*> outputNames;
-                
-                float forcedScale = 1.0f;
-                float forcedOffset = 0.0f;
-                bool hasForcedNorm = false;
-                
-                std::map<std::string, std::shared_ptr<ITensorBridge>> inputBridges;
-                std::map<std::string, std::shared_ptr<ITensorBridge>> outputBridges;
-                std::vector<std::shared_ptr<void>> _mapped_resources;
-                
-                std::vector<const char*> stableInputNames;
-                std::vector<const char*> stableOutputNames;
-                std::mutex modelMtx;
-
-            public:
-                Model(std::string path = "") : BaseUnit("Model"), env(ORT_LOGGING_LEVEL_WARNING, "HorizonVision"), modelPath(path) {
-                    if (!path.empty()) {
-                        try {
-                            std::string actualPath = path;
-                            float customScale = -1.0f;
-                            float customOffset = 0.0f;
-                            
-                            size_t hashPos = path.find('#');
-                            if (hashPos != std::string::npos) {
-                                actualPath = path.substr(0, hashPos);
-                                std::string query = path.substr(hashPos + 1);
-                                // Simple parser for scale=X,offset=Y
-                                size_t scalePos = query.find("scale=");
-                                if (scalePos != std::string::npos) {
-                                    customScale = std::stof(query.substr(scalePos + 6));
-                                }
-                                size_t offsetPos = query.find("offset=");
-                                if (offsetPos != std::string::npos) {
-                                    customOffset = std::stof(query.substr(offsetPos + 7));
-                                }
-                            }
-                            
-                            Ort::SessionOptions sessionOptions;
-                            sessionOptions.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
-                            session = std::make_unique<Ort::Session>(env, actualPath.c_str(), sessionOptions);
-                            
-                            printf("ONNX Model Loaded: %s\n", actualPath.c_str());
-                            if (customScale >= 0.0f) {
-                                printf("  Custom Normalization: scale=%f, offset=%f\n", customScale, customOffset);
-                                this->forcedScale = customScale;
-                                this->forcedOffset = customOffset;
-                                this->hasForcedNorm = true;
-                            }
-                            Ort::AllocatorWithDefaultOptions allocator;
-                            printf("  Total Inputs: %zu\n", session->GetInputCount());
-                            for (size_t i = 0; i < session->GetInputCount(); i++) {
-                                auto name = session->GetInputNameAllocated(i, allocator);
-                                auto typeInfo = session->GetInputTypeInfo(i);
-                                auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
-                                auto shape = tensorInfo.GetShape();
-                                printf("  Input [%zu]: %s, type=%d, shape=[", i, name.get(), (int)tensorInfo.GetElementType());
-                                for (auto s : shape) printf("%ld,", (long)s);
-                                printf("]\n");
-                                inputNames.push_back(strdup(name.get()));
-                            }
-                            
-                            for (size_t i = 0; i < session->GetOutputCount(); i++) {
-                                auto name = session->GetOutputNameAllocated(i, allocator);
-                                auto typeInfo = session->GetOutputTypeInfo(i);
-                                auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
-                                auto shape = tensorInfo.GetShape();
-                                printf("  Output [%zu]: %s, shape=[", i, name.get());
-                                for (auto s : shape) printf("%ld,", (long)s);
-                                printf("]\n");
-                                outputNames.push_back(strdup(name.get()));
-                            }
-                            auto metadata = session->GetModelMetadata();
-                            auto producer = metadata.GetProducerNameAllocated(allocator);
-                            if (producer) printf("  Producer: %s\n", producer.get());
-                        } catch (const std::exception& e) {
-                            printf("Error loading ONNX model: %s\n", e.what());
-                        }
-                    }
-                }
-
-                void mapInput(std::string name, Dataflow::Outlet<Horizon::Image::Image>& outlet) {
-                    float defaultScale = 1.0f / 255.0f;
-                    float defaultOffset = 0.0f;
-                    
-                    if (hasForcedNorm) {
-                        defaultScale = forcedScale;
-                        defaultOffset = forcedOffset;
-                    } else if (modelPath == "./onnx/yolo.onnx" || modelPath == "onnx/yolo.onnx" || modelPath.find("yolov2") != std::string::npos) {
-                        defaultScale = 1.0f;
-                    }
-                    
-                    auto bridge = std::make_shared<ImageTensorBridge>(true, defaultScale, defaultOffset); // RGB
-                    bridge->setOnUpdate([this](const Horizon::Image::Image& img) { this->runInference(); });
-                    outlet.connect(bridge->input);
-                    inputBridges[name] = bridge;
-                }
-
-                void mapInput(std::string name, Dataflow::Outlet<HorizonList<float>>& outlet) {
-                    auto bridge = std::make_shared<GenericTensorBridge>();
-                    bridge->setOnUpdate([this]() { this->runInference(); });
-                    outlet.connect(bridge->input);
-                    inputBridges[name] = bridge;
-                }
-
-                void mapOutput(std::string name, Dataflow::Inlet<HorizonList<float>>& inlet) {
-                    auto bridge = std::make_shared<GenericTensorBridge>();
-                    bridge->output.connect(inlet);
-                    outputBridges[name] = bridge;
-                }
-
-                void setNormalization(std::string name, float scale, float offset) {
-                    if (inputBridges.count(name)) {
-                        auto imgBridge = std::dynamic_pointer_cast<ImageTensorBridge>(inputBridges[name]);
-                        if (imgBridge) imgBridge->setNormalization(scale, offset);
-                    }
-                }
-
-                void runInference() {
-                    std::lock_guard<std::mutex> lock(modelMtx);
-                    if (!session || inputBridges.empty()) return;
-                    
-                    if (stableInputNames.empty()) {
-                        for (auto n : inputNames) stableInputNames.push_back(n);
-                        for (auto n : outputNames) stableOutputNames.push_back(n);
-                    }
-                    try {
-                        std::vector<Ort::Value> inputTensors;
-                        std::vector<const char*> activeInputNames;
-                        
-                        for (size_t i = 0; i < stableInputNames.size(); i++) {
-                            std::string name = stableInputNames[i];
-                            if (inputBridges.count(name)) {
-                                auto buf = inputBridges[name]->pack();
-                                if (buf.empty()) return;
-                                
-                                auto typeInfo = session->GetInputTypeInfo(i);
-                                auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
-                                auto shape = tensorInfo.GetShape();
-                                std::vector<int64_t> dims;
-                                for (auto s : shape) dims.push_back(s < 0 ? 1 : s);
-                                if (dims.size() >= 4 && dims[2] == 0) { dims[2] = 416; dims[3] = 416; }
-                                
-                                Ort::AllocatorWithDefaultOptions allocator;
-                                auto inputTensor = Ort::Value::CreateTensor<float>(allocator, dims.data(), dims.size());
-                                memcpy(inputTensor.GetTensorMutableData<float>(), buf.data(), buf.size() * sizeof(float));
-                                
-                                inputTensors.push_back(std::move(inputTensor));
-                                activeInputNames.push_back(stableInputNames[i]);
-                            }
-                        }
-
-                        if (inputTensors.empty()) return;
-
-                        auto outputTensors = session->Run(Ort::RunOptions{nullptr}, activeInputNames.data(), inputTensors.data(), inputTensors.size(), stableOutputNames.data(), stableOutputNames.size());
-                        
-                        for (size_t i = 0; i < outputTensors.size(); i++) {
-                            std::string outName = outputNames[i];
-                            float* floatData = outputTensors[i].GetTensorMutableData<float>();
-                            size_t count = outputTensors[i].GetTensorTypeAndShapeInfo().GetElementCount();
-                            
-                            
-                            std::vector<float> data(floatData, floatData + count);
-                            if (outputBridges.count(outName)) {
-                                outputBridges[outName]->unpack(data);
-                            }
-                        }
-                    } catch (...) {}
-                }
-
-                ~Model() { for (auto n : inputNames) free((void*)n); for (auto n : outputNames) free((void*)n); }
-                void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
-            };
-
-        }
 
         namespace Devices {
             inline HorizonList<std::string> FindDevices() {
@@ -2472,6 +2202,28 @@ namespace Horizon {
 
     }
     namespace UI {
+        inline unsigned long parseHexColor(Display* d, const std::string& hex) {
+            unsigned int r = 0, g = 0, b = 0;
+            if (hex.length() >= 7 && hex[0] == '#') {
+                sscanf(hex.c_str(), "#%02x%02x%02x", &r, &g, &b);
+            } else if (hex.rfind("rgba", 0) == 0 || hex.rfind("rgb", 0) == 0) {
+                if (sscanf(hex.c_str(), "rgba(%u,%u,%u", &r, &g, &b) != 3) {
+                    sscanf(hex.c_str(), "rgb(%u,%u,%u", &r, &g, &b);
+                }
+            } else {
+                return BlackPixel(d, DefaultScreen(d));
+            }
+            
+            XColor col;
+            col.red = r * 257;   // Scale 0-255 to 0-65535
+            col.green = g * 257;
+            col.blue = b * 257;
+            col.flags = DoRed | DoGreen | DoBlue;
+            
+            XAllocColor(d, DefaultColormap(d, DefaultScreen(d)), &col);
+            return col.pixel;
+        }
+
         class AppWindow : public System::Distributed::BaseUnit {
         public:
             System::Dataflow::Inlet<Image::Image> input;
@@ -2492,9 +2244,9 @@ namespace Horizon {
                     return;
                 }
                 int s = DefaultScreen(display);
-                x11_window = XCreateSimpleWindow(display, RootWindow(display, s), 10, 10, 640, 480, 1, BlackPixel(display, s), WhitePixel(display, s));
+                x11_window = XCreateSimpleWindow(display, RootWindow(display, s), 10, 10, 800, 600, 1, BlackPixel(display, s), WhitePixel(display, s));
                 XStoreName(display, x11_window, title.c_str());
-                XSelectInput(display, x11_window, ExposureMask | KeyPressMask);
+                XSelectInput(display, x11_window, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask);
                 XMapWindow(display, x11_window);
                 gc = DefaultGC(display, s);
                 XFlush(display);
@@ -2504,7 +2256,19 @@ namespace Horizon {
                         root_mtx.lock();
                         auto* r = root;
                         if (display && x11_window && r) {
-                            int w = 640, h = 480;
+                            while (XPending(display)) {
+                                XEvent ev;
+                                XNextEvent(display, &ev);
+                                if (ev.type == ButtonPress) {
+                                    r->handleMousePress(ev.xbutton.x, ev.xbutton.y);
+                                } else if (ev.type == MotionNotify) {
+                                    r->handleMouseDrag(ev.xmotion.x, ev.xmotion.y);
+                                } else if (ev.type == ButtonRelease) {
+                                    r->handleMouseRelease(ev.xbutton.x, ev.xbutton.y);
+                                }
+                            }
+
+                            int w = 800, h = 600;
                             ::Window root_ret; int x_ret, y_ret; unsigned int w_ret, h_ret, b_ret, d_ret;
                             XGetGeometry(display, x11_window, &root_ret, &x_ret, &y_ret, &w_ret, &h_ret, &b_ret, &d_ret);
                             w = w_ret; h = h_ret;
@@ -2518,7 +2282,7 @@ namespace Horizon {
                             // Draw to Pixmap
                             XSetForeground(display, gc, WhitePixel(display, DefaultScreen(display)));
                             XFillRectangle(display, pixmap, gc, 0, 0, w, h);
-                            r->draw(display, pixmap, gc);
+                            r->drawLayout(display, pixmap, gc, 0, 0, w, h);
                             
                             // Copy to Window
                             XCopyArea(display, pixmap, x11_window, gc, 0, 0, w, h, 0, 0);
@@ -2563,6 +2327,22 @@ namespace Horizon {
                 std::lock_guard<std::mutex> lock(mtx);
                 for (auto* c : children) if (c) c->draw(d, w, gc);
             }
+            void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (auto* c : children) if (c) c->drawLayout(d, w, gc, x, y, width, height);
+            }
+            void handleMousePress(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (auto* c : children) if (c) c->handleMousePress(mx, my);
+            }
+            void handleMouseDrag(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (auto* c : children) if (c) c->handleMouseDrag(mx, my);
+            }
+            void handleMouseRelease(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                for (auto* c : children) if (c) c->handleMouseRelease(mx, my);
+            }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
 
@@ -2575,9 +2355,181 @@ namespace Horizon {
                 std::lock_guard<std::mutex> lock(mtx);
                 child = c; 
             }
+            void setChild(System::Distributed::BaseUnit* c) { set_child(c); }
             void draw(Display* d, ::Window w, GC gc) override {
                 std::lock_guard<std::mutex> lock(mtx);
                 if (child) child->draw(d, w, gc);
+            }
+            void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (child) child->drawLayout(d, w, gc, x, y, width, height);
+            }
+            void handleMousePress(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (child) child->handleMousePress(mx, my);
+            }
+            void handleMouseDrag(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (child) child->handleMouseDrag(mx, my);
+            }
+            void handleMouseRelease(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (child) child->handleMouseRelease(mx, my);
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
+        class HorizontalLayout : public StackLayout {
+        public:
+            HorizontalLayout() : StackLayout() { unitName = "HorizontalLayout"; }
+            void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (children.empty()) return;
+                int count = children.size();
+                int sliceW = width / count;
+                for (int i = 0; i < count; ++i) {
+                    if (children[i]) {
+                        children[i]->drawLayout(d, w, gc, x + i * sliceW, y, sliceW, height);
+                    }
+                }
+            }
+        };
+
+        class VerticalLayout : public StackLayout {
+        public:
+            VerticalLayout() : StackLayout() { unitName = "VerticalLayout"; }
+            void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (children.empty()) return;
+                int count = children.size();
+                int sliceH = height / count;
+                for (int i = 0; i < count; ++i) {
+                    if (children[i]) {
+                        children[i]->drawLayout(d, w, gc, x, y + i * sliceH, width, sliceH);
+                    }
+                }
+            }
+        };
+
+        class FrameBufferCanvas : public System::Distributed::BaseUnit {
+        public:
+            int width;
+            int height;
+            std::string clearColor = "#0f141c";
+            std::mutex mtx;
+            std::vector<System::Distributed::BaseUnit*> sprites;
+            
+            struct DrawCommand {
+                std::string type;
+                float x1, y1, x2, y2;
+                float cx, cy, r;
+                float x, y;
+                std::string color;
+                float thickness;
+                int fill;
+            };
+            std::vector<DrawCommand> commands;
+
+            FrameBufferCanvas(int w, int h) : BaseUnit("FrameBufferCanvas"), width(w), height(h) {}
+
+            void clear() {
+                std::lock_guard<std::mutex> lock(mtx);
+                commands.clear();
+                clearColor = "#0f141c";
+            }
+            void clear(const std::string& color) {
+                std::lock_guard<std::mutex> lock(mtx);
+                commands.clear();
+                clearColor = color;
+            }
+            void drawLine(float x1, float y1, float x2, float y2, const std::string& color, float thickness) {
+                std::lock_guard<std::mutex> lock(mtx);
+                DrawCommand cmd;
+                cmd.type = "line";
+                cmd.x1 = x1; cmd.y1 = y1; cmd.x2 = x2; cmd.y2 = y2;
+                cmd.color = color;
+                cmd.thickness = thickness;
+                commands.push_back(cmd);
+            }
+            void drawCircle(float cx, float cy, float r, const std::string& color, int fill) {
+                std::lock_guard<std::mutex> lock(mtx);
+                DrawCommand cmd;
+                cmd.type = "circle";
+                cmd.cx = cx; cmd.cy = cy; cmd.r = r;
+                cmd.color = color;
+                cmd.fill = fill;
+                commands.push_back(cmd);
+            }
+            void drawPixel(float x, float y, const std::string& color) {
+                std::lock_guard<std::mutex> lock(mtx);
+                DrawCommand cmd;
+                cmd.type = "pixel";
+                cmd.x = x; cmd.y = y;
+                cmd.color = color;
+                commands.push_back(cmd);
+            }
+            void add(System::Distributed::BaseUnit* sprite) {
+                std::lock_guard<std::mutex> lock(mtx);
+                sprites.push_back(sprite);
+            }
+
+            void draw(Display* d, ::Window win, GC gc) override {}
+            
+            void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int width, int height) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                unsigned long bg = parseHexColor(d, clearColor);
+                XSetForeground(d, gc, bg);
+                XFillRectangle(d, win, gc, x, y, width, height);
+
+                for (const auto& cmd : commands) {
+                    unsigned long col = parseHexColor(d, cmd.color);
+                    XSetForeground(d, gc, col);
+                    
+                    if (cmd.type == "line") {
+                        float scaleX = (float)width / this->width;
+                        float scaleY = (float)height / this->height;
+                        int lx1 = x + (int)(cmd.x1 * scaleX);
+                        int ly1 = y + (int)(cmd.y1 * scaleY);
+                        int lx2 = x + (int)(cmd.x2 * scaleX);
+                        int ly2 = y + (int)(cmd.y2 * scaleY);
+                        XDrawLine(d, win, gc, lx1, ly1, lx2, ly2);
+                    }
+                    else if (cmd.type == "circle") {
+                        float scaleX = (float)width / this->width;
+                        float scaleY = (float)height / this->height;
+                        int cx = x + (int)(cmd.cx * scaleX);
+                        int cy = y + (int)(cmd.cy * scaleY);
+                        int r = (int)(cmd.r * (scaleX + scaleY) / 2.0f);
+                        if (cmd.fill) {
+                            XFillArc(d, win, gc, cx - r, cy - r, r * 2, r * 2, 0, 360 * 64);
+                        } else {
+                            XDrawArc(d, win, gc, cx - r, cy - r, r * 2, r * 2, 0, 360 * 64);
+                        }
+                    }
+                    else if (cmd.type == "pixel") {
+                        float scaleX = (float)width / this->width;
+                        float scaleY = (float)height / this->height;
+                        int px = x + (int)(cmd.x * scaleX);
+                        int py = y + (int)(cmd.y * scaleY);
+                        XDrawPoint(d, win, gc, px, py);
+                    }
+                }
+
+                for (auto* s : sprites) {
+                    if (s) {
+                        float scaleX = (float)width / this->width;
+                        float scaleY = (float)height / this->height;
+                        
+                        if (s->unitName == "Sprite") {
+                            auto pos = s->getPosition();
+                            int spx = x + (int)(pos.x * scaleX);
+                            int spy = y + (int)(pos.y * scaleY);
+                            s->drawLayout(d, win, gc, spx, spy, width, height);
+                        } else {
+                            s->drawLayout(d, win, gc, x, y, width, height);
+                        }
+                    }
+                }
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -2735,23 +2687,44 @@ namespace Horizon {
                 position.x = x;
                 position.y = y;
             }
+            void setPosition(float x, float y) { set_position(x, y); }
             void set_scale(float sx, float sy) {
                 std::lock_guard<std::mutex> lock(mtx);
                 scale.x = sx;
                 scale.y = sy;
             }
+            void setScale(float sx, float sy) { set_scale(sx, sy); }
             void set_rotation(float r) {
                 std::lock_guard<std::mutex> lock(mtx);
                 rotation = r;
             }
+            void setRotation(float r) { set_rotation(r); }
             void set_image(const Image::Image& img) {
                 std::lock_guard<std::mutex> lock(mtx);
                 lastImg = img;
             }
+            void setImage(const Image::Image& img) { set_image(img); }
 
-            void draw(Display* d, ::Window win, GC gc) override {
+            System::Math::Linalg::Vector2 getPosition() const override { return position; }
+            void draw(Display* d, ::Window win, GC gc) override {}
+            
+            void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int width, int height) override {
                 std::lock_guard<std::mutex> lock(mtx);
-                if (!lastImg.data || lastImg.width <= 0 || lastImg.height <= 0) return;
+                int px = x + (int)position.x;
+                int py = y + (int)position.y;
+                
+                if (!lastImg.data || lastImg.width <= 0 || lastImg.height <= 0) {
+                    int r = 16 * std::abs(scale.x);
+                    XSetForeground(d, gc, 0xadff2f); 
+                    XFillArc(d, win, gc, px - r, py - r, r * 2, r * 2, 0, 360 * 64);
+                    
+                    XSetForeground(d, gc, 0xffffff);
+                    XSetLineAttributes(d, gc, 2, LineSolid, CapButt, JoinMiter);
+                    int sa = (int)(rotation * 180.0f / 3.14159f) * 64;
+                    XDrawArc(d, win, gc, px - r, py - r, r * 2, r * 2, sa + 45 * 64, 90 * 64);
+                    XDrawArc(d, win, gc, px - r, py - r, r * 2, r * 2, sa + 225 * 64, 90 * 64);
+                    return;
+                }
 
                 int srcW = lastImg.width;
                 int srcH = lastImg.height;
@@ -2788,13 +2761,13 @@ namespace Horizon {
 
                         if (isx >= 0 && isx < srcW && isy >= 0 && isy < srcH) {
                             int srcIdx = (isy * srcW + isx) * srcC;
-                            uint8_t r = lastImg.data[srcIdx];
-                            uint8_t g = lastImg.data[srcIdx + 1];
-                            uint8_t b = lastImg.data[srcIdx + 2];
-                            uint8_t a = (srcC >= 4) ? lastImg.data[srcIdx + 3] : 255;
+                            uint8_t r_col = lastImg.data[srcIdx];
+                            uint8_t g_col = lastImg.data[srcIdx + 1];
+                            uint8_t b_col = lastImg.data[srcIdx + 2];
+                            uint8_t a_col = (srcC >= 4) ? lastImg.data[srcIdx + 3] : 255;
 
-                            if (a > 127) {
-                                local_buffer[dy * dstW + dx] = (255 << 24) | (r << 16) | (g << 8) | b;
+                            if (a_col > 127) {
+                                local_buffer[dy * dstW + dx] = (255 << 24) | (r_col << 16) | (g_col << 8) | b_col;
                                 opaque_points.push_back({ (short)dx, (short)dy });
                             }
                         }
@@ -2816,12 +2789,12 @@ namespace Horizon {
                     XDrawPoints(d, mask_pixmap, temp_mask_gc, opaque_points.data(), opaque_points.size(), CoordModeOrigin);
                 }
 
-                int px = (int)position.x - dstW / 2;
-                int py = (int)position.y - dstH / 2;
+                int ipx = px - dstW / 2;
+                int ipy = py - dstH / 2;
                 XSetClipMask(d, gc, mask_pixmap);
-                XSetClipOrigin(d, gc, px, py);
+                XSetClipOrigin(d, gc, ipx, ipy);
 
-                XPutImage(d, win, gc, ximg, 0, 0, px, py, dstW, dstH);
+                XPutImage(d, win, gc, ximg, 0, 0, ipx, ipy, dstW, dstH);
 
                 XSetClipMask(d, gc, None);
 
@@ -2832,6 +2805,112 @@ namespace Horizon {
                 XFreePixmap(d, mask_pixmap);
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
+        class Slider : public System::Distributed::BaseUnit {
+        public:
+            float minVal = 0.0f;
+            float maxVal = 100.0f;
+            float value = 0.0f;
+            bool isDragging = false;
+            int lastX = 0, lastY = 0, lastW = 0, lastH = 0;
+            std::mutex mtx;
+
+            System::Dataflow::Outlet<float> output;
+
+            Slider(float min = 0.0f, float max = 100.0f) 
+                : BaseUnit("Slider"), minVal(min), maxVal(max), value(min) {
+                output = value;
+            }
+
+            void setRange(float min, float max) {
+                std::lock_guard<std::mutex> lock(mtx);
+                minVal = min;
+                maxVal = max;
+                if (value < min) value = min;
+                if (value > max) value = max;
+                output = value;
+            }
+
+            void setValue(float val) {
+                std::lock_guard<std::mutex> lock(mtx);
+                value = val;
+                if (value < minVal) value = minVal;
+                if (value > maxVal) value = maxVal;
+                output = value;
+            }
+
+            float getValue() {
+                std::lock_guard<std::mutex> lock(mtx);
+                return value;
+            }
+
+            void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                lastX = x; lastY = y; lastW = width; lastH = height;
+
+                // Draw background track (light gray)
+                XSetForeground(d, gc, 0xdddddd);
+                int trackH = 8;
+                int trackY = y + height / 2 - trackH / 2;
+                XFillRectangle(d, w, gc, x, trackY, width, trackH);
+
+                // Draw active track (sleek primary dodger blue)
+                float pct = (maxVal > minVal) ? (value - minVal) / (maxVal - minVal) : 0.0f;
+                if (pct < 0.0f) pct = 0.0f;
+                if (pct > 1.0f) pct = 1.0f;
+                int fillW = (int)(pct * width);
+                XSetForeground(d, gc, 0x1e90ff); 
+                XFillRectangle(d, w, gc, x, trackY, fillW, trackH);
+
+                // Draw thumb handle (white circle with blue border)
+                int thumbR = 12;
+                int thumbX = x + fillW;
+                int thumbY = y + height / 2;
+                
+                // Keep thumb inside bounds nicely
+                if (thumbX < x) thumbX = x;
+                if (thumbX > x + width) thumbX = x + width;
+
+                XSetForeground(d, gc, 0xffffff);
+                XFillArc(d, w, gc, thumbX - thumbR, thumbY - thumbR, thumbR * 2, thumbR * 2, 0, 360 * 64);
+                XSetForeground(d, gc, 0x1e90ff);
+                XSetLineAttributes(d, gc, 2, LineSolid, CapButt, JoinMiter);
+                XDrawArc(d, w, gc, thumbX - thumbR, thumbY - thumbR, thumbR * 2, thumbR * 2, 0, 360 * 64);
+            }
+
+            void handleMousePress(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (mx >= lastX - 10 && mx <= lastX + lastW + 10 &&
+                    my >= lastY && my <= lastY + lastH) {
+                    isDragging = true;
+                    updateValueFromX(mx);
+                }
+            }
+
+            void handleMouseDrag(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (isDragging) {
+                    updateValueFromX(mx);
+                }
+            }
+
+            void handleMouseRelease(int mx, int my) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                isDragging = false;
+            }
+
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+
+        private:
+            void updateValueFromX(int mx) {
+                if (lastW <= 0) return;
+                float pct = (float)(mx - lastX) / lastW;
+                if (pct < 0.0f) pct = 0.0f;
+                if (pct > 1.0f) pct = 1.0f;
+                value = minVal + pct * (maxVal - minVal);
+                output = value;
+            }
         };
     }
 
@@ -2852,6 +2931,7 @@ namespace Horizon {
 
     template<typename T> std::string horizon_to_string(const T& val) { return "obj"; }
     inline std::string horizon_to_string(char v) { return std::string(1, v); }
+    inline std::string horizon_to_string(bool v) { return v ? "true" : "false"; }
     template<typename T> inline std::string horizon_to_string(const HorizonList<T>& val) { return val.toString(); }
     template<typename K, typename V> inline std::string horizon_to_string(const HorizonMap<K, V>& val) { return val.toString(); }
     inline std::string horizon_to_string(const std::string& v) { return v; }

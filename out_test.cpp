@@ -5,6 +5,8 @@
 #include <thread>
 #include <atomic>
 
+#include "plugins/horizon-ml/horizon_ml.hpp"
+#include "plugins/public-ip/public_ip.hpp"
 struct MyServer : public Horizon::System::Distributed::BaseUnit {
     static MyServer* instance() { static MyServer* inst = []() { auto u = new MyServer(); u->_is_singleton = true; return u; }(); return inst; }
     void dispatchNotify(const std::string& method, const std::string& payload) override {
@@ -19,20 +21,26 @@ struct MyServer : public Horizon::System::Distributed::BaseUnit {
     }
     virtual ~MyServer() {} 
     Horizon::System::Signal signal(std::string msg) {
-        Horizon::System::IO::Console::Log(std::string("[Client A] Received signal: ") + Horizon::horizon_to_string(msg), Horizon::System::IO::Console::Level::Info, Horizon::System::IO::Console::Colors::Green);
+        Horizon::System::IO::Console::Log(std::string("Received msg: ") + Horizon::horizon_to_string(msg));
         return {};
     }
     MyServer(const std::string& _n = "MyServer") : BaseUnit(_n) {
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    MyServer* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<MyServer*>(this), this]() mutable {
+    MyServer* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<MyServer*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
+    try {
+        Horizon::System::IO::Console::Log("Server started, waiting for signals...");
+        while (!_self_ptr->_is_killed && (true)) {
+            Horizon::System::await_future(Horizon::System::Async::delay(1.0f), _self_ptr, std::string(""));
+        }
+    } catch (const Horizon::System::StateChangeException& e) { }
         }); } return this; }
 };
 
 struct __HorizonEntry : public Horizon::System::Distributed::BaseUnit {
-    using _Type_ms = MyServer*;
-    _Type_ms ms;
+    using _Type_s = MyServer*;
+    _Type_s s;
     static __HorizonEntry* instance() { static __HorizonEntry* inst = []() { auto u = new __HorizonEntry(); u->_is_singleton = true; return u; }(); return inst; }
     void dispatchNotify(const std::string& method, const std::string& payload) override {
         try {
@@ -45,26 +53,22 @@ struct __HorizonEntry : public Horizon::System::Distributed::BaseUnit {
     }
     virtual ~__HorizonEntry() {} 
     __HorizonEntry(const std::string& _n = "__HorizonEntry") : BaseUnit(_n) {
-        this->ms = static_cast<MyServer*>((new MyServer())->_start_behavior());
+        this->s = static_cast<MyServer*>((new MyServer())->_start_behavior());
         Horizon::System::Distributed::Registry::get().registerInstance(this);
     }
-    __HorizonEntry* _start_behavior() { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
+    __HorizonEntry* _start_behavior() override { if (_is_singleton) return this; { std::lock_guard<std::mutex> lock(_threads_mtx); _threads.emplace_back([_self_ptr = static_cast<__HorizonEntry*>(this), this]() mutable {
         Horizon::System::Distributed::current_unit = _self_ptr;
-    Horizon::System::IO::Console::Log("Client A started (Group: com.axioma.broadcast). Waiting for signals...");
-    for (uint32_t a = 0; (a < 10); a++) {
-        Horizon::System::await_future(Horizon::System::Async::delay(1.0f), _self_ptr, std::string(""));
-    }
     // Wait for top-level instantiated units to finish
-    if (_self_ptr->ms) _self_ptr->ms->wait();
-    if (_self_ptr->ms) _self_ptr->ms->wait();
+    if (_self_ptr->s) _self_ptr->s->wait();
+    if (_self_ptr->s) _self_ptr->s->wait();
         }); } return this; }
 };
 
 
 int main(int argc, char** argv) {
     auto& dm = Horizon::System::Distributed::DiscoveryManager::get();
-    std::string finalAppId = "com.axioma.clientA";
-    std::vector<std::string> defaultGroups = { "com.axioma.broadcast", "com.perplexsoft.ai.models.furniture" };
+    std::string finalAppId = "com.axioma.server";
+    std::vector<std::string> defaultGroups = { "*" };
     bool groupsOverridden = false;
     std::vector<std::string> cmdGroups;
 

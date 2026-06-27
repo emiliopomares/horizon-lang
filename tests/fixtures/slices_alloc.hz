@@ -30,3 +30,5 @@ unit Main {
         IO.Console.Log("Tests Completed Successfully!", color=IO.Console.Colors.Green)
     }
 }
+
+m: Main = new Main()

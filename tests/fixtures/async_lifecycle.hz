@@ -9,6 +9,8 @@ unit LifecycleTest {
         IO.Console.Log("prints immediately")
         .= f
         IO.Console.Log("prints after two seconds")
+        .= Async.delay(4.0)
+        IO.Console.Log("prints after two seconds + 4 seconds")
     }
 }
 

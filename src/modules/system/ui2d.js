@@ -26,5 +26,16 @@ export const UI2DModule = {
                 'set_image': { kind: 'method', signature: '(img: Image) -> void' },
             }
         },
+        'FrameBufferCanvas': {
+            type: 'Unit',
+            cppName: 'FrameBufferCanvas',
+            methods: {
+                'add': { kind: 'method', signature: '(sprite: Sprite) -> void' },
+                'clear': { kind: 'method', signature: '(color: string) -> void' },
+                'drawLine': { kind: 'method', signature: '(x1: float, y1: float, x2: float, y2: float, color: string, thickness: float) -> void' },
+                'drawCircle': { kind: 'method', signature: '(cx: float, cy: float, r: float, color: string, fill: int) -> void' },
+                'drawPixel': { kind: 'method', signature: '(x: float, y: float, color: string) -> void' }
+            }
+        },
     },
 };

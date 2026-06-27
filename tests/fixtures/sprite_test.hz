@@ -16,11 +16,14 @@ unit TennisBall {
     behavior {
         IO.Console.Log("Initializing TennisBall behavior...")
         img: Image = Load("tests/fixtures/resources/sprites/tennis-ball.png")
-        this.sprite.set_image(img)
-        this.sprite.set_scale(0.15, 0.15) // Scale ball to a nice visual size (~76x76 pixels)
-        this.sprite.set_position(this.posX, this.posY)
+        this.sprite.setImage(img)
+        this.sprite.setScale(0.15, 0.15) // Scale ball to a nice visual size (~76x76 pixels)
+        this.sprite.setPosition(this.posX, this.posY)
         
-        while (true) {
+        goto animate
+        
+        animate: {
+            IO.Console.Log($"[hz-debug] posX: {this.posX}, posY: {this.posY}, velX: {this.velX}, velY: {this.velY}")
             // Physics / movement logic
             this.posX = this.posX + this.velX
             this.posY = this.posY + this.velY
@@ -36,12 +39,13 @@ unit TennisBall {
                 IO.Console.Log("Bounce Vertical!")
             }
             
-            this.sprite.set_position(this.posX, this.posY)
+            this.sprite.setPosition(this.posX, this.posY)
             
             // Add subtle continuous rotation as the ball rolls/flies!
-            this.sprite.set_rotation(this.sprite.rotation + 0.05)
+            this.sprite.setRotation(this.sprite.rotation + 0.05)
             
             await Async.delay(0.016) // ~60 FPS
+            goto parent.animate
         }
     }
 }

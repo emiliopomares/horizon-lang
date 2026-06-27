@@ -1,4 +1,5 @@
 import * as ModuleRegistry from '../../modules/registry.js';
+import { pluginRegistry } from '../../plugins/registry.js';
 
 export class CppEmitter {
     constructor(metaOverrides = {}) {
@@ -40,12 +41,56 @@ export class CppEmitter {
         return false;
     }
 
+    _isUnitType(t) {
+        if (!t) return false;
+        const uiTypes = new Set(['UI.Window', 'UI.Video', 'UI.Text', 'UI.BoundingBox', 'UI.StackLayout', 'UI.FillLayout', 'UI.Slider', 'UI.HorizontalLayout', 'UI.VerticalLayout', 'Window', 'Video', 'Text', 'BoundingBox', 'StackLayout', 'FillLayout', 'Slider', 'HorizontalLayout', 'VerticalLayout']);
+        if (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || t === 'Resize' || t === 'Saturation' || uiTypes.has(t)) {
+            return true;
+        }
+        for (const plugin of pluginRegistry.plugins) {
+            if (plugin.cpp && plugin.cpp.types && plugin.cpp.types[t]) {
+                if (plugin.cpp.types[t].endsWith('*')) return true;
+            }
+        }
+        return false;
+    }
+
     emit(ast) {
         this.output = '#include "src/runtime/cpp/horizon_runtime.hpp"\n#include <iostream>\n#include <string>\n#include <vector>\n#include <thread>\n#include <atomic>\n\n';
+        for (const plugin of pluginRegistry.plugins) {
+            if (plugin.cpp && plugin.cpp.header) {
+                this.output += `#include "${plugin.cpp.header}"\n`;
+            }
+        }
         if (ast.metadata) this.metadata = { ...ast.metadata.entries };
         Object.assign(this.metadata, this.metaOverrides);
         this.visit(ast);
         return this.output;
+    }
+
+    getExpressionType(expr) {
+        if (!expr) return null;
+        if (expr.type === 'Identifier') {
+            if (expr.name === 'this') return `${this.currentUnitName}*`;
+            return this.varTypeMap.get(expr.name) || this.varTypeMap.get(`${this.currentUnitName}.${expr.name}`);
+        }
+        if (expr.type === 'MemberAccess') {
+            const objType = this.getExpressionType(expr.object);
+            if (objType) {
+                const className = objType.endsWith('*') ? objType.slice(0, -1) : objType;
+                const lastDoubleColon = className.lastIndexOf('::');
+                const baseClassName = lastDoubleColon !== -1 ? className.slice(lastDoubleColon + 2) : className;
+                return this.varTypeMap.get(`${baseClassName}.${expr.member}`) || 
+                       this.varTypeMap.get(`${className}.${expr.member}`);
+            }
+        }
+        if (expr.type === 'IndexAccess') {
+            const objType = this.getExpressionType(expr.object);
+            if (objType && (objType.startsWith('HorizonList<') || objType.startsWith('Horizon::HorizonList<'))) {
+                return objType.slice(objType.indexOf('<') + 1, objType.lastIndexOf('>'));
+            }
+        }
+        return null;
     }
 
     indent() { return '    '.repeat(this.indentLevel); }
@@ -54,6 +99,11 @@ export class CppEmitter {
         if (!t) return 'void';
         if (typeof t === 'string') {
             t = t.trim();
+            for (const plugin of pluginRegistry.plugins) {
+                if (plugin.cpp && plugin.cpp.types && plugin.cpp.types[t]) {
+                    return plugin.cpp.types[t];
+                }
+            }
             if (this.systemSymbolMap.has(t)) t = this.systemSymbolMap.get(t);
             
             if (t.startsWith('Future<') && t.endsWith('>')) {
@@ -69,7 +119,7 @@ export class CppEmitter {
                 const mappedBase = this.mapType(base).replace('*', '');
                 const mappedInner = inner.split(',').map(s => this.mapType(s.trim())).join(', ');
                 let res = `${mappedBase}<${mappedInner}>`;
-                if (this.unitNames.has(base) || this.unitNames.has(mappedBase) || (base === 'SwitchOut' || base === 'FanOut' || base === 'Conduit' || base === 'SwitchIn')) res += '*';
+                if (this._isUnitType(base) || this._isUnitType(mappedBase) || (base === 'SwitchOut' || base === 'FanOut' || base === 'Conduit' || base === 'SwitchIn')) res += '*';
                 return res;
             }
 
@@ -123,6 +173,11 @@ export class CppEmitter {
             if (t === 'UI.BoundingBox' || t === 'BoundingBox') return 'Horizon::UI::BoundingBox*';
             if (t === 'UI.StackLayout' || t === 'StackLayout') return 'Horizon::UI::StackLayout*';
             if (t === 'UI.FillLayout' || t === 'FillLayout') return 'Horizon::UI::FillLayout*';
+            if (t === 'UI.Slider' || t === 'Slider') return 'Horizon::UI::Slider*';
+            if (t === 'UI.HorizontalLayout' || t === 'HorizontalLayout') return 'Horizon::UI::HorizontalLayout*';
+            if (t === 'UI.VerticalLayout' || t === 'VerticalLayout') return 'Horizon::UI::VerticalLayout*';
+            if (t === 'UI2D.FrameBufferCanvas' || t === 'FrameBufferCanvas') return 'Horizon::UI::FrameBufferCanvas*';
+            if (t === 'UI2D.Sprite' || t === 'Sprite') return 'Horizon::UI::Sprite*';
             if (t === 'Tensor') return 'Horizon::System::ML::Tensor';
             if (t === 'VisionDetection') return 'Horizon::System::ML::VisionDetection';
             if (t.includes('::') && !t.endsWith('*') && !this.structNames.has(t)) return t + '*';
@@ -235,13 +290,11 @@ export class CppEmitter {
                         .filter(s => {
                             if (s.type === 'VariableDeclaration') {
                                 const t = s.varType?.name || s.varType;
-                                const uiTypes = new Set(['UI.Window', 'UI.Video', 'UI.Text', 'UI.BoundingBox', 'UI.StackLayout', 'UI.FillLayout', 'Window', 'Video', 'Text', 'BoundingBox', 'StackLayout', 'FillLayout']);
-                                return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || uiTypes.has(t));
+                                return this._isUnitType(t);
                             } else {
                                 if (s.value && s.value.type === 'NewExpression') {
                                     const t = s.value.callee.name || s.value.callee;
-                                    const uiTypes = new Set(['UI.Window', 'UI.Video', 'UI.Text', 'UI.BoundingBox', 'UI.StackLayout', 'UI.FillLayout', 'Window', 'Video', 'Text', 'BoundingBox', 'StackLayout', 'FillLayout']);
-                                    return t && (this.unitNames.has(t) || t === 'Camera' || t === 'Window' || t === 'Model' || t === 'Resize' || t === 'Saturation' || uiTypes.has(t));
+                                    return this._isUnitType(t);
                                 }
                                 return false;
                             }
@@ -329,7 +382,7 @@ export class CppEmitter {
             }
             case 'ImportDeclaration': {
                 const moduleName = node.moduleName || node.resolvedModuleName || "";
-                if (moduleName.startsWith('Horizon.')) {
+                if (moduleName.startsWith('Horizon.') || ModuleRegistry.getModule(moduleName)) {
                     for (const imp of (node.imports || [])) {
                         const symbolName = typeof imp === 'string' ? imp : imp.name;
                         const alias = typeof imp === 'string' ? imp : (imp.alias || imp.name);
@@ -550,8 +603,23 @@ export class CppEmitter {
                 const isMemberVar = this._memberVars?.has(node.name);
                 if (!isMemberVar) this.declaredVars.add(node.name);
                 let typeStr = this.mapType(node.varType);
-                if (typeStr === 'auto' && node.value && node.value.type === 'NewExpression') {
-                    typeStr = this.mapType(node.value.callee);
+                if (typeStr === 'auto' && node.value) {
+                    if (node.value.type === 'NewExpression') {
+                        typeStr = this.mapType(node.value.callee);
+                    } else if (node.value.type === 'IndexAccess') {
+                        let objName = null;
+                        if (node.value.object.type === 'Identifier') {
+                            objName = node.value.object.name;
+                        } else if (node.value.object.type === 'MemberAccess') {
+                            objName = node.value.object.member;
+                        }
+                        if (objName) {
+                            let objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
+                            if (objType && (objType.startsWith('HorizonList<') || objType.startsWith('Horizon::HorizonList<'))) {
+                                typeStr = objType.slice(objType.indexOf('<') + 1, objType.lastIndexOf('>'));
+                            }
+                        }
+                    }
                 }
                 this.varTypeMap.set(node.name, typeStr);
                 if (node.varType && this.structNames.has(typeof node.varType === 'string' ? node.varType : node.varType?.name)) {
@@ -579,6 +647,20 @@ export class CppEmitter {
                     const typeStr = this.mapType(node.value.callee);
                     if (typeStr.endsWith('*')) {
                         this.varTypeMap.set(targetNode.name, typeStr);
+                    }
+                } else if (node.value.type === 'IndexAccess') {
+                    let objName = null;
+                    if (node.value.object.type === 'Identifier') {
+                        objName = node.value.object.name;
+                    } else if (node.value.object.type === 'MemberAccess') {
+                        objName = node.value.object.member;
+                    }
+                    if (objName) {
+                        let objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
+                        if (objType && (objType.startsWith('HorizonList<') || objType.startsWith('Horizon::HorizonList<'))) {
+                            const elementType = objType.slice(objType.indexOf('<') + 1, objType.lastIndexOf('>'));
+                            this.varTypeMap.set(targetNode.name, elementType);
+                        }
                     }
                 }
 
@@ -666,7 +748,7 @@ export class CppEmitter {
                 if (node.member === 'getType') return `Horizon::horizon_get_type(${objStr})`;
                 if (node.member === 'append') return `${objStr}.push_back`;
                 const objName = node.object.name || (node.object.type === 'IndexAccess' ? node.object.object.name : null);
-                let objType = this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
+                let objType = this.getExpressionType(node.object) || this.varTypeMap.get(objName) || this.varTypeMap.get(`${this.currentUnitName}.${objName}`);
                 
                 if (node.object.type === 'IndexAccess' && objType && objType.startsWith('HorizonList<')) {
                     objType = objType.slice(12, -1);
@@ -679,7 +761,7 @@ export class CppEmitter {
                                        !objType.includes('Dataflow::Outlet');
                     if (objType.startsWith('HorizonList<') || objType.startsWith('Horizon::HorizonList<')) op = '.';
                     else if (objType.endsWith('*') || this.unitNames.has(objType.replace('*', '')) || isSystemValue) {
-                        if (objType === 'Horizon::System::ML::Tensor') op = '.';
+                        if (objType === 'Horizon::System::ML::Tensor' || objType === 'Horizon::System::ML::VisionDetection' || this.structNames.has(objType) || this.structNames.has(objType.replace('*', ''))) op = '.';
                         else op = '->';
                     }
                     else op = '.';

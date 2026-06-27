@@ -1,4 +1,4 @@
-from Horizon.System.Devices import Camera, GetCamera
+from Horizon.System.Devices import Camera, FindDevices, GetCamera
 from Horizon.UI import Window, StackLayout, Video, BoundingBox, Text
 from Horizon.System import IO
 from Horizon.System import Async
@@ -7,7 +7,7 @@ unit HorizonUIDemo {
     m_theWindow: Window = new Window("Horizon UI Demo")
     m_theStack: StackLayout = new StackLayout()
     
-    m_cam: Camera = GetCamera("/dev/video1")
+    m_cam: Camera = null
     m_video: Video = new Video()
     
     m_label: Text = new Text("System Online", 0.05, 0.05)
@@ -16,6 +16,11 @@ unit HorizonUIDemo {
     behavior {
         init: {
             this.m_theWindow.root = this.m_theStack
+            
+            let mut devs = FindDevices()
+            let mut path: string = "/dev/video0"
+            if (devs.length > 0) { path = devs[0] }
+            this.m_cam = GetCamera(path)
             
             // Add components to stack
             this.m_theStack.add(this.m_video)

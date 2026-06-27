@@ -6,14 +6,16 @@
   "main": "src/index.js",
   "bin": {
     "hzc": "./src/index.js",
-    "hc": "./src/index.js"
+    "hc": "./src/index.js",
+    "horizon-cli": "./src/cli/horizon-cli.js"
   },
   "scripts": {
     "antlr": "antlr4 -Dlanguage=JavaScript -visitor -no-listener -o src/parser grammar/HorizonLexer.g4 grammar/HorizonParser.g4",
     "test": "jest --verbose",
     "test:distributed": "node tests/distributed_test_runner.cjs",
     "test:watch": "jest --watch",
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "website": "node website/server.js"
   },
   "keywords": [
     "programming-language",
@@ -27,7 +29,9 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "antlr4": "^4.13.1"
+    "antlr4": "^4.13.1",
+    "binaryen": "^129.0.0",
+    "koffi": "^3.0.2"
   },
   "devDependencies": {
     "antlr4-tool": "^1.1.1",

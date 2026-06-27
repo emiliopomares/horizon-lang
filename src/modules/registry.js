@@ -22,11 +22,29 @@ import { UI2DModule } from './system/ui2d.js';
 const _modules = new Map();
 
 function register(mod) {
-    _modules.set(mod.name, mod);
+    let target = mod;
+    const existing = _modules.get(mod.name);
+    if (existing) {
+        existing.symbols = { ...existing.symbols, ...mod.symbols };
+        if (mod.aliases) {
+            existing.aliases = [...new Set([...(existing.aliases || []), ...mod.aliases])];
+        }
+        if (mod.namespacePrefixes) {
+            existing.namespacePrefixes = [...new Set([...(existing.namespacePrefixes || []), ...mod.namespacePrefixes])];
+        }
+        for (const [key, val] of Object.entries(mod)) {
+            if (key !== 'symbols' && key !== 'aliases' && key !== 'namespacePrefixes') {
+                existing[key] = val;
+            }
+        }
+        target = existing;
+    } else {
+        _modules.set(mod.name, mod);
+    }
 
     if (mod.aliases) {
         for (const alias of mod.aliases) {
-            _modules.set(alias, mod);
+            _modules.set(alias, target);
         }
     }
 }

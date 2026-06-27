@@ -36,14 +36,39 @@ export const LinalgModule = {
         'Vector': {
             type: 'Struct',
             cppName: 'Vector',
+            methods: {
+                'size': { returnType: 'uint64' },
+                'get': { returnType: 'float64' },
+                'set': { returnType: 'void' },
+                'sort': { returnType: 'void' },
+                'toString': { returnType: 'string' }
+            }
         },
         'Matrix': {
             type: 'Struct',
             cppName: 'Matrix',
+            properties: {
+                'rows': { type: 'int32' },
+                'cols': { type: 'int32' }
+            },
+            methods: {
+                'getRows': { returnType: 'int32' },
+                'getCols': { returnType: 'int32' },
+                'get': { returnType: 'float64' },
+                'set': { returnType: 'void' },
+                'toString': { returnType: 'string' }
+            }
         },
         'EigsResult': {
             type: 'Struct',
             cppName: 'EigsResult',
+            properties: {
+                'values': { type: 'Vector' },
+                'vectors': { type: 'Matrix' }
+            },
+            methods: {
+                'toString': { returnType: 'string' }
+            }
         },
         'Vector2': {
             type: 'Struct',

@@ -10,8 +10,14 @@ export const DevicesModule = {
         'Horizon.System.Devices',
     ],
     symbols: {
-        'FindDevices': { type: 'function', cppName: 'FindDevices' },
-        'GetCamera': { type: 'function', cppName: 'GetCamera' },
-        'Camera': { type: 'Unit', cppName: 'Camera' },
+        'FindDevices': { type: 'function', cppName: 'FindDevices', returnType: '[string]' },
+        'GetCamera': { type: 'function', cppName: 'GetCamera', returnType: 'Camera' },
+        'Camera': {
+            type: 'Unit',
+            cppName: 'Camera',
+            outlets: {
+                'stream': { type: 'Image' }
+            }
+        },
     },
 };

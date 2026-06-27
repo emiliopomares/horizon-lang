@@ -37,7 +37,7 @@ export const IOModule = {
 
     // Symbols exposed (for future use in validation / autocompletion)
     symbols: {
-        'Console.Log':      { kind: 'function', signature: '(text: string, color?: string) -> void' },
+        'Console.Log':      { kind: 'function', signature: '(text: any, color?: string) -> void' },
         'Console.Colors.Cyan':   { kind: 'constant', type: 'string' },
         'Console.Colors.Red':    { kind: 'constant', type: 'string' },
         'Console.Colors.Purple': { kind: 'constant', type: 'string' },
