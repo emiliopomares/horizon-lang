@@ -332,3 +332,27 @@ moduleDecl     → 'module' IDENT
 type           → 'int' | 'float' | 'string' | 'bool' | 'void' | 'auto' | IDENT ('<' type (',' type)* '>')?
 qualifiedName  → IDENT ('.' IDENT)*
 ```
+
+---
+
+## 12. Distributed Local Development & Testing Environment
+
+To support multi-node testing and distributed relay/signaling verification, the development environment consists of two reachable computers in the local network:
+
+1. **Primary Host (carla-pineapple)**:
+   * **Host IP**: `192.168.1.140`
+   * **Default User**: `carla-pineapple`
+   * **Workspace Directory**: `/home/carla-pineapple/code/`
+
+2. **Secondary Host (Catherina)**:
+   * **Host IP**: `192.168.1.144`
+   * **Default User**: `catherina`
+   * **Workspace Directory**: `/home/catherina/code/`
+   * **Network Access**: Accessible via SSH: `ssh catherina@192.168.1.144` (configured with passwordless access)
+
+### Multi-Host Guidelines for Agents & Developers
+* **Code Synchronization**: Both hosts contain the same set of `iris` repositories. Ensure that any code changes, configuration updates, or spec modifications are mirrored to the secondary host when validating distributed features.
+* **Testing Scenarios**:
+  * Run the backend (e.g., in `iris-infra`) on one host, and the client application or mock runtime on the other.
+  * Validate WebRTC signaling and media transmission between the two hosts using their respective local IP addresses rather than loopback (`localhost`).
+
