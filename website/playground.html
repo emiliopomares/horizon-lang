@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Horizon Web Playground — Compile & Run Horizon in Your Browser</title>
+    <meta name="description" content="Write, compile, and run Horizon language programs inside the browser. Support for concurrent behaviors, standard console IO, HTML5 Canvas 2D graphics, and custom PNG sprite uploads.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="playground-page">
+    <div class="app-container">
+        <!-- Editor Column -->
+        <div class="column editor-col">
+            <header class="panel-header">
+                <a href="/" class="logo small-logo">
+                    <span class="logo-icon">🌅</span>
+                    <span class="logo-text">Horizon</span>
+                    <span class="logo-badge">Playground</span>
+                </a>
+                
+                <select id="example-select" class="dropdown">
+                    <option value="hello">Hello World</option>
+                    <option value="bouncer">Simple Sprite Bouncer</option>
+                    <option value="slider">Interactive Slider Demo</option>
+                    <option value="annealer_single">Quantum Annealer (Single Core)</option>
+                    <option value="annealer_parallel">Quantum Annealer (Parallel Multicore)</option>
+                    <option value="physics">Physics Bouncer (Multiple axes)</option>
+                    <option value="line">Line Drawing Animation</option>
+                    <option value="custom">Blank Canvas</option>
+                </select>
+            </header>
+
+            <div class="editor-area">
+                <textarea id="code-editor" class="code-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="// Write Horizon code here..."></textarea>
+            </div>
+
+            <!-- Toolbar Controls -->
+            <div class="toolbar">
+                <button id="run-btn" class="btn btn-run">▶ Run Code</button>
+                <button id="stop-btn" class="btn btn-stop" disabled>⏹ Stop</button>
+                <button id="clear-btn" class="btn btn-secondary">🧹 Clear Console</button>
+            </div>
+
+            <!-- Upload Assets Area -->
+            <div class="upload-section">
+                <div class="upload-header">
+                    <h4>📁 Upload Custom Sprites (.png)</h4>
+                    <button id="upload-trigger" class="btn btn-secondary btn-sm">Choose Files</button>
+                    <input type="file" id="png-upload" accept="image/png" multiple style="display: none;">
+                </div>
+                <p class="upload-help">Upload PNGs to draw them on the canvas. Load them in code using: <code>this.sprite.set_image("filename.png")</code></p>
+                <div class="assets-grid" id="assets-grid">
+                    <!-- Default Tennis Ball Asset -->
+                    <div class="asset-card default-asset" data-name="tennis-ball.png">
+                        <div class="asset-thumb">🎾</div>
+                        <span class="asset-name">tennis-ball.png</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Render & Output Column -->
+        <div class="column output-col">
+            <!-- Canvas Render Panel -->
+            <div class="panel canvas-panel">
+                <header class="panel-subheader">
+                    <span class="panel-title">🌅 Graphics Window Canvas (800x600)</span>
+                    <span id="canvas-status" class="status-indicator status-idle">Idle</span>
+                </header>
+                <div class="canvas-wrapper">
+                    <canvas id="playground-canvas" width="800" height="600"></canvas>
+                </div>
+            </div>
+
+            <!-- Console Log Panel -->
+            <div class="panel console-panel">
+                <header class="panel-subheader">
+                    <span class="panel-title">📺 Console Output</span>
+                </header>
+                <div class="console-wrapper" id="console-wrapper">
+                    <div id="playground-console" class="terminal-console">
+                        <span class="console-line system-line">[system] Horizon WASM Sandbox Runtime Ready. Choose an example and click Run!</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Playground Core WASM Runner Script -->
+    <script src="playground.js" type="module"></script>
+</body>
+</html>

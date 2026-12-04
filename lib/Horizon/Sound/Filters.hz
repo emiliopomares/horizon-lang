@@ -1,0 +1,206 @@
+// Horizon.Sound.Filters — Pure Horizon Audio Filters & Nonlinear Processors
+// Sibling to Horizon.Sound.Synth: composable with FM, subtractive, or any audio stream.
+
+from Horizon.Math import sin, cos, abs, PI
+
+class BiquadFilter {
+    b0: float32 = 1.0
+    b1: float32 = 0.0
+    b2: float32 = 0.0
+    a1: float32 = 0.0
+    a2: float32 = 0.0
+    x1: float32 = 0.0
+    x2: float32 = 0.0
+    y1: float32 = 0.0
+    y2: float32 = 0.0
+
+    constructor() {}
+
+    reset() {
+        this.x1 = 0.0
+        this.x2 = 0.0
+        this.y1 = 0.0
+        this.y2 = 0.0
+    }
+
+    setLowPass(cutoffHz: float32, q: float32, sampleRate: float32) {
+        fc: float32 = cutoffHz
+        if (fc < 20.0) { fc = 20.0 }
+        if (fc > sampleRate * 0.45) { fc = sampleRate * 0.45 }
+        qv: float32 = q
+        if (qv < 0.1) { qv = 0.1 }
+
+        w0: float32 = 6.2831853 * fc / sampleRate
+        cw: float32 = cos(w0)
+        sw: float32 = sin(w0)
+        alpha: float32 = sw / (2.0 * qv)
+        a0: float32 = 1.0 + alpha
+
+        this.b0 = ((1.0 - cw) * 0.5) / a0
+        this.b1 = (1.0 - cw) / a0
+        this.b2 = ((1.0 - cw) * 0.5) / a0
+        this.a1 = (-2.0 * cw) / a0
+        this.a2 = (1.0 - alpha) / a0
+    }
+
+    setHighPass(cutoffHz: float32, q: float32, sampleRate: float32) {
+        fc: float32 = cutoffHz
+        if (fc < 20.0) { fc = 20.0 }
+        if (fc > sampleRate * 0.45) { fc = sampleRate * 0.45 }
+        qv: float32 = q
+        if (qv < 0.1) { qv = 0.1 }
+
+        w0: float32 = 6.2831853 * fc / sampleRate
+        cw: float32 = cos(w0)
+        sw: float32 = sin(w0)
+        alpha: float32 = sw / (2.0 * qv)
+        a0: float32 = 1.0 + alpha
+
+        this.b0 = ((1.0 + cw) * 0.5) / a0
+        this.b1 = (-(1.0 + cw)) / a0
+        this.b2 = ((1.0 + cw) * 0.5) / a0
+        this.a1 = (-2.0 * cw) / a0
+        this.a2 = (1.0 - alpha) / a0
+    }
+
+    setBandPass(centerHz: float32, q: float32, sampleRate: float32) {
+        fc: float32 = centerHz
+        if (fc < 40.0) { fc = 40.0 }
+        if (fc > sampleRate * 0.45) { fc = sampleRate * 0.45 }
+        qv: float32 = q
+        if (qv < 0.2) { qv = 0.2 }
+
+        w0: float32 = 6.2831853 * fc / sampleRate
+        cw: float32 = cos(w0)
+        sw: float32 = sin(w0)
+        alpha: float32 = sw / (2.0 * qv)
+        a0: float32 = 1.0 + alpha
+
+        this.b0 = alpha / a0
+        this.b1 = 0.0
+        this.b2 = (-alpha) / a0
+        this.a1 = (-2.0 * cw) / a0
+        this.a2 = (1.0 - alpha) / a0
+    }
+
+    process(x: float32): float32 {
+        y: float32 = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2
+        this.x2 = this.x1
+        this.x1 = x
+        this.y2 = this.y1
+        this.y1 = y
+        return y
+    }
+
+    processBlock(samples: [float32]): [float32] {
+        out: [float32] = []
+        n: int32 = samples.length
+        for i: int32 in 0..n {
+            out.append(this.process(samples[i]))
+        }
+        return out
+    }
+}
+
+// Dual resonant bandpass vowel formant filter:
+// morph = 0.0 -> "O" (450 Hz / 800 Hz)
+// morph = 0.5 -> "A" (720 Hz / 1250 Hz)
+// morph = 1.0 -> "Y/I" (300 Hz / 2350 Hz)
+class FormantFilter {
+    bp1: BiquadFilter
+    bp2: BiquadFilter
+    f1Hz: float32 = 450.0
+    f2Hz: float32 = 800.0
+
+    constructor() {
+        this.bp1 = new BiquadFilter()
+        this.bp2 = new BiquadFilter()
+    }
+
+    reset() {
+        this.bp1.reset()
+        this.bp2.reset()
+    }
+
+    setVowel(morph: float32, resonance: float32, sampleRate: float32) {
+        m: float32 = morph
+        if (m < 0.0) { m = 0.0 }
+        if (m > 1.0) { m = 1.0 }
+
+        if (m < 0.5) {
+            t: float32 = m * 2.0
+            this.f1Hz = 450.0 + (720.0 - 450.0) * t
+            this.f2Hz = 800.0 + (1250.0 - 800.0) * t
+        } else {
+            t: float32 = (m - 0.5) * 2.0
+            this.f1Hz = 720.0 + (300.0 - 720.0) * t
+            this.f2Hz = 1250.0 + (2350.0 - 1250.0) * t
+        }
+
+        this.bp1.setBandPass(this.f1Hz, resonance, sampleRate)
+        this.bp2.setBandPass(this.f2Hz, resonance * 1.15, sampleRate)
+    }
+
+    process(x: float32): float32 {
+        return this.bp1.process(x) * 1.35 + this.bp2.process(x) * 1.15
+    }
+
+    processBlock(samples: [float32]): [float32] {
+        out: [float32] = []
+        n: int32 = samples.length
+        for i: int32 in 0..n {
+            out.append(this.process(samples[i]))
+        }
+        return out
+    }
+}
+
+// Sample-rate reducer (zero-order hold) — classic secret behind dubstep "YOI" aliasing formants
+class SampleRateReducer {
+    factor: float32 = 1.0
+    accum: float32 = 0.0
+    held: float32 = 0.0
+
+    constructor(factor: float32 = 1.0) {
+        this.factor = factor
+    }
+
+    setFactor(factor: float32) {
+        f: float32 = factor
+        if (f < 1.0) { f = 1.0 }
+        this.factor = f
+    }
+
+    process(x: float32): float32 {
+        if (this.factor <= 1.01) {
+            this.held = x
+            return x
+        }
+        this.accum = this.accum + 1.0
+        if (this.accum >= this.factor) {
+            this.accum = this.accum - this.factor
+            this.held = x
+        }
+        return this.held
+    }
+}
+
+// Smooth soft-clipper / waveshaper for punchy bass saturation
+class SoftClipper {
+    drive: float32 = 1.5
+
+    constructor(drive: float32 = 1.5) {
+        this.drive = drive
+    }
+
+    setDrive(drive: float32) {
+        d: float32 = drive
+        if (d < 0.2) { d = 0.2 }
+        this.drive = d
+    }
+
+    process(x: float32): float32 {
+        v: float32 = x * this.drive
+        return v / (1.0 + abs(v))
+    }
+}

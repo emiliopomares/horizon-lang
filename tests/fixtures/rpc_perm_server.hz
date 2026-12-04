@@ -1,0 +1,36 @@
+#meta = {
+    appid = "com.horizon.vault.server",
+    broadcastGroups = ["com.horizon.vault.secure"]
+}
+
+from Horizon.System import IO, Async
+
+// Passive/reactive distributed unit: no 'behavior' block -> 0 background threads!
+// Only responds to incoming remote '+' RPC / signal calls until killed.
+unit VaultServer {
+    +fetch(): string {
+        IO.Console.log("[VaultServer] +fetch() invoked remotely")
+        return "LIVE_VAULT_TOKEN_42"
+    }
+
+    +computeSum(a: int32, b: int32): int32 {
+        IO.Console.log($"[VaultServer] +computeSum({a}, {b}) invoked remotely")
+        return a + b
+    }
+
+    +shutdown() {
+        IO.Console.log("[VaultServer] +shutdown() invoked remotely — killing server")
+        this.kill()
+    }
+
+    // Not marked with '+' — must never be remotely callable
+    internalSecret(): string {
+        return "TOP_SECRET_LEAK"
+    }
+}
+
+IO.Console.log("[VaultServer] Starting passive RPC server on group 'com.horizon.vault.secure'")
+server: VaultServer = new VaultServer()
+.= server.waitUntilKilled() || Async.delay(60.0)
+server.kill()
+IO.Console.log("[VaultServer] Exited cleanly")

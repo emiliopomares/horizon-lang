@@ -1,0 +1,118 @@
+// Horizon.Sound.Synth.Drums — Pure Horizon Synthesized Drum Voices (Kick & Snare)
+// Zero C++ runtime code: works across C++, WASM, and future native targets.
+
+from Horizon.Math import sin, exp, abs
+from Horizon.Sound.Filters import BiquadFilter
+
+class KickDrum {
+    sampleRate: float32 = 44100.0
+    active: bool = false
+    phase: float32 = 0.0
+    t: float32 = 0.0
+    startFreq: float32 = 165.0
+    endFreq: float32 = 46.0
+    pitchDecay: float32 = 0.028
+    ampDecay: float32 = 0.24
+
+    constructor(sampleRate: float32 = 44100.0) {
+        this.sampleRate = sampleRate
+    }
+
+    trigger() {
+        this.active = true
+        this.phase = 0.0
+        this.t = 0.0
+    }
+
+    nextSample(): float32 {
+        if (!this.active) {
+            return 0.0
+        }
+
+        freq: float32 = this.endFreq + (this.startFreq - this.endFreq) * exp(-this.t / this.pitchDecay)
+        amp: float32 = exp(-this.t / this.ampDecay)
+
+        if (amp < 0.001) {
+            this.active = false
+            return 0.0
+        }
+
+        // Subtle transient click in first 3ms for dubstep punch
+        click: float32 = 0.0
+        if (this.t < 0.003) {
+            click = (1.0 - this.t / 0.003) * 0.35
+        }
+
+        twoPi: float32 = 6.2831853
+        s: float32 = (sin(this.phase) + click) * amp * 1.45
+        this.phase = this.phase + (twoPi * freq) / this.sampleRate
+        if (this.phase >= twoPi) {
+            this.phase = this.phase - twoPi
+        }
+        this.t = this.t + 1.0 / this.sampleRate
+
+        // Soft punch saturation
+        return s / (1.0 + abs(s) * 0.55)
+    }
+}
+
+class SnareDrum {
+    sampleRate: float32 = 44100.0
+    active: bool = false
+    phase: float32 = 0.0
+    t: float32 = 0.0
+    rng: int32 = 246353424
+    hp: BiquadFilter
+
+    constructor(sampleRate: float32 = 44100.0) {
+        this.sampleRate = sampleRate
+        this.hp = new BiquadFilter()
+        this.hp.setHighPass(1350.0, 0.85, sampleRate)
+    }
+
+    trigger() {
+        this.active = true
+        this.phase = 0.0
+        this.t = 0.0
+        this.hp.reset()
+    }
+
+    nextNoise(): float32 {
+        // Fast pure-Horizon pseudo-random white noise in [-1.0, 1.0]
+        this.rng = (this.rng * 1103515245 + 12345) % 2147483647
+        if (this.rng < 0) {
+            this.rng = -this.rng
+        }
+        return (this.rng / 1073741823.5) - 1.0
+    }
+
+    nextSample(): float32 {
+        if (!this.active) {
+            return 0.0
+        }
+
+        bodyEnv: float32 = exp(-this.t / 0.055)
+        noiseEnv: float32 = exp(-this.t / 0.145)
+
+        if (noiseEnv < 0.001) {
+            this.active = false
+            return 0.0
+        }
+
+        // Tonal shell snap (~220 Hz -> 145 Hz)
+        freq: float32 = 145.0 + 75.0 * exp(-this.t / 0.022)
+        twoPi: float32 = 6.2831853
+        body: float32 = sin(this.phase) * bodyEnv * 0.72
+        this.phase = this.phase + (twoPi * freq) / this.sampleRate
+        if (this.phase >= twoPi) {
+            this.phase = this.phase - twoPi
+        }
+
+        // Crisp high-passed snare wires
+        noise: float32 = this.hp.process(this.nextNoise()) * noiseEnv * 0.95
+
+        this.t = this.t + 1.0 / this.sampleRate
+        out: float32 = (body + noise) * 1.35
+        return out / (1.0 + abs(out) * 0.45)
+    }
+}

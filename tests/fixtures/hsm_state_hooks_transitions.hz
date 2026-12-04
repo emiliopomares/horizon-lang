@@ -1,0 +1,68 @@
+from Horizon.System import IO, Async
+
+unit Drone {
+    hp: int32 = 100
+    speed: int32 = 10
+
+    +setSpeed(s: int32) {
+        this.speed = s
+    }
+
+    +damage(d: int32) {
+        this.hp = this.hp - d
+    }
+
+    behavior: exclusive {
+        Alive: [ this.hp <= 0 -> Dead ] {
+            Moving: [ this.speed <= 0 -> Stopped ] {
+                .= Async.delay(0.02)
+            }
+
+            Stopped: [ this.speed > 0 -> Moving ] {
+            }
+
+            Moving.onEnter(prev: State) {
+                IO.Console.log($"[onEnter] Moving (from={prev.path})")
+            }
+
+            Moving.onExit(next: State) {
+                IO.Console.log($"[onExit] Moving (to={next.path})")
+            }
+
+            Stopped.onEnter(prev: State) {
+                IO.Console.log($"[onEnter] Stopped (from={prev.path}, parent={prev.parent.name}, siblings={prev.siblings.length}, parentChildren={prev.parent.children.length})")
+            }
+
+            Stopped.onExit(next: State) {
+                IO.Console.log($"[onExit] Stopped (to={next.path})")
+            }
+        }
+
+        Dead: {
+            .= Async.delay(0.05)
+            this.kill()
+        }
+
+        Alive.onEnter(prev: State) {
+            IO.Console.log($"[onEnter] Alive (from={prev.path})")
+        }
+
+        Alive.onExit(next: State) {
+            IO.Console.log($"[onExit] Alive (to={next.path})")
+        }
+
+        Dead.onEnter(prev: State) {
+            IO.Console.log($"[onEnter] Dead (from={prev.path}, grandParentEmpty={prev.parent.parent.isEmpty()})")
+        }
+    }
+}
+
+d: Drone = new Drone()
+.= Async.delay(0.08)
+IO.Console.log("--- Stopping drone (Moving -> Stopped) ---")
+d.setSpeed(0)
+.= Async.delay(0.08)
+IO.Console.log("--- Destroying drone (Alive.Stopped -> Dead via Alive parent transition) ---")
+d.damage(100)
+.= d.waitUntilKilled()
+IO.Console.log("HSM hooks & hierarchical transitions test complete!")

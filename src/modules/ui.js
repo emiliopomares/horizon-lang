@@ -14,7 +14,24 @@ export const UIModule = {
             type: 'Unit',
             cppName: 'AppWindow',
             properties: {
-                'root': { type: 'Unit' }
+                'root': { type: 'Unit' },
+                'frameManager': { type: 'FrameManager' }
+            },
+            inlets: {
+                'input': { type: 'Image' }
+            },
+            methods: {
+                'isKeyDown': { kind: 'method', signature: '(key: string) -> bool' },
+                'setBackground': { kind: 'method', signature: '(r: int32, g: int32, b: int32) -> void' }
+            }
+        },
+        'FrameManager': {
+            type: 'Unit',
+            cppName: 'FrameManager',
+            methods: {
+                'waitNextFrame': { kind: 'method', signature: '() -> Future<float32>', returnType: 'Future<float32>' },
+                'getFrameCount': { kind: 'method', signature: '() -> int64', returnType: 'int64' },
+                'getDeltaTime': { kind: 'method', signature: '() -> float32', returnType: 'float32' }
             }
         },
         'StackLayout': {
@@ -35,6 +52,8 @@ export const UIModule = {
             type: 'Unit',
             cppName: 'Text',
             methods: {
+                'setText': { kind: 'method', signature: '(content: string) -> void' },
+                'set_text': { kind: 'method', signature: '(content: string) -> void' },
                 'setContent': { kind: 'method', signature: '(content: string) -> void' },
                 'setValue': { kind: 'method', signature: '(val: float) -> void' },
                 'update': { kind: 'method', signature: '(content: string) -> void' }
@@ -74,13 +93,27 @@ export const UIModule = {
                 'add': { kind: 'method', signature: '(child: Unit) -> void' }
             }
         },
+        'Label': {
+            type: 'Unit',
+            cppName: 'Label',
+            constructorParams: [
+                { name: 'text', type: 'string', defaultValue: { type: 'StringLiteral', value: '' } }
+            ],
+            methods: {
+                'setText': { kind: 'method', signature: '(text: string) -> Label', returnType: 'Label' },
+                'setPosition': { kind: 'method', signature: '(x: int32, y: int32) -> Label', returnType: 'Label' },
+                'setColor': { kind: 'method', signature: '(r: int32, g: int32, b: int32) -> Label', returnType: 'Label' },
+                'setBackground': { kind: 'method', signature: '(r: int32, g: int32, b: int32) -> Label', returnType: 'Label' }
+            }
+        },
         'Slider': {
             type: 'Unit',
             cppName: 'Slider',
             methods: {
                 'setRange': { kind: 'method', signature: '(min: float, max: float) -> void' },
                 'setValue': { kind: 'method', signature: '(val: float) -> void' },
-                'getValue': { kind: 'method', signature: '() -> float' }
+                'getValue': { kind: 'method', signature: '() -> float' },
+                'setBounds': { kind: 'method', signature: '(x: int32, y: int32, width: int32, height: int32) -> Slider', returnType: 'Slider' }
             },
             outlets: {
                 'output': { type: 'float' }
@@ -92,7 +125,11 @@ export const UIModule = {
             methods: {
                 'update': { kind: 'method', signature: '(x: float, y: float) -> void' },
                 'set_color': { kind: 'method', signature: '(color: int) -> void' },
-                'set_label': { kind: 'method', signature: '(label: string) -> void' }
+                'setColor': { kind: 'method', signature: '(color: int) -> void' },
+                'set_label': { kind: 'method', signature: '(label: string) -> void' },
+                'setLabel': { kind: 'method', signature: '(label: string) -> void' },
+                'show': { kind: 'method', signature: '() -> void' },
+                'hide': { kind: 'method', signature: '() -> void' }
             }
         },
     },

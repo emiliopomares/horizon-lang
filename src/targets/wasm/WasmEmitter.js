@@ -1,0 +1,3754 @@
+/**
+ * Horizon WASM Emitter
+ * 
+ * Compiles Horizon AST to WebAssembly bytecode using Binaryen.js.
+ * Implicit modules are declared as WASM imports, not compiled in.
+ * 
+ * This is the WASM equivalent of CppEmitter.js.
+ */
+
+import binaryen from 'binaryen';
+import { WasmMemory } from './WasmMemory.js';
+import { getAllImports, wasmTypeFromString, getImportSignature } from '../../runtime/wasm/imports.js';
+import fs from 'fs';
+import { pluginRegistry } from '../../plugins/registry.js';
+import * as ModuleRegistry from '../../modules/registry.js';
+
+export class WasmEmitter {
+    constructor() {
+        this.module = new binaryen.Module();
+        this.memory = new WasmMemory();
+        this.unitNames = new Set();
+        this.structNames = new Set();
+        this.topLevelFunctions = new Map();
+        this.functionIndex = 0;
+        this.localVars = [];        // stack of Maps for scoped locals
+        this.currentLocals = null;  // current function's local var map
+        this.localCounter = 0;
+        this.globalStrings = new Map();
+        this._tempCounter = 0;
+        this._functionBodies = [];
+        this._exportedFunctions = [];
+        this.varTypeMap = new Map(); // tracks type of each scoped variable
+        this.unitParents = new Map(); // tracks single-inheritance parents: unitName -> baseTypeName
+        this.unitMethods = new Set(); // tracks defined methods: "unitName.methodName"
+        this.ast = null;             // reference to AST
+        this.loopStack = [];         // stack of active loop break/continue labels
+
+        // Pre-register core Vector2 struct layout
+        this.structNames.add('Vector2');
+        this.memory.defineUnitLayout('Vector2', [
+            { name: 'x', wasmType: 'f32', horizonType: 'float32' },
+            { name: 'y', wasmType: 'f32', horizonType: 'float32' }
+        ]);
+    }
+
+    _isDictType(t) {
+        return !!(t && typeof t === 'string' && t.startsWith('{') && t.endsWith('}'));
+    }
+
+    // ─── Public API ──────────────────────────────────────────────
+
+    /**
+     * Compile an AST Program node to WASM binary.
+     * Returns a Uint8Array of the .wasm bytecode.
+     */
+    emit(ast) {
+        this.ast = ast;
+
+        // First pass: collect declarations (unit/class/struct/fn names) and recursively collect string constants
+        this._collectDeclarations(ast);
+        this._collectStringConstants(ast);
+
+        // Pre-register behavior function name strings and onUpdate callback names so they are included in setMemory data segments
+        const units = ast.statements.filter(s => s.type === 'UnitDeclaration');
+        for (const u of units) {
+            const leafBehaviors = this._getUnitBehaviors(u);
+            for (const leafName of leafBehaviors) {
+                const behaviorFuncName = `${u.name}.behavior_${leafName}`;
+                this.memory.addStringConstant(behaviorFuncName);
+            }
+
+            // Scan unit body for onUpdate callback registrations
+            for (const stmt of u.body) {
+                if (stmt.type === 'Assignment' && 
+                    stmt.target.type === 'MemberAccess' && 
+                    stmt.target.member === 'onUpdate') {
+                    const inletName = stmt.target.object.name;
+                    const callbackFuncName = `${u.name}.${inletName}.onUpdate_callback`;
+                    this.memory.addStringConstant(callbackFuncName);
+                }
+            }
+        }
+
+        // Define memory with all string segments populated before compiling any functions
+        const memCfg = this.memory.getMemoryConfig();
+        const segments = this.memory.getDataSegments().map(seg => ({
+            offset: this.module.i32.const(seg.offset),
+            data: seg.bytes,
+            passive: false,
+        }));
+        this.module.setMemory(memCfg.initial, memCfg.maximum, 'memory', segments, false, false, '');
+
+        // Add globals: stack pointer, heap pointer
+        this.module.addGlobal(
+            '__sp', binaryen.i32, true,
+            this.module.i32.const(this.memory.getInitialStackPointer())
+        );
+        this.module.addGlobal(
+            '__hp', binaryen.i32, true,
+            this.module.i32.const(this.memory.getHeapBase())
+        );
+
+        // Register all host imports
+        this._registerImports();
+
+        // Second pass: compile program (generates functions, constructor, top-level, etc.)
+        this._compileProgram(ast);
+
+        // Add helper functions
+        this._addStringLengthHelper();
+
+        // Validate
+        if (!this.module.validate()) {
+            console.error('[WasmEmitter] Module validation failed');
+            console.error(this.module.emitText());
+        }
+
+        // Optimize
+        this.module.optimize();
+
+        return this.module.emitBinary();
+    }
+
+    /**
+     * Emit WAT text format (for debugging).
+     */
+    emitText(ast) {
+        this.emit(ast);
+        return this.module.emitText();
+    }
+
+    // ─── Import Registration ─────────────────────────────────────
+
+    _registerImports() {
+        const imports = getAllImports();
+        for (const imp of imports) {
+            const paramTypes = imp.params.map(p => wasmTypeFromString(binaryen, p));
+            const resultType = imp.result && imp.result.length > 0
+                ? wasmTypeFromString(binaryen, imp.result[0])
+                : binaryen.none;
+            const params = binaryen.createType(paramTypes);
+
+            this.module.addFunctionImport(
+                `${imp.namespace}.${imp.name}`,  // internal name
+                imp.namespace,                     // module name
+                imp.name,                          // function name
+                params,
+                resultType
+            );
+        }
+    }
+
+    // ─── Declaration Collection ──────────────────────────────────
+
+    _collectDeclarations(ast) {
+        if (!ast || !ast.statements) return;
+        for (const stmt of ast.statements) {
+            if (stmt.type === 'UnitDeclaration' || stmt.type === 'ClassDeclaration') {
+                this.unitNames.add(stmt.name);
+                if (stmt.baseTypes && stmt.baseTypes.length > 0) {
+                    this.unitParents.set(stmt.name, stmt.baseTypes[0]);
+                }
+            }
+            if (stmt.type === 'StructDeclaration') this.structNames.add(stmt.name);
+            if (stmt.type === 'FunctionDeclaration') this.topLevelFunctions.set(stmt.name, stmt);
+        }
+    }
+
+    _collectStringConstants(node, ownerName = null) {
+        if (!node) return;
+        if (node.type === 'UnitDeclaration' || node.type === 'ClassDeclaration') {
+            ownerName = node.name;
+        }
+        if (node.guard) {
+            const label = node.type === 'ConstructorDeclaration'
+                ? `${ownerName}.constructor`
+                : (ownerName && node.type === 'MethodDeclaration' ? `${ownerName}.${node.name}` : node.name);
+            this.memory.addStringConstant(`ValidationError: Precondition failed in '${label}': expected (${node.guardText || 'precondition'})`);
+        }
+        if (node.type === 'StringLiteral') {
+            this.memory.addStringConstant(node.value);
+        } else if (node.type === 'InterpolatedStringLiteral') {
+            for (const part of node.parts) {
+                if (part.type === 'text') {
+                    this.memory.addStringConstant(part.value);
+                } else if (part.type === 'expression') {
+                    this._collectStringConstants(part.value, ownerName);
+                }
+            }
+        } else {
+            // Recurse on all children properties of this AST node
+            for (const key of Object.keys(node)) {
+                if (key === '_sourceFile') continue;
+                const child = node[key];
+                if (child && typeof child === 'object') {
+                    if (Array.isArray(child)) {
+                        for (const item of child) {
+                            this._collectStringConstants(item, ownerName);
+                        }
+                    } else {
+                        this._collectStringConstants(child, ownerName);
+                    }
+                }
+            }
+        }
+    }
+
+    // ─── Program Compilation ─────────────────────────────────────
+
+    _compileProgram(ast) {
+        const units = ast.statements.filter(s => s.type === 'UnitDeclaration' || s.type === 'ClassDeclaration');
+        const structs = ast.statements.filter(s => s.type === 'StructDeclaration');
+        const fns = ast.statements.filter(s => s.type === 'FunctionDeclaration');
+        const topLevel = ast.statements.filter(s =>
+            s.type !== 'UnitDeclaration' &&
+            s.type !== 'ClassDeclaration' &&
+            s.type !== 'StructDeclaration' &&
+            s.type !== 'FunctionDeclaration' &&
+            s.type !== 'ImportDeclaration' &&
+            s.type !== 'InterfaceDeclaration' &&
+            s.type !== 'ModuleDeclaration'
+        );
+
+        // Compile structs (define layouts)
+        for (const s of structs) this._compileStruct(s);
+
+        // Compile top-level functions
+        for (const fn of fns) this._compileTopLevelFunction(fn);
+
+        // Compile units & classes (methods become functions)
+        for (const u of units) this._compileUnit(u);
+
+        // Compile top-level as _start function
+        this._compileTopLevel(topLevel);
+    }
+
+    _compileGuardCheck(node, label) {
+        if (!node || !node.guard) return null;
+        const condExpr = this._compileExpression(node.guard);
+        const msg = `ValidationError: Precondition failed in '${label}': expected (${node.guardText || 'precondition'})`;
+        const { offset, length } = this.memory.addStringConstant(msg);
+        return this.module.if(
+            this.module.i32.eqz(condExpr),
+            this.module.call('horizon_rt.throw_error', [
+                this.module.i32.const(offset),
+                this.module.i32.const(length)
+            ], binaryen.none)
+        );
+    }
+
+    _compileTopLevelFunction(fn) {
+        const funcName = `fn.${fn.name}`;
+        this.currentLocals = new Map();
+        this.localCounter = 0;
+        this.localsList = [];
+        this.currentMethodName = fn.name;
+
+        const paramTypes = [];
+        for (const p of (fn.parameters || [])) {
+            const wt = this._horizonTypeToBinaryen(p.varType || p.type);
+            paramTypes.push(wt);
+            this._addLocal(p.name, wt);
+            this.varTypeMap.set(p.name, p.varType || p.type);
+        }
+
+        const returnType = this._horizonTypeToBinaryen(fn.returnType);
+        const bodyExprs = [];
+        const guardExpr = this._compileGuardCheck(fn, fn.name);
+        if (guardExpr) bodyExprs.push(guardExpr);
+        for (const stmt of (fn.body || [])) {
+            const expr = this._compileStatement(stmt);
+            if (expr !== null) bodyExprs.push(expr);
+        }
+        if (returnType === binaryen.none && bodyExprs.length === 0) {
+            bodyExprs.push(this.module.nop());
+        }
+
+        const body = this.module.block(null, bodyExprs);
+        const additionalLocals = this.localsList.slice(paramTypes.length);
+        this.module.addFunction(
+            funcName,
+            binaryen.createType(paramTypes),
+            returnType,
+            additionalLocals,
+            body
+        );
+
+        this.currentLocals = null;
+        this.currentMethodName = null;
+    }
+
+    // ─── Struct Compilation ──────────────────────────────────────
+
+    _compileStruct(node) {
+        const fields = (node.members || []).map(m => ({
+            name: m.name,
+            wasmType: this._horizonTypeToWasm(m.varType),
+            horizonType: m.varType,
+        }));
+        this.memory.defineUnitLayout(node.name, fields);
+    }
+
+    _compileUnit(node) {
+        this.currentUnitName = node.name;
+
+        // Define memory layout for the unit's fields
+        const props = node.body.filter(e => 
+            e.type === 'VariableDeclaration' || 
+            e.type === 'InletDeclaration' || 
+            e.type === 'OutletDeclaration'
+        );
+        const fields = props.map(p => ({
+            name: p.name,
+            wasmType: this._horizonTypeToWasm(p.varType),
+            horizonType: p.varType,
+        }));
+        this.memory.defineUnitLayout(node.name, fields, node.baseTypes || []);
+
+        // Also register property types in varTypeMap
+        for (const p of props) {
+            this.varTypeMap.set(`${node.name}.${p.name}`, p.varType);
+        }
+
+        // Compile constructors
+        const constructors = node.body.filter(e => e.type === 'ConstructorDeclaration');
+        for (const c of constructors) {
+            this._compileConstructor(node.name, c);
+        }
+
+        // Compile methods as standalone functions with `this` (ptr) as first param
+        const methods = node.body.filter(e => e.type === 'MethodDeclaration');
+        for (const m of methods) {
+            this.unitMethods.add(`${node.name}.${m.name}`);
+            this._compileMethod(node.name, m);
+        }
+
+        // Compile behaviors
+        const behaviors = node.body.filter(e => e.type === 'BehaviorDeclaration');
+        for (const b of behaviors) {
+            if (b.behaviorType === 'parallel') {
+                for (const child of b.body) {
+                    if (child.type === 'NamedBlockDeclaration') {
+                        this._compileBehavior(node.name, child, child.name);
+                    }
+                }
+            } else {
+                this._compileBehavior(node.name, b, 'main');
+            }
+        }
+
+        // Compile start behaviors helper
+        this._compileStartBehaviors(node);
+
+        this.currentUnitName = null;
+    }
+
+    _compileConstructor(unitName, constructor) {
+        const funcName = `${unitName}.constructor`;
+
+        this.currentLocals = new Map();
+        this.localCounter = 0;
+        this.localsList = [];
+        this.currentMethodName = 'constructor';
+
+        // `this` pointer type
+        this.varTypeMap.set(`${unitName}.constructor.this`, unitName);
+
+        const thisIdx = this._addLocal('this', binaryen.i32);
+
+        const paramTypes = [binaryen.i32];
+        for (const p of (constructor.parameters || [])) {
+            const wt = this._horizonTypeToBinaryen(p.varType || p.type);
+            paramTypes.push(wt);
+            this._addLocal(p.name, wt);
+            this.varTypeMap.set(`${unitName}.constructor.${p.name}`, p.varType || p.type);
+        }
+
+        const bodyExprs = [];
+        const guardExpr = this._compileGuardCheck(constructor, `${unitName}.constructor`);
+        if (guardExpr) bodyExprs.push(guardExpr);
+        for (const stmt of (constructor.body || [])) {
+            const expr = this._compileStatement(stmt);
+            if (expr !== null) bodyExprs.push(expr);
+        }
+
+        if (bodyExprs.length === 0) {
+            bodyExprs.push(this.module.nop());
+        }
+
+        const body = this.module.block(null, bodyExprs);
+
+        const numParams = paramTypes.length;
+        const additionalLocals = this.localsList.slice(numParams);
+
+        this.module.addFunction(
+            funcName,
+            binaryen.createType(paramTypes),
+            binaryen.none,
+            additionalLocals,
+            body
+        );
+
+        this.currentLocals = null;
+        this.currentMethodName = null;
+    }
+
+    _compileMethod(unitName, method) {
+        const funcName = `${unitName}.${method.name}`;
+
+        // Setup locals: first param is always `this` (i32 ptr)
+        this.currentLocals = new Map();
+        this.localCounter = 0;
+        this.localsList = [];
+        this.currentMethodName = method.name;
+
+        // `this` pointer type
+        this.varTypeMap.set(`${unitName}.${method.name}.this`, unitName);
+
+        // `this` pointer
+        const thisIdx = this._addLocal('this', binaryen.i32);
+
+        // Method parameters
+        const paramTypes = [binaryen.i32]; // this
+        for (const p of (method.parameters || [])) {
+            const wt = this._horizonTypeToBinaryen(p.varType || p.type);
+            paramTypes.push(wt);
+            this._addLocal(p.name, wt);
+            this.varTypeMap.set(`${unitName}.${method.name}.${p.name}`, p.varType || p.type);
+        }
+
+        const returnType = this._horizonTypeToBinaryen(method.returnType);
+
+        // Compile body
+        const bodyExprs = [];
+        const guardExpr = this._compileGuardCheck(method, `${unitName}.${method.name}`);
+        if (guardExpr) bodyExprs.push(guardExpr);
+        for (const stmt of (method.body || [])) {
+            const expr = this._compileStatement(stmt);
+            if (expr !== null) bodyExprs.push(expr);
+        }
+
+        // Add default return if needed
+        if (returnType === binaryen.none && bodyExprs.length === 0) {
+            bodyExprs.push(this.module.nop());
+        }
+
+        const body = this.module.block(null, bodyExprs);
+
+        // Collect additional locals (beyond params)
+        const numParams = paramTypes.length;
+        const additionalLocals = this.localsList.slice(numParams);
+
+        this.module.addFunction(
+            funcName,
+            binaryen.createType(paramTypes),
+            returnType,
+            additionalLocals,
+            body
+        );
+
+        this.currentLocals = null;
+        this.currentMethodName = null;
+    }
+
+    _findUnitNode(unitName) {
+        if (!this.ast || !this.ast.statements) return null;
+        return this.ast.statements.find(s => (s.type === 'UnitDeclaration' || s.type === 'ClassDeclaration') && s.name === unitName);
+    }
+
+    _findConstructorNode(unitName) {
+        const unitNode = this._findUnitNode(unitName);
+        if (unitNode) {
+            return unitNode.body.find(e => e.type === 'ConstructorDeclaration');
+        }
+        return null;
+    }
+
+    _getUnitMethodReturnType(unitName, methodName) {
+        const resolved = this._resolveUnitMethod(unitName, methodName);
+        const dotIdx = resolved.indexOf('.');
+        const parentUnit = resolved.substring(0, dotIdx);
+        const unitNode = this._findUnitNode(parentUnit);
+        if (unitNode) {
+            const methodNode = unitNode.body.find(e => e.type === 'MethodDeclaration' && e.name === methodName);
+            if (methodNode) {
+                return this._horizonTypeToBinaryen(methodNode.returnType);
+            }
+        }
+        return binaryen.i32;
+    }
+
+    _resolveUnitMethod(unitName, methodName) {
+        let current = unitName;
+        while (current) {
+            if (this.unitMethods.has(`${current}.${methodName}`)) {
+                return `${current}.${methodName}`;
+            }
+            current = this.unitParents.get(current);
+        }
+        // Fallback
+        return `${unitName}.${methodName}`;
+    }
+
+    // ─── Top-Level Compilation ───────────────────────────────────
+
+    _compileTopLevel(statements) {
+        this.currentLocals = new Map();
+        this.localCounter = 0;
+        this.localsList = [];
+
+        const bodyExprs = [];
+        for (const stmt of statements) {
+            const expr = this._compileStatement(stmt);
+            if (expr !== null) bodyExprs.push(expr);
+        }
+
+        if (bodyExprs.length === 0) {
+            bodyExprs.push(this.module.nop());
+        }
+
+        const body = this.module.block(null, bodyExprs);
+
+        // Collect locals
+        const locals = this.localsList;
+
+        this.module.addFunction('_start', binaryen.none, binaryen.none, locals, body);
+        this.module.addFunctionExport('_start', '_start');
+
+        this.currentLocals = null;
+    }
+
+    // ─── Statement Compilation ───────────────────────────────────
+
+    _compileStatement(node) {
+        if (!node) return null;
+
+        switch (node.type) {
+            case 'ConnectionStatement':
+                return this._compileConnection(node);
+            case 'VariableDeclaration':
+                return this._compileVarDecl(node);
+            case 'Assignment':
+                return this._compileAssignment(node);
+            case 'FunctionCall':
+                return this._compileFunctionCall(node);
+            case 'IfStatement':
+                return this._compileIf(node);
+            case 'WhileStatement':
+                return this._compileWhile(node);
+            case 'ForStatement':
+                return this._compileFor(node);
+            case 'ForRangeStatement':
+                return this._compileForRange(node);
+            case 'ForInStatement':
+                return this._compileForIn(node);
+            case 'DoStatement': {
+                const exprs = [];
+                for (const s of (node.body || [])) {
+                    const e = this._compileStatement(s);
+                    if (e) exprs.push(e);
+                }
+                return exprs.length > 0 ? this.module.block(null, exprs) : this.module.nop();
+            }
+            case 'DeferStatement': {
+                const exprs = [];
+                for (const s of (node.body || [])) {
+                    const e = this._compileStatement(s);
+                    if (e) exprs.push(e);
+                }
+                return exprs.length > 0 ? this.module.block(null, exprs) : this.module.nop();
+            }
+            case 'SuperCallStatement':
+                return null;
+            case 'ExpressionStatement':
+                return this._compileExpression(node.expression);
+            case 'ReturnStatement':
+                return this._compileReturn(node);
+            case 'LoopStatement':
+                return this._compileLoop(node);
+            case 'BreakStatement': {
+                const activeLoop = this.loopStack && this.loopStack.length > 0
+                    ? this.loopStack[this.loopStack.length - 1]
+                    : null;
+                return this.module.br(activeLoop ? activeLoop.breakLabel : 'loop_break');
+            }
+            case 'ContinueStatement': {
+                const activeLoop = this.loopStack && this.loopStack.length > 0
+                    ? this.loopStack[this.loopStack.length - 1]
+                    : null;
+                return this.module.br(activeLoop ? activeLoop.continueLabel : 'loop_continue');
+            }
+            case 'ImportDeclaration':
+                return null; // handled at top level
+            case 'MetaDeclaration':
+            case 'ModuleDeclaration':
+                return null;
+            default:
+                // Try as expression statement
+                return this._compileExpression(node);
+        }
+    }
+
+    _compileConnection(node) {
+        const leftInfo = this._getUnitPtrAndOffset(node.left);
+        const rightInfo = this._getUnitPtrAndOffset(node.right);
+        if (leftInfo && rightInfo) {
+            const isLeftSource = (node.operator === '->');
+            const srcInfo = isLeftSource ? leftInfo : rightInfo;
+            const destInfo = isLeftSource ? rightInfo : leftInfo;
+            return this.module.call('horizon_dataflow.connect', [
+                srcInfo.ptr,
+                this.module.i32.const(srcInfo.offset),
+                destInfo.ptr,
+                this.module.i32.const(destInfo.offset)
+            ], binaryen.none);
+        }
+        return this.module.nop();
+    }
+
+    _getUnitPtrAndOffset(node) {
+        if (node.type === 'MemberAccess') {
+            const objExpr = this._compileExpression(node.object);
+            const objType = this._inferType(node.object);
+            const layout = this.memory.getUnitLayout(objType);
+            const field = layout ? layout.fields[node.member] : null;
+            const offset = field ? field.offset : 0;
+            return { ptr: objExpr, offset };
+        } else if (node.type === 'Identifier') {
+            // Must be a field on 'this'
+            const layout = this.memory.getUnitLayout(this.currentUnitName);
+            const field = layout ? layout.fields[node.name] : null;
+            const offset = field ? field.offset : 0;
+            const thisIdx = this._getLocal('this');
+            const ptr = thisIdx !== undefined ? this.module.local.get(thisIdx, binaryen.i32) : this.module.i32.const(0);
+            return { ptr, offset };
+        }
+        return null;
+    }
+
+    _compileLambdaAsFunction(funcName, lambdaNode) {
+        const oldLocals = this.currentLocals;
+        const oldLocalCounter = this.localCounter;
+        const oldLocalsList = this.localsList;
+        const oldMethodName = this.currentMethodName;
+
+        this.currentLocals = new Map();
+        this.localCounter = 0;
+        this.localsList = [];
+        this.currentMethodName = funcName;
+
+        // 1. Add standard parameter: this (pointer to unit)
+        const thisIdx = this._addLocal('this', binaryen.i32);
+
+        const savedVarTypeMap = new Map(this.varTypeMap);
+
+        // 2. Add lambda parameters
+        const paramTypes = [binaryen.i32]; // First is always 'this'
+        if (lambdaNode.parameters) {
+            for (const p of lambdaNode.parameters) {
+                const wt = this._horizonTypeToBinaryen(p.varType || p.type);
+                this._addLocal(p.name, wt);
+                paramTypes.push(wt);
+                const declaredType = p.varType || p.type || 'auto';
+                this.varTypeMap.set(`${this.currentUnitName}.${funcName}.${p.name}`, declaredType);
+                this.varTypeMap.set(p.name, declaredType);
+            }
+        } else if (lambdaNode.params) {
+            for (const p of lambdaNode.params) {
+                const wt = this._horizonTypeToBinaryen(p.varType || p.type);
+                this._addLocal(p.name, wt);
+                paramTypes.push(wt);
+                const declaredType = p.varType || p.type || 'auto';
+                this.varTypeMap.set(`${this.currentUnitName}.${funcName}.${p.name}`, declaredType);
+                this.varTypeMap.set(p.name, declaredType);
+            }
+        }
+
+        // 3. Compile the lambda body
+        const exprs = [];
+        if (Array.isArray(lambdaNode.body)) {
+            for (const stmt of lambdaNode.body) {
+                const expr = this._compileStatement(stmt);
+                if (expr !== null) exprs.push(expr);
+            }
+        } else if (lambdaNode.body && lambdaNode.body.type === 'Block') {
+            for (const stmt of lambdaNode.body.statements) {
+                const expr = this._compileStatement(stmt);
+                if (expr !== null) exprs.push(expr);
+            }
+        } else {
+            const expr = this._compileStatement(lambdaNode.body);
+            if (expr !== null) exprs.push(expr);
+        }
+
+        if (exprs.length === 0) {
+            exprs.push(this.module.nop());
+        }
+
+        this.module.addFunction(
+            funcName,
+            binaryen.createType(paramTypes),
+            binaryen.none,
+            this.localsList.slice(paramTypes.length),
+            this.module.block(null, exprs)
+        );
+
+        this.module.addFunctionExport(funcName, funcName);
+
+        // Restore compiler state
+        this.varTypeMap = savedVarTypeMap;
+        this.currentLocals = oldLocals;
+        this.localCounter = oldLocalCounter;
+        this.localsList = oldLocalsList;
+        this.currentMethodName = oldMethodName;
+    }
+
+    // ─── Variable Declaration ────────────────────────────────────
+
+    _compileVarDecl(node) {
+        const wt = this._horizonTypeToBinaryen(node.varType);
+        const idx = this._addLocal(node.name, wt);
+
+        let declaredType = node.varType;
+        if (declaredType === 'auto' && node.value) {
+            const inferred = this._inferType(node.value);
+            if (inferred) {
+                declaredType = inferred;
+            }
+        }
+
+        // Register type in varTypeMap
+        if (this.currentUnitName && this.currentMethodName) {
+            this.varTypeMap.set(`${this.currentUnitName}.${this.currentMethodName}.${node.name}`, declaredType);
+        } else if (this.currentUnitName) {
+            this.varTypeMap.set(`${this.currentUnitName}.${node.name}`, declaredType);
+        } else {
+            this.varTypeMap.set(node.name, declaredType);
+        }
+
+        if (node.value) {
+            let val = this._compileExpression(node.value);
+            if (val !== null) {
+                if (binaryen.Expression.getType(val) === binaryen.none) {
+                    if (wt === binaryen.f32) val = this.module.f32.const(0);
+                    else if (wt === binaryen.f64) val = this.module.f64.const(0);
+                    else if (wt === binaryen.i64) val = this.module.i64.const(0);
+                    else val = this.module.i32.const(0);
+                }
+                val = this._autoCast(val, wt);
+                return this.module.local.set(idx, val);
+            }
+        }
+        return null;
+    }
+
+    // ─── Assignment ──────────────────────────────────────────────
+
+    _compileAssignment(node) {
+        if (node.target.type === 'Identifier') {
+            const name = node.target.name;
+            let idx = this._getLocal(name);
+
+            // Handle implicit member access on `this`
+            if (idx === undefined && this.currentUnitName) {
+                const layout = this.memory.getUnitLayout(this.currentUnitName);
+                const field = layout ? layout.fields[name] : null;
+                if (field) {
+                    const thisIdx = this._getLocal('this');
+                    if (thisIdx !== undefined) {
+                        let val = this._compileExpression(node.value);
+                        if (val !== null) {
+                            const fieldType = this._horizonTypeToBinaryen(field.wasmType);
+                            val = this._autoCast(val, fieldType);
+
+                            // Check if the field is an outlet!
+                            if (field.horizonType && field.horizonType.startsWith('outlet ')) {
+                                const isFloat = field.wasmType === 'f32';
+                                const hostFunc = isFloat ? 'horizon_dataflow.set_outlet_value_f32' : 'horizon_dataflow.set_outlet_value_i32';
+                                const targetType = isFloat ? binaryen.f32 : binaryen.i32;
+                                return this.module.call(hostFunc, [
+                                    this.module.local.get(thisIdx, binaryen.i32),
+                                    this.module.i32.const(field.offset),
+                                    this._autoCast(val, targetType)
+                                ], binaryen.none);
+                            }
+
+                            if (field.horizonType === 'string' || field.horizonType === 'String') {
+                                return this._compileStringStore(
+                                    field.offset,
+                                    this.module.local.get(thisIdx, binaryen.i32),
+                                    val,
+                                    node.value
+                                );
+                            }
+
+                            return this._storeField(
+                                field.offset,
+                                4,
+                                this.module.local.get(thisIdx, binaryen.i32),
+                                val
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Implicit declaration
+            if (idx === undefined) {
+                idx = this._addLocal(name, binaryen.i32);
+                if (this.currentUnitName && this.currentMethodName) {
+                    this.varTypeMap.set(`${this.currentUnitName}.${this.currentMethodName}.${name}`, 'int32');
+                } else {
+                    this.varTypeMap.set(name, 'int32');
+                }
+            }
+
+            const varInfo = Array.from(this.currentLocals.values()).find(l => l.idx === idx);
+            const varType = varInfo ? varInfo.type : binaryen.i32;
+
+            let val = this._compileExpression(node.value);
+            if (val === null) return null;
+
+            val = this._autoCast(val, varType);
+
+            if (node.operator === '+=') {
+                if (varType === binaryen.f32) {
+                    return this.module.local.set(idx,
+                        this.module.f32.add(this.module.local.get(idx, binaryen.f32), val)
+                    );
+                }
+                if (varType === binaryen.f64) {
+                    return this.module.local.set(idx,
+                        this.module.f64.add(this.module.local.get(idx, binaryen.f64), val)
+                    );
+                }
+                if (varType === binaryen.i64) {
+                    return this.module.local.set(idx,
+                        this.module.i64.add(this.module.local.get(idx, binaryen.i64), val)
+                    );
+                }
+                return this.module.local.set(idx,
+                    this.module.i32.add(this.module.local.get(idx, binaryen.i32), val)
+                );
+            }
+            if (node.operator === '-=') {
+                if (varType === binaryen.f32) {
+                    return this.module.local.set(idx,
+                        this.module.f32.sub(this.module.local.get(idx, binaryen.f32), val)
+                    );
+                }
+                if (varType === binaryen.f64) {
+                    return this.module.local.set(idx,
+                        this.module.f64.sub(this.module.local.get(idx, binaryen.f64), val)
+                    );
+                }
+                if (varType === binaryen.i64) {
+                    return this.module.local.set(idx,
+                        this.module.i64.sub(this.module.local.get(idx, binaryen.i64), val)
+                    );
+                }
+                return this.module.local.set(idx,
+                    this.module.i32.sub(this.module.local.get(idx, binaryen.i32), val)
+                );
+            }
+
+            return this.module.local.set(idx, val);
+        }
+
+        // Struct field / member access assignments: obj.field = value
+        if (node.target.type === 'MemberAccess') {
+            // Handle onUpdate callback registration!
+            if (node.target.member === 'onUpdate') {
+                let unitExpr = null;
+                let field = null;
+                let callbackFuncName = '';
+
+                if (node.target.object.type === 'Identifier') {
+                    const inletName = node.target.object.name;
+                    const layout = this.memory.getUnitLayout(this.currentUnitName);
+                    field = layout ? layout.fields[inletName] : null;
+                    if (field) {
+                        const thisIdx = this._getLocal('this');
+                        unitExpr = thisIdx !== undefined ? this.module.local.get(thisIdx, binaryen.i32) : this.module.i32.const(0);
+                        callbackFuncName = `${this.currentUnitName}.${inletName}.onUpdate_callback`;
+                    }
+                } else if (node.target.object.type === 'MemberAccess') {
+                    const objExpr = this._compileExpression(node.target.object.object);
+                    const objType = this._inferType(node.target.object.object);
+                    const fieldName = node.target.object.member;
+                    const layout = this.memory.getUnitLayout(objType);
+                    field = layout ? layout.fields[fieldName] : null;
+                    if (field && objExpr) {
+                        unitExpr = objExpr;
+                        const objName = node.target.object.object.member || node.target.object.object.name || 'obj';
+                        callbackFuncName = `${this.currentUnitName}.${objName}.${fieldName}.onUpdate_callback`;
+                    }
+                }
+
+                if (field && unitExpr) {
+                    this._compileLambdaAsFunction(callbackFuncName, node.value);
+                    const { offset, length } = this.memory.addStringConstant(callbackFuncName);
+                    return this.module.call('horizon_dataflow.register_on_update', [
+                        unitExpr,
+                        this.module.i32.const(field.offset),
+                        this.module.i32.const(offset),
+                        this.module.i32.const(length)
+                    ], binaryen.none);
+                }
+            }
+
+            const objExpr = this._compileExpression(node.target.object);
+            const objType = this._inferType(node.target.object);
+            const valExpr = this._compileExpression(node.value);
+            
+            if (objType && valExpr && objExpr) {
+                if (objType === 'Window' || objType === 'UI.Window' || objType === 'Horizon.UI.Window') {
+                    if (node.target.member === 'root') {
+                        return this.module.call('horizon_ui.window_set_root', [objExpr, valExpr], binaryen.none);
+                    }
+                }
+                const layout = this.memory.getUnitLayout(objType);
+                const field = layout ? layout.fields[node.target.member] : null;
+                if (field) {
+                    const fieldType = this._horizonTypeToBinaryen(field.wasmType);
+                    const castVal = this._autoCast(valExpr, fieldType);
+
+                    // Check if field is an outlet!
+                    if (field.horizonType && field.horizonType.startsWith('outlet ')) {
+                        const isFloat = field.wasmType === 'f32';
+                        const hostFunc = isFloat ? 'horizon_dataflow.set_outlet_value_f32' : 'horizon_dataflow.set_outlet_value_i32';
+                        const targetType = isFloat ? binaryen.f32 : binaryen.i32;
+                        return this.module.call(hostFunc, [
+                            objExpr,
+                            this.module.i32.const(field.offset),
+                            this._autoCast(castVal, targetType)
+                        ], binaryen.none);
+                    }
+
+                    if (field.horizonType === 'string' || field.horizonType === 'String') {
+                        return this._compileStringStore(
+                            field.offset,
+                            objExpr,
+                            castVal,
+                            node.value
+                        );
+                    }
+
+                    return this._storeField(
+                        field.offset,
+                        4,
+                        objExpr,
+                        castVal
+                    );
+                }
+            }
+        }
+
+        // Index access assignments: obj[idx] = value
+        if (node.target.type === 'IndexAccess') {
+            const objType = this._inferType(node.target.object);
+            const objExpr = this._compileExpression(node.target.object);
+            const idxExpr = this._compileExpression(node.target.index);
+            const valExpr = this._compileExpression(node.value);
+
+            if (objExpr && idxExpr && valExpr) {
+                if (this._isDictType(objType)) {
+                    // Dictionary index write: dict_set(id, keyPtr, keyLen=-1, val)
+                    return this.module.call('horizon_collections.dict_set', [
+                        objExpr,
+                        idxExpr,
+                        this.module.i32.const(-1),
+                        valExpr
+                    ], binaryen.none);
+                } else {
+                    // List index write: list_set(id, index, val)
+                    let finalValExpr = valExpr;
+                    if (objType && objType.startsWith('[') && objType.endsWith(']')) {
+                        const elemType = objType.slice(1, -1);
+                        if (elemType === 'float32' || elemType === 'float') {
+                            finalValExpr = this.module.i32.reinterpret(valExpr);
+                        }
+                    }
+                    return this.module.call('horizon_collections.list_set', [
+                        objExpr,
+                        idxExpr,
+                        finalValExpr
+                    ], binaryen.none);
+                }
+            }
+        }
+
+        return this.module.nop();
+    }
+
+    // ─── Expression Compilation ──────────────────────────────────
+
+    _compileExpression(node) {
+        if (!node) return null;
+
+        switch (node.type) {
+            case 'IntegerLiteral':
+                return this.module.i32.const(node.value);
+
+            case 'FloatLiteral':
+                return this.module.f32.const(node.value);
+
+            case 'BooleanLiteral':
+                return this.module.i32.const(node.value ? 1 : 0);
+
+            case 'NullLiteral':
+                return this.module.i32.const(0);
+
+            case 'StringLiteral':
+                return this._compileStringLiteral(node.value);
+
+            case 'ListLiteral': {
+                const elements = node.elements || [];
+                const tempIdx = this._addLocal(`$list_lit_${this._tempCounter++}`, binaryen.i32);
+                const exprs = [
+                    this.module.local.set(tempIdx,
+                        this.module.call('horizon_collections.list_create', [this.module.i32.const(elements.length)], binaryen.i32)
+                    )
+                ];
+                for (let i = 0; i < elements.length; i++) {
+                    const elemExpr = this._compileExpression(elements[i]);
+                    const elemType = this._inferType(elements[i]);
+                    let finalElemExpr = elemExpr;
+                    if (elemType === 'float32' || elemType === 'float') {
+                        finalElemExpr = this.module.i32.reinterpret(elemExpr);
+                    }
+                    exprs.push(
+                        this.module.call('horizon_collections.list_set', [
+                            this.module.local.get(tempIdx, binaryen.i32),
+                            this.module.i32.const(i),
+                            finalElemExpr
+                        ], binaryen.none)
+                    );
+                }
+                exprs.push(this.module.local.get(tempIdx, binaryen.i32));
+                return this.module.block(null, exprs, binaryen.i32);
+            }
+
+            case 'DictLiteral': {
+                const pairs = node.pairs || [];
+                const tempIdx = this._addLocal(`$dict_lit_${this._tempCounter++}`, binaryen.i32);
+                const exprs = [
+                    this.module.local.set(tempIdx,
+                        this.module.call('horizon_collections.dict_create', [], binaryen.i32)
+                    )
+                ];
+                for (const pair of pairs) {
+                    exprs.push(
+                        this.module.call('horizon_collections.dict_set', [
+                            this.module.local.get(tempIdx, binaryen.i32),
+                            this._compileExpression(pair.key),
+                            this.module.i32.const(-1),
+                            this._compileExpression(pair.value)
+                        ], binaryen.none)
+                    );
+                }
+                exprs.push(this.module.local.get(tempIdx, binaryen.i32));
+                return this.module.block(null, exprs, binaryen.i32);
+            }
+
+            case 'InterpolatedStringLiteral':
+                // For MVP: compile first text part as a string literal
+                if (node.parts.length > 0 && node.parts[0].type === 'text') {
+                    return this._compileStringLiteral(node.parts[0].value);
+                }
+                return this.module.i32.const(0);
+
+            case 'Identifier':
+                return this._compileIdentifier(node);
+
+            case 'BinaryExpression':
+                return this._compileBinaryExpr(node);
+
+            case 'UnaryExpression':
+                return this._compileUnaryExpr(node);
+
+            case 'FunctionCall':
+                return this._compileFunctionCall(node);
+
+            case 'UpdateExpression':
+                return this._compileUpdateExpr(node);
+
+            case 'MemberAccess':
+                return this._compileMemberAccess(node);
+
+            case 'IndexAccess': {
+                const objType = this._inferType(node.object);
+                const objExpr = this._compileExpression(node.object);
+                const idxExpr = this._compileExpression(node.index);
+                if (this._isDictType(objType)) {
+                    // Dictionary index read: dict_get(id, keyPtr, keyLen=-1)
+                    return this.module.call('horizon_collections.dict_get', [
+                        objExpr,
+                        idxExpr,
+                        this.module.i32.const(-1)
+                    ], binaryen.i32);
+                } else {
+                    // List index read: list_get(id, index)
+                    let callExpr = this.module.call('horizon_collections.list_get', [
+                        objExpr,
+                        idxExpr
+                    ], binaryen.i32);
+                    if (objType && objType.startsWith('[') && objType.endsWith(']')) {
+                        const elemType = objType.slice(1, -1);
+                        if (elemType === 'float32' || elemType === 'float') {
+                            callExpr = this.module.f32.reinterpret(callExpr);
+                        }
+                    }
+                    return callExpr;
+                }
+            }
+
+            case 'SliceExpression': {
+                const objExpr = this._compileExpression(node.object);
+                const startVal = node.start ? this._autoCast(this._compileExpression(node.start), binaryen.i32) : this.module.i32.const(-1000000);
+                const stopVal = node.stop ? this._autoCast(this._compileExpression(node.stop), binaryen.i32) : this.module.i32.const(-1000000);
+                const stepVal = node.step ? this._autoCast(this._compileExpression(node.step), binaryen.i32) : this.module.i32.const(1);
+                return this.module.call('horizon_collections.list_slice', [
+                    objExpr,
+                    startVal,
+                    stopVal,
+                    stepVal
+                ], binaryen.i32);
+            }
+
+            case 'ListAllocExpression': {
+                const sizeExpr = this._autoCast(this._compileExpression(node.size), binaryen.i32);
+                return this.module.call('horizon_collections.list_create', [sizeExpr], binaryen.i32);
+            }
+
+            case 'CatchFallbackExpression':
+                return this._compileExpression(node.tryExpr);
+
+            case 'ReturnStatement':
+                return this._compileReturn(node);
+
+            case 'NewExpression':
+                return this._compileNewExpression(node);
+
+            case 'AwaitExpression':
+                return this._compileExpression(node.expression);
+
+            case 'VoidLiteral':
+                return this.module.nop();
+
+            default:
+                // Unsupported expression — emit nop
+                return this.module.nop();
+        }
+    }
+
+    // ─── String Literals ─────────────────────────────────────────
+
+    _compileStringLiteral(value) {
+        const { offset } = this.memory.addStringConstant(value);
+        // Return pointer to string in linear memory
+        return this.module.i32.const(offset);
+    }
+
+    // ─── Identifiers ─────────────────────────────────────────────
+
+    _compileIdentifier(node) {
+        const idx = this._getLocal(node.name);
+        if (idx !== undefined) {
+            const entry = this.currentLocals.get(node.name);
+            const varType = entry ? entry.type : binaryen.i32;
+            return this.module.local.get(idx, varType);
+        }
+
+        // Handle implicit member access on `this` inside unit methods
+        if (this.currentUnitName) {
+            const layout = this.memory.getUnitLayout(this.currentUnitName);
+            const field = layout ? layout.fields[node.name] : null;
+            if (field) {
+                const thisIdx = this._getLocal('this');
+                if (thisIdx !== undefined) {
+                    return this._loadField(
+                        field.offset,
+                        4,
+                        this.module.local.get(thisIdx, binaryen.i32),
+                        field.wasmType
+                    );
+                }
+            }
+        }
+
+        // Unknown identifier — return 0
+        return this.module.i32.const(0);
+    }
+
+    // ─── Binary Expressions ──────────────────────────────────────
+
+    _compileBinaryExpr(node) {
+        const left = this._compileExpression(node.left);
+        const right = this._compileExpression(node.right);
+        if (!left || !right) return this.module.i32.const(0);
+
+        // Logical operations: compile to logical i32 and/or
+        if (node.operator === '&&') {
+            return this.module.i32.and(this._autoCast(left, binaryen.i32), this._autoCast(right, binaryen.i32));
+        }
+        if (node.operator === '||') {
+            return this.module.i32.or(this._autoCast(left, binaryen.i32), this._autoCast(right, binaryen.i32));
+        }
+
+        // Determine left and right expression types
+        const leftType = binaryen.getExpressionType(left);
+        const rightType = binaryen.getExpressionType(right);
+
+        // Unify child types to the widest type
+        let type = binaryen.i32;
+        if (leftType === binaryen.f64 || rightType === binaryen.f64) {
+            type = binaryen.f64;
+        } else if (leftType === binaryen.f32 || rightType === binaryen.f32) {
+            type = binaryen.f32;
+        } else if (leftType === binaryen.i64 || rightType === binaryen.i64) {
+            type = binaryen.i64;
+        }
+
+        const l = this._autoCast(left, type);
+        const r = this._autoCast(right, type);
+
+        if (type === binaryen.f32) {
+            switch (node.operator) {
+                case '+':  return this.module.f32.add(l, r);
+                case '-':  return this.module.f32.sub(l, r);
+                case '*':  return this.module.f32.mul(l, r);
+                case '/':  return this.module.f32.div(l, r);
+                case '==': return this.module.f32.eq(l, r);
+                case '!=': return this.module.f32.ne(l, r);
+                case '<':  return this.module.f32.lt(l, r);
+                case '<=': return this.module.f32.le(l, r);
+                case '>':  return this.module.f32.gt(l, r);
+                case '>=': return this.module.f32.ge(l, r);
+                default:   return this.module.f32.const(0);
+            }
+        }
+        if (type === binaryen.f64) {
+            switch (node.operator) {
+                case '+':  return this.module.f64.add(l, r);
+                case '-':  return this.module.f64.sub(l, r);
+                case '*':  return this.module.f64.mul(l, r);
+                case '/':  return this.module.f64.div(l, r);
+                case '==': return this.module.f64.eq(l, r);
+                case '!=': return this.module.f64.ne(l, r);
+                case '<':  return this.module.f64.lt(l, r);
+                case '<=': return this.module.f64.le(l, r);
+                case '>':  return this.module.f64.gt(l, r);
+                case '>=': return this.module.f64.ge(l, r);
+                default:   return this.module.f64.const(0);
+            }
+        }
+        if (type === binaryen.i64) {
+            switch (node.operator) {
+                case '+':  return this.module.i64.add(l, r);
+                case '-':  return this.module.i64.sub(l, r);
+                case '*':  return this.module.i64.mul(l, r);
+                case '/':  return this.module.i64.div_s(l, r);
+                case '==': return this.module.i64.eq(l, r);
+                case '!=': return this.module.i64.ne(l, r);
+                case '<':  return this.module.i64.lt_s(l, r);
+                case '<=': return this.module.i64.le_s(l, r);
+                case '>':  return this.module.i64.gt_s(l, r);
+                case '>=': return this.module.i64.ge_s(l, r);
+                default:   return this.module.i64.const(0);
+            }
+        }
+
+        // Default: i32
+        switch (node.operator) {
+            case '+':  return this.module.i32.add(l, r);
+            case '-':  return this.module.i32.sub(l, r);
+            case '*':  return this.module.i32.mul(l, r);
+            case '/':  return this.module.i32.div_s(l, r);
+            case '%':  return this.module.i32.rem_s(l, r);
+            case '==': return this.module.i32.eq(l, r);
+            case '!=': return this.module.i32.ne(l, r);
+            case '<':  return this.module.i32.lt_s(l, r);
+            case '<=': return this.module.i32.le_s(l, r);
+            case '>':  return this.module.i32.gt_s(l, r);
+            case '>=': return this.module.i32.ge_s(l, r);
+            default:   return this.module.i32.const(0);
+        }
+    }
+
+    // ─── Unary Expressions ───────────────────────────────────────
+
+    _compileUnaryExpr(node) {
+        const operand = this._compileExpression(node.operand);
+        if (!operand) return this.module.i32.const(0);
+
+        const opType = binaryen.getExpressionType(operand);
+
+        switch (node.operator) {
+            case '-':
+                if (opType === binaryen.f32) return this.module.f32.neg(operand);
+                if (opType === binaryen.f64) return this.module.f64.neg(operand);
+                if (opType === binaryen.i64) return this.module.i64.sub(this.module.i64.const(0), operand);
+                return this.module.i32.sub(this.module.i32.const(0), operand);
+            case '!':
+                if (opType === binaryen.f32) return this.module.i32.eqz(this.module.i32.trunc_s.f32(operand));
+                if (opType === binaryen.f64) return this.module.i32.eqz(this.module.i32.trunc_s.f64(operand));
+                return this.module.i32.eqz(this._autoCast(operand, binaryen.i32));
+            default:
+                return operand;
+        }
+    }
+
+    // ─── Update Expressions (++, --) ─────────────────────────────
+
+    _compileUpdateExpr(node) {
+        if (node.argument.type !== 'Identifier') return this.module.nop();
+        const idx = this._getLocal(node.argument.name);
+        if (idx === undefined) return this.module.nop();
+
+        const varInfo = Array.from(this.currentLocals.values()).find(l => l.idx === idx);
+        const varType = varInfo ? varInfo.type : binaryen.i32;
+
+        if (node.operator === '++') {
+            if (varType === binaryen.f32) {
+                return this.module.local.set(idx,
+                    this.module.f32.add(this.module.local.get(idx, binaryen.f32), this.module.f32.const(1))
+                );
+            }
+            if (varType === binaryen.f64) {
+                return this.module.local.set(idx,
+                    this.module.f64.add(this.module.local.get(idx, binaryen.f64), this.module.f64.const(1))
+                );
+            }
+            if (varType === binaryen.i64) {
+                return this.module.local.set(idx,
+                    this.module.i64.add(this.module.local.get(idx, binaryen.i64), this.module.i64.const(1))
+                );
+            }
+            return this.module.local.set(idx,
+                this.module.i32.add(this.module.local.get(idx, binaryen.i32), this.module.i32.const(1))
+            );
+        }
+        if (node.operator === '--') {
+            if (varType === binaryen.f32) {
+                return this.module.local.set(idx,
+                    this.module.f32.sub(this.module.local.get(idx, binaryen.f32), this.module.f32.const(1))
+                );
+            }
+            if (varType === binaryen.f64) {
+                return this.module.local.set(idx,
+                    this.module.f64.sub(this.module.local.get(idx, binaryen.f64), this.module.f64.const(1))
+                );
+            }
+            if (varType === binaryen.i64) {
+                return this.module.local.set(idx,
+                    this.module.i64.sub(this.module.local.get(idx, binaryen.i64), this.module.i64.const(1))
+                );
+            }
+            return this.module.local.set(idx,
+                this.module.i32.sub(this.module.local.get(idx, binaryen.i32), this.module.i32.const(1))
+            );
+        }
+        return this.module.nop();
+    }
+
+    // ─── Member Access ───────────────────────────────────────────
+
+    _compileMemberAccess(node) {
+        // Namespace-style access like IO.Console.Log is handled under FunctionCall
+        const chain = this._flattenMemberAccess(node);
+
+        // Instance field access
+        const objType = this._inferType(node.object);
+        if (objType === 'EigsResult') {
+            const objExpr = this._compileExpression(node.object);
+            if (objExpr) {
+                if (node.member === 'values') {
+                    return this.module.call('horizon_linalg.eigs_res_get_values', [objExpr], binaryen.i32);
+                }
+                if (node.member === 'vectors') {
+                    return this.module.call('horizon_linalg.eigs_res_get_vectors', [objExpr], binaryen.i32);
+                }
+            }
+        }
+        if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
+            if (node.member === 'length') {
+                const objExpr = this._compileExpression(node.object);
+                if (objExpr) {
+                    return this.module.call('horizon_collections.list_len', [objExpr], binaryen.i32);
+                }
+            }
+        }
+        if (objType && (this.unitNames.has(objType) || this.structNames.has(objType))) {
+            const layout = this.memory.getUnitLayout(objType);
+            const field = layout ? layout.fields[node.member] : null;
+            if (field) {
+                const objExpr = this._compileExpression(node.object);
+                if (objExpr) {
+                    return this._loadField(
+                        field.offset,
+                        4,
+                        objExpr,
+                        field.wasmType
+                    );
+                }
+            }
+        }
+
+        return this.module.i32.const(0);
+    }
+
+    _flattenMemberAccess(node) {
+        const parts = [];
+        let curr = node;
+        while (curr && curr.type === 'MemberAccess') {
+            parts.unshift(curr.member);
+            curr = curr.object;
+        }
+        if (curr && curr.type === 'Identifier') parts.unshift(curr.name);
+        return parts.join('.');
+    }
+
+    // ─── Unit / Struct Heap Instantiation ──────────────────────────
+
+    _compileNewExpression(node) {
+        const unitName = typeof node.callee === 'string' ? node.callee : node.callee.name;
+
+        if (this.unitNames.has(unitName) || this.structNames.has(unitName)) {
+            const layout = this.memory.getUnitLayout(unitName);
+            const size = layout ? layout.size : 4;
+
+            // Define a temporary local for the allocated pointer
+            const tempIdx = this._addLocal(`$new_${unitName}_${this._tempCounter++}`, binaryen.i32);
+
+            const instExprs = [];
+
+            // 1. Allocate: temp = __hp; __hp = __hp + size;
+            instExprs.push(
+                this.module.local.set(tempIdx, this.module.global.get('__hp', binaryen.i32))
+            );
+            instExprs.push(
+                this.module.global.set('__hp',
+                    this.module.i32.add(
+                        this.module.global.get('__hp', binaryen.i32),
+                        this.module.i32.const(size)
+                    )
+                )
+            );
+
+            // 2. Initialize fields to defaults or declared initial values
+            if (layout && layout.fields) {
+                for (const [fieldName, field] of Object.entries(layout.fields)) {
+                    const unitNode = this._findUnitNode(unitName);
+                    const propDecl = unitNode?.body.find(e => 
+                        (e.type === 'VariableDeclaration' || e.type === 'InletDeclaration' || e.type === 'OutletDeclaration') && 
+                        e.name === fieldName
+                    );
+
+                    const fieldType = this._horizonTypeToBinaryen(field.wasmType);
+                    let initVal = null;
+                    if (fieldType === binaryen.f32) initVal = this.module.f32.const(0);
+                    else if (fieldType === binaryen.f64) initVal = this.module.f64.const(0);
+                    else if (fieldType === binaryen.i64) initVal = this.module.i64.const(0);
+                    else initVal = this.module.i32.const(0);
+
+                    if (propDecl && propDecl.value) {
+                        const valExpr = this._compileExpression(propDecl.value);
+                        if (valExpr && binaryen.Expression.getType(valExpr) !== binaryen.none) {
+                            initVal = this._autoCast(valExpr, fieldType);
+                        }
+                    }
+
+                    if (field.horizonType === 'string' || field.horizonType === 'String') {
+                        instExprs.push(
+                            this._compileStringStore(
+                                field.offset,
+                                this.module.local.get(tempIdx, binaryen.i32),
+                                initVal,
+                                propDecl ? propDecl.value : null
+                            )
+                        );
+                    } else {
+                        instExprs.push(
+                            this._storeField(
+                                field.offset,
+                                4,
+                                this.module.local.get(tempIdx, binaryen.i32),
+                                initVal
+                            )
+                        );
+                    }
+                }
+            }
+
+            // 3. Call constructor if it exists
+            const constructorNode = this._findConstructorNode(unitName);
+            if (constructorNode) {
+                const callArgs = [this.module.local.get(tempIdx, binaryen.i32)];
+                for (const arg of (node.args || [])) {
+                    const val = arg.value || arg;
+                    callArgs.push(this._compileExpression(val));
+                }
+                instExprs.push(
+                    this.module.call(`${unitName}.constructor`, callArgs, binaryen.none)
+                );
+            }
+
+            // 3.5. Call _start_behaviors helper if this unit has behaviors or init statements
+            const unitNode = this._findUnitNode(unitName);
+            if (unitNode) {
+                const hasBehaviors = this._getUnitBehaviors(unitNode).length > 0;
+                const hasOtherStmts = unitNode.body.some(e => 
+                    e.type !== 'PropertyDeclaration' &&
+                    e.type !== 'ConstructorDeclaration' &&
+                    e.type !== 'MethodDeclaration' &&
+                    e.type !== 'BehaviorDeclaration' &&
+                    e.type !== 'VariableDeclaration' &&
+                    e.type !== 'InletDeclaration' &&
+                    e.type !== 'OutletDeclaration'
+                );
+                if (hasBehaviors || hasOtherStmts) {
+                    instExprs.push(
+                        this.module.call(`${unitName}._start_behaviors`, [
+                            this.module.local.get(tempIdx, binaryen.i32)
+                        ], binaryen.none)
+                    );
+                }
+            }
+
+            // 4. Return the pointer
+            instExprs.push(this.module.local.get(tempIdx, binaryen.i32));
+
+            return this.module.block(null, instExprs, binaryen.i32);
+        }
+
+        const importMapping = pluginRegistry.getCallMapping(unitName);
+        if (importMapping) {
+            const parts = importMapping.split('.');
+            const namespace = parts[0];
+            const name = parts[1];
+            const sig = getImportSignature(namespace, name);
+            let returnType = binaryen.i32;
+
+            const callArgs = [];
+            for (const arg of (node.args || [])) {
+                const val = arg.value || arg;
+                if (val.type === 'StringLiteral') {
+                    const { offset } = this.memory.addStringConstant(val.value);
+                    callArgs.push(this.module.i32.const(offset));
+                } else {
+                    callArgs.push(this._compileExpression(val));
+                }
+            }
+
+            if (sig && sig.params) {
+                for (let i = 0; i < callArgs.length; i++) {
+                    if (i < sig.params.length) {
+                        const targetType = wasmTypeFromString(binaryen, sig.params[i]);
+                        callArgs[i] = this._autoCast(callArgs[i], targetType);
+                    }
+                }
+            }
+
+            return this.module.call(importMapping, callArgs, returnType);
+        }
+
+        if ((unitName.startsWith('[') && unitName.endsWith(']')) || (unitName.startsWith('{') && unitName.endsWith('}'))) {
+            if (this._isDictType(unitName)) {
+                // Dictionary creation
+                return this.module.call('horizon_collections.dict_create', [], binaryen.i32);
+            } else {
+                // List creation
+                let sizeExpr = this.module.i32.const(0);
+                if (node.args && node.args.length > 0) {
+                    const val = node.args[0].value || node.args[0];
+                    sizeExpr = this._compileExpression(val);
+                }
+                return this.module.call('horizon_collections.list_create', [sizeExpr], binaryen.i32);
+            }
+        }
+        if (unitName === 'Window' || unitName === 'UI.Window' || unitName === 'Horizon.UI.Window') {
+            let titlePtr = this.module.i32.const(0);
+            let titleLen = this.module.i32.const(0);
+            if (node.args && node.args.length > 0) {
+                const argNode = node.args[0].value || node.args[0];
+                if (argNode.type === 'StringLiteral') {
+                    const { offset, length } = this.memory.addStringConstant(argNode.value);
+                    titlePtr = this.module.i32.const(offset);
+                    titleLen = this.module.i32.const(length);
+                }
+            }
+            return this.module.call('horizon_ui.create_window', [titlePtr, titleLen], binaryen.i32);
+        }
+        if (unitName === 'Slider' || unitName === 'UI.Slider' || unitName === 'Horizon.UI.Slider') {
+            let minVal = this.module.f32.const(0.0);
+            let maxVal = this.module.f32.const(100.0);
+            if (node.args && node.args.length >= 2) {
+                const minArg = node.args[0].value || node.args[0];
+                const maxArg = node.args[1].value || node.args[1];
+                minVal = this._autoCast(this._compileExpression(minArg), binaryen.f32);
+                maxVal = this._autoCast(this._compileExpression(maxArg), binaryen.f32);
+            }
+            return this.module.call('horizon_ui.create_slider', [minVal, maxVal], binaryen.i32);
+        }
+        if (unitName === 'Text' || unitName === 'UI.Text' || unitName === 'Horizon.UI.Text') {
+            let contentPtr = this.module.i32.const(0);
+            let contentLen = this.module.i32.const(0);
+            let xVal = this.module.f32.const(0.05);
+            let yVal = this.module.f32.const(0.05);
+            if (node.args && node.args.length >= 1) {
+                const contentArg = node.args[0].value || node.args[0];
+                if (contentArg.type === 'StringLiteral') {
+                    const { offset, length } = this.memory.addStringConstant(contentArg.value);
+                    contentPtr = this.module.i32.const(offset);
+                    contentLen = this.module.i32.const(length);
+                }
+            }
+            if (node.args && node.args.length >= 3) {
+                const xArg = node.args[1].value || node.args[1];
+                const yArg = node.args[2].value || node.args[2];
+                xVal = this._autoCast(this._compileExpression(xArg), binaryen.f32);
+                yVal = this._autoCast(this._compileExpression(yArg), binaryen.f32);
+            }
+            return this.module.call('horizon_ui.create_text', [contentPtr, contentLen, xVal, yVal], binaryen.i32);
+        }
+        if (unitName === 'BoundingBox' || unitName === 'UI.BoundingBox' || unitName === 'Horizon.UI.BoundingBox') {
+            let labelPtr = this.module.i32.const(0);
+            let labelLen = this.module.i32.const(0);
+            if (node.args && node.args.length > 0) {
+                const argNode = node.args[0].value || node.args[0];
+                if (argNode.type === 'StringLiteral') {
+                    const { offset, length } = this.memory.addStringConstant(argNode.value);
+                    labelPtr = this.module.i32.const(offset);
+                    labelLen = this.module.i32.const(length);
+                }
+            }
+            return this.module.call('horizon_ui.create_bbox', [labelPtr, labelLen], binaryen.i32);
+        }
+        if (unitName === 'FillLayout' || unitName === 'UI.FillLayout' || unitName === 'Horizon.UI.FillLayout' ||
+            unitName === 'StackLayout' || unitName === 'UI.StackLayout' || unitName === 'Horizon.UI.StackLayout') {
+            return this.module.call('horizon_ui.layout_create', [this.module.i32.const(0)], binaryen.i32);
+        }
+        if (unitName === 'HorizontalLayout' || unitName === 'UI.HorizontalLayout' || unitName === 'Horizon.UI.HorizontalLayout') {
+            return this.module.call('horizon_ui.layout_create', [this.module.i32.const(1)], binaryen.i32);
+        }
+        if (unitName === 'VerticalLayout' || unitName === 'UI.VerticalLayout' || unitName === 'Horizon.UI.VerticalLayout') {
+            return this.module.call('horizon_ui.layout_create', [this.module.i32.const(2)], binaryen.i32);
+        }
+        if (unitName === 'FrameBufferCanvas' || unitName === 'UI2D.FrameBufferCanvas' || unitName === 'Horizon.UI2D.FrameBufferCanvas') {
+            let wExpr = this.module.i32.const(800);
+            let hExpr = this.module.i32.const(600);
+            if (node.args && node.args.length >= 2) {
+                const wArg = node.args[0].value || node.args[0];
+                const hArg = node.args[1].value || node.args[1];
+                wExpr = this._autoCast(this._compileExpression(wArg), binaryen.i32);
+                hExpr = this._autoCast(this._compileExpression(hArg), binaryen.i32);
+            }
+            return this.module.call('horizon_ui2d.fbc_create', [wExpr, hExpr], binaryen.i32);
+        }
+        if (unitName === 'Sprite' || unitName === 'UI2D.Sprite' || unitName === 'Horizon.UI2D.Sprite') {
+            return this.module.call('horizon_ui2d.create_sprite', [], binaryen.i32);
+        }
+        return this.module.i32.const(0);
+    }
+
+    _inferType(expr) {
+        if (!expr) return null;
+        if (expr.type === 'Identifier') {
+            const name = expr.name;
+            if (name === 'this' && this.currentUnitName) {
+                return this.currentUnitName;
+            }
+            if (this.currentUnitName && this.currentMethodName) {
+                const key = `${this.currentUnitName}.${this.currentMethodName}.${name}`;
+                if (this.varTypeMap.has(key)) return this.varTypeMap.get(key);
+            }
+            if (this.currentUnitName) {
+                const key = `${this.currentUnitName}.${name}`;
+                if (this.varTypeMap.has(key)) return this.varTypeMap.get(key);
+            }
+            if (this.varTypeMap.has(name)) return this.varTypeMap.get(name);
+            if (this.unitNames && this.unitNames.has(name)) return name;
+            if (this.structNames && this.structNames.has(name)) return name;
+            return null;
+        }
+        if (expr.type === 'MemberAccess') {
+            const objType = this._inferType(expr.object);
+            if (objType) {
+                if (objType === 'EigsResult') {
+                    if (expr.member === 'values') return 'Vector';
+                    if (expr.member === 'vectors') return 'Matrix';
+                }
+                if (objType === 'Vector2') {
+                    if (expr.member === 'x' || expr.member === 'y') return 'float32';
+                }
+                if (objType === 'Matrix') {
+                    if (expr.member === 'rows' || expr.member === 'cols') return 'int32';
+                }
+                if ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}'))) {
+                    if (expr.member === 'length') return 'int32';
+                }
+                const layout = this.memory.getUnitLayout(objType);
+                if (layout && layout.fields[expr.member]) {
+                    return layout.fields[expr.member].horizonType || layout.fields[expr.member].type;
+                }
+            }
+            return null;
+        }
+        if (expr.type === 'FunctionCall') {
+            if (expr.callee.type === 'Identifier') {
+                const fn = this.topLevelFunctions.get(expr.callee.name);
+                if (fn) return fn.returnType;
+                if (this.structNames.has(expr.callee.name)) return expr.callee.name;
+            }
+            if (expr.callee.type === 'MemberAccess') {
+                const objType = this._inferType(expr.callee.object);
+                const methodName = expr.callee.member;
+                if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
+                    if (methodName === 'slice') {
+                        return objType;
+                    }
+                    if (methodName === 'contains') {
+                        return 'bool';
+                    }
+                    if (methodName === 'toString') {
+                        return 'string';
+                    }
+                }
+            }
+            return null;
+        }
+        if (expr.type === 'SliceExpression') {
+            return this._inferType(expr.object);
+        }
+        if (expr.type === 'ListAllocExpression') {
+            return `[${expr.elementType}]`;
+        }
+        if (expr.type === 'CatchFallbackExpression') {
+            return this._inferType(expr.tryExpr) || this._inferType(expr.fallbackExpr);
+        }
+        if (expr.type === 'IndexAccess') {
+            const objType = this._inferType(expr.object);
+            if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
+                if (this._isDictType(objType)) {
+                    const sep = objType.includes(':') ? ':' : ',';
+                    const parts = objType.slice(1, -1).split(sep).map(s => s.trim());
+                    return parts[1];
+                } else {
+                    return objType.slice(1, -1);
+                }
+            }
+            return null;
+        }
+        if (expr.type === 'ListLiteral') {
+            const firstElem = expr.elements && expr.elements[0];
+            const elemType = firstElem ? this._inferType(firstElem) : 'int32';
+            return `[${elemType}]`;
+        }
+        if (expr.type === 'DictLiteral') {
+            const firstPair = expr.pairs && expr.pairs[0];
+            const keyType = firstPair ? this._inferType(firstPair.key) : 'string';
+            const valType = firstPair ? this._inferType(firstPair.value) : 'int32';
+            return `{${keyType}: ${valType}}`;
+        }
+        if (expr.type === 'NewExpression') {
+            return typeof expr.callee === 'string' ? expr.callee : expr.callee.name;
+        }
+        if (expr.type === 'IntegerLiteral') return 'int32';
+        if (expr.type === 'FloatLiteral') return 'float32';
+        if (expr.type === 'BooleanLiteral') return 'bool';
+        if (expr.type === 'StringLiteral') return 'string';
+        return null;
+    }
+
+    // ─── Function Calls ──────────────────────────────────────────
+
+    _compileFunctionCall(node) {
+        // Resolve method call on a Unit instance: u.foo(1, 2)
+        if (node.callee.type === 'MemberAccess') {
+            let objType = this._inferType(node.callee.object);
+            if (node.callee.object.type === 'Identifier' && node.callee.object.name === 'this') {
+                objType = this.currentUnitName;
+            }
+            if (objType === 'Matrix') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                const callArgs = [objExpr];
+
+                for (const arg of (node.args || [])) {
+                    const val = arg.value || arg;
+                    callArgs.push(this._compileExpression(val));
+                }
+
+                if (methodName === 'set') {
+                    const castArgs = [
+                        callArgs[0],
+                        this._autoCast(callArgs[1], binaryen.i32),
+                        this._autoCast(callArgs[2], binaryen.i32),
+                        this._autoCast(callArgs[3], binaryen.f64),
+                    ];
+                    return this.module.call('horizon_linalg.matrix_set', castArgs, binaryen.none);
+                }
+                if (methodName === 'get') {
+                    const castArgs = [
+                        callArgs[0],
+                        this._autoCast(callArgs[1], binaryen.i32),
+                        this._autoCast(callArgs[2], binaryen.i32),
+                    ];
+                    return this.module.call('horizon_linalg.matrix_get', castArgs, binaryen.f64);
+                }
+            }
+
+            if (objType === 'Vector') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                const callArgs = [objExpr];
+
+                for (const arg of (node.args || [])) {
+                    const val = arg.value || arg;
+                    callArgs.push(this._compileExpression(val));
+                }
+
+                if (methodName === 'set') {
+                    const castArgs = [
+                        callArgs[0],
+                        this._autoCast(callArgs[1], binaryen.i32),
+                        this._autoCast(callArgs[2], binaryen.f64),
+                    ];
+                    return this.module.call('horizon_linalg.vector_set', castArgs, binaryen.none);
+                }
+                if (methodName === 'get') {
+                    const castArgs = [
+                        callArgs[0],
+                        this._autoCast(callArgs[1], binaryen.i32),
+                    ];
+                    return this.module.call('horizon_linalg.vector_get', castArgs, binaryen.f64);
+                }
+                if (methodName === 'sort') {
+                    return this.module.call('horizon_linalg.vector_sort', [callArgs[0]], binaryen.none);
+                }
+                if (methodName === 'size') {
+                    return this.module.call('horizon_linalg.vector_size', [callArgs[0]], binaryen.i32);
+                }
+            }
+            if (objType && (this.unitNames.has(objType) || objType === 'Model' || objType === 'Horizon.System.ML.Model' || objType === 'ML.Model')) {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+
+                if (methodName === 'kill') {
+                    return this.module.call('horizon_rt.kill_unit', [objExpr], binaryen.none);
+                }
+
+                // Check Model.mapInput / Model.mapOutput special case
+                if ((objType === 'Model' || objType === 'Horizon.System.ML.Model' || objType === 'ML.Model') && 
+                    (methodName === 'mapInput' || methodName === 'mapOutput')) {
+                    const nameArg = node.args[0].value || node.args[0];
+                    let namePtr = this._compileExpression(nameArg);
+                    let nameLen = this.module.i32.const(0);
+                    if (nameArg.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(nameArg.value);
+                        namePtr = this.module.i32.const(offset);
+                        nameLen = this.module.i32.const(length);
+                    }
+                    const portArg = node.args[1].value || node.args[1];
+                    const portInfo = this._getUnitPtrAndOffset(portArg);
+                    if (portInfo) {
+                        const callName = methodName === 'mapInput' 
+                            ? 'horizon_ml.model_map_input' 
+                            : 'horizon_ml.model_map_output';
+                        return this.module.call(callName, [
+                            objExpr,
+                            namePtr,
+                            nameLen,
+                            portInfo.ptr,
+                            this.module.i32.const(portInfo.offset)
+                        ], binaryen.none);
+                    }
+                }
+
+                // Check if this method is mapped to a plugin import
+                const mappingKey = `${objType}.${methodName}`;
+                const importMapping = pluginRegistry.getCallMapping(mappingKey) || pluginRegistry.getCallMapping(`Model.${methodName}`);
+                if (importMapping) {
+                    const parts = importMapping.split('.');
+                    const namespace = parts[0];
+                    const name = parts[1];
+                    const sig = getImportSignature(namespace, name);
+                    let returnType = binaryen.none;
+                    if (sig && sig.result && sig.result.length > 0) {
+                        returnType = wasmTypeFromString(binaryen, sig.result[0]);
+                    }
+
+                    const callArgs = [objExpr];
+                    for (const arg of (node.args || [])) {
+                        const val = arg.value || arg;
+                        callArgs.push(this._compileExpression(val));
+                    }
+
+                    if (sig && sig.params) {
+                        for (let i = 0; i < callArgs.length; i++) {
+                            if (i < sig.params.length) {
+                                const targetType = wasmTypeFromString(binaryen, sig.params[i]);
+                                callArgs[i] = this._autoCast(callArgs[i], targetType);
+                            }
+                        }
+                    }
+
+                    return this.module.call(importMapping, callArgs, returnType);
+                }
+
+                const funcName = this._resolveUnitMethod(objType, methodName);
+                const callArgs = [objExpr];
+
+                for (const arg of (node.args || [])) {
+                    const val = arg.value || arg;
+                    callArgs.push(this._compileExpression(val));
+                }
+
+                const returnType = this._getUnitMethodReturnType(objType, methodName);
+                return this.module.call(funcName, callArgs, returnType);
+            }
+            if (objType === 'Sprite' || objType === 'UI2D.Sprite' || objType === 'Horizon.UI2D.Sprite') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                const callArgs = [objExpr];
+
+                for (const arg of (node.args || [])) {
+                    const val = arg.value || arg;
+                    callArgs.push(this._compileExpression(val));
+                }
+
+                 if (methodName === 'set_image' || methodName === 'setImage') {
+                    return this.module.call('horizon_ui2d.sprite_set_image', callArgs, binaryen.none);
+                }
+                if (methodName === 'set_scale' || methodName === 'setScale') {
+                    const castArgs = [
+                        callArgs[0],
+                        this._autoCast(callArgs[1], binaryen.f32),
+                        this._autoCast(callArgs[2], binaryen.f32),
+                    ];
+                    return this.module.call('horizon_ui2d.sprite_set_scale', castArgs, binaryen.none);
+                }
+                if (methodName === 'set_position' || methodName === 'setPosition') {
+                    const castArgs = [
+                        callArgs[0],
+                        this._autoCast(callArgs[1], binaryen.f32),
+                        this._autoCast(callArgs[2], binaryen.f32),
+                    ];
+                    return this.module.call('horizon_ui2d.sprite_set_position', castArgs, binaryen.none);
+                }
+                if (methodName === 'set_rotation' || methodName === 'setRotation') {
+                    const castArgs = [
+                        callArgs[0],
+                        this._autoCast(callArgs[1], binaryen.f32),
+                    ];
+                    return this.module.call('horizon_ui2d.sprite_set_rotation', castArgs, binaryen.none);
+                }
+            }
+            if (objType === 'Slider' || objType === 'UI.Slider' || objType === 'Horizon.UI.Slider') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'getValue' || methodName === 'getValue') {
+                    return this.module.call('horizon_ui.slider_get_value', [objExpr], binaryen.f32);
+                }
+                if (methodName === 'setValue' || methodName === 'setValue') {
+                    const valArg = node.args[0].value || node.args[0];
+                    const valExpr = this._autoCast(this._compileExpression(valArg), binaryen.f32);
+                    return this.module.call('horizon_ui.slider_set_value', [objExpr, valExpr], binaryen.none);
+                }
+            }
+            if (objType === 'Text' || objType === 'UI.Text' || objType === 'Horizon.UI.Text') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'setContent' || methodName === 'setContent' || methodName === 'update') {
+                    const contentArg = node.args[0].value || node.args[0];
+                    let contentPtr = this.module.i32.const(0);
+                    let contentLen = this.module.i32.const(-1);
+                    if (contentArg.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(contentArg.value);
+                        contentPtr = this.module.i32.const(offset);
+                        contentLen = this.module.i32.const(length);
+                    } else {
+                        contentPtr = this._compileExpression(contentArg);
+                    }
+                    return this.module.call('horizon_ui.text_set_content', [objExpr, contentPtr, contentLen], binaryen.none);
+                }
+                if (methodName === 'setValue' || methodName === 'setValue' || methodName === 'updateValue') {
+                    const valArg = node.args[0].value || node.args[0];
+                    const valExpr = this._autoCast(this._compileExpression(valArg), binaryen.f32);
+                    return this.module.call('horizon_ui.text_set_value', [objExpr, valExpr], binaryen.none);
+                }
+            }
+            if (objType === 'BoundingBox' || objType === 'UI.BoundingBox' || objType === 'Horizon.UI.BoundingBox') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'update') {
+                    const xArg = node.args[0].value || node.args[0];
+                    const yArg = node.args[1].value || node.args[1];
+                    const wArg = node.args[2].value || node.args[2];
+                    const hArg = node.args[3].value || node.args[3];
+                    const xExpr = this._autoCast(this._compileExpression(xArg), binaryen.f32);
+                    const yExpr = this._autoCast(this._compileExpression(yArg), binaryen.f32);
+                    const wExpr = this._autoCast(this._compileExpression(wArg), binaryen.f32);
+                    const hExpr = this._autoCast(this._compileExpression(hArg), binaryen.f32);
+                    return this.module.call('horizon_ui.bbox_update', [objExpr, xExpr, yExpr, wExpr, hExpr], binaryen.none);
+                }
+                if (methodName === 'set_label' || methodName === 'setLabel') {
+                    const labelArg = node.args[0].value || node.args[0];
+                    let labelPtr = this.module.i32.const(0);
+                    let labelLen = this.module.i32.const(0);
+                    if (labelArg.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(labelArg.value);
+                        labelPtr = this.module.i32.const(offset);
+                        labelLen = this.module.i32.const(length);
+                    }
+                    return this.module.call('horizon_ui.bbox_set_label', [objExpr, labelPtr, labelLen], binaryen.none);
+                }
+                if (methodName === 'show') {
+                    return this.module.call('horizon_ui.bbox_show', [objExpr], binaryen.none);
+                }
+                if (methodName === 'hide') {
+                    return this.module.call('horizon_ui.bbox_hide', [objExpr], binaryen.none);
+                }
+            }
+            if (objType === 'FillLayout' || objType === 'UI.FillLayout' || objType === 'Horizon.UI.FillLayout' ||
+                objType === 'StackLayout' || objType === 'UI.StackLayout' || objType === 'Horizon.UI.StackLayout' ||
+                objType === 'HorizontalLayout' || objType === 'UI.HorizontalLayout' || objType === 'Horizon.UI.HorizontalLayout' ||
+                objType === 'VerticalLayout' || objType === 'UI.VerticalLayout' || objType === 'Horizon.UI.VerticalLayout') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'add') {
+                    const childArg = node.args[0].value || node.args[0];
+                    const childExpr = this._compileExpression(childArg);
+                    return this.module.call('horizon_ui.layout_add', [objExpr, childExpr], binaryen.none);
+                }
+                if (methodName === 'set_child' || methodName === 'setChild') {
+                    const childArg = node.args[0].value || node.args[0];
+                    const childExpr = this._compileExpression(childArg);
+                    return this.module.call('horizon_ui.layout_set_child', [objExpr, childExpr], binaryen.none);
+                }
+            }
+            if (objType === 'FrameBufferCanvas' || objType === 'UI2D.FrameBufferCanvas' || objType === 'Horizon.UI2D.FrameBufferCanvas') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                
+                if (methodName === 'add') {
+                    const spriteArg = node.args[0].value || node.args[0];
+                    const spriteExpr = this._compileExpression(spriteArg);
+                    return this.module.call('horizon_ui2d.fbc_add', [objExpr, spriteExpr], binaryen.none);
+                }
+                if (methodName === 'clear') {
+                    let colorPtr = this.module.i32.const(0);
+                    let colorLen = this.module.i32.const(-1);
+                    if (node.args && node.args.length > 0) {
+                        const colorArg = node.args[0].value || node.args[0];
+                        if (colorArg.type === 'StringLiteral') {
+                            const { offset, length } = this.memory.addStringConstant(colorArg.value);
+                            colorPtr = this.module.i32.const(offset);
+                            colorLen = this.module.i32.const(length);
+                        } else {
+                            colorPtr = this._compileExpression(colorArg);
+                        }
+                    } else {
+                        const { offset, length } = this.memory.addStringConstant('#0f141c');
+                        colorPtr = this.module.i32.const(offset);
+                        colorLen = this.module.i32.const(length);
+                    }
+                    return this.module.call('horizon_ui2d.fbc_clear', [objExpr, colorPtr, colorLen], binaryen.none);
+                }
+                if (methodName === 'draw_line' || methodName === 'drawLine') {
+                    const x1Expr = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
+                    const y1Expr = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32);
+                    const x2Expr = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.f32);
+                    const y2Expr = this._autoCast(this._compileExpression(node.args[3].value || node.args[3]), binaryen.f32);
+                    
+                    const colorArg = node.args[4].value || node.args[4];
+                    let colorPtr = this.module.i32.const(0);
+                    let colorLen = this.module.i32.const(-1);
+                    if (colorArg.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(colorArg.value);
+                        colorPtr = this.module.i32.const(offset);
+                        colorLen = this.module.i32.const(length);
+                    } else {
+                        colorPtr = this._compileExpression(colorArg);
+                    }
+                    
+                    let thicknessExpr = this.module.f32.const(1.0);
+                    if (node.args.length >= 6) {
+                        thicknessExpr = this._autoCast(this._compileExpression(node.args[5].value || node.args[5]), binaryen.f32);
+                    }
+                    return this.module.call('horizon_ui2d.fbc_draw_line', [
+                        objExpr, x1Expr, y1Expr, x2Expr, y2Expr, colorPtr, colorLen, thicknessExpr
+                    ], binaryen.none);
+                }
+                if (methodName === 'draw_circle' || methodName === 'drawCircle') {
+                    const cxExpr = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
+                    const cyExpr = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32);
+                    const rExpr = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.f32);
+                    
+                    const colorArg = node.args[3].value || node.args[3];
+                    let colorPtr = this.module.i32.const(0);
+                    let colorLen = this.module.i32.const(-1);
+                    if (colorArg.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(colorArg.value);
+                        colorPtr = this.module.i32.const(offset);
+                        colorLen = this.module.i32.const(length);
+                    } else {
+                        colorPtr = this._compileExpression(colorArg);
+                    }
+                    
+                    let fillExpr = this.module.i32.const(0); // false by default
+                    if (node.args.length >= 5) {
+                        fillExpr = this._autoCast(this._compileExpression(node.args[4].value || node.args[4]), binaryen.i32);
+                    }
+                    return this.module.call('horizon_ui2d.fbc_draw_circle', [
+                        objExpr, cxExpr, cyExpr, rExpr, colorPtr, colorLen, fillExpr
+                    ], binaryen.none);
+                }
+                if (methodName === 'draw_pixel' || methodName === 'drawPixel') {
+                    const xExpr = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
+                    const yExpr = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32);
+                    
+                    const colorArg = node.args[2].value || node.args[2];
+                    let colorPtr = this.module.i32.const(0);
+                    let colorLen = this.module.i32.const(-1);
+                    if (colorArg.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(colorArg.value);
+                        colorPtr = this.module.i32.const(offset);
+                        colorLen = this.module.i32.const(length);
+                    } else {
+                        colorPtr = this._compileExpression(colorArg);
+                    }
+                    return this.module.call('horizon_ui2d.fbc_draw_pixel', [
+                        objExpr, xExpr, yExpr, colorPtr, colorLen
+                    ], binaryen.none);
+                }
+            }
+            if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
+                // Method call on a collection!
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                const callArgs = [objExpr];
+
+                for (const arg of (node.args || [])) {
+                    const val = arg.value || arg;
+                    callArgs.push(this._compileExpression(val));
+                }
+
+                if (methodName === 'slice') {
+                    const startVal = callArgs[1] !== undefined ? callArgs[1] : this.module.i32.const(-1000000);
+                    const stopVal = callArgs[2] !== undefined ? callArgs[2] : this.module.i32.const(-1000000);
+                    const stepVal = callArgs[3] !== undefined ? callArgs[3] : this.module.i32.const(1);
+                    
+                    return this.module.call('horizon_collections.list_slice', [
+                        objExpr,
+                        startVal,
+                        stopVal,
+                        stepVal
+                    ], binaryen.i32);
+                }
+                
+                if (methodName === 'append') {
+                    let finalVal = callArgs[1];
+                    if (objType && objType.startsWith('[') && objType.endsWith(']')) {
+                        const elemType = objType.slice(1, -1);
+                        if (elemType === 'float32' || elemType === 'float') {
+                            finalVal = this.module.i32.reinterpret(finalVal);
+                        }
+                    }
+                    return this.module.call('horizon_collections.list_append', [objExpr, finalVal], binaryen.none);
+                }
+
+                if (methodName === 'remove') {
+                    if (this._isDictType(objType)) {
+                        return this.module.call('horizon_collections.dict_remove', [
+                            objExpr,
+                            callArgs[1],
+                            this.module.i32.const(-1)
+                        ], binaryen.none);
+                    } else {
+                        return this.module.call('horizon_collections.list_remove', [objExpr, callArgs[1]], binaryen.none);
+                    }
+                }
+
+                if (methodName === 'removeAt') {
+                    return this.module.call('horizon_collections.list_remove_at', [objExpr, callArgs[1]], binaryen.none);
+                }
+
+                if (methodName === 'contains') {
+                    return this.module.call('horizon_collections.list_contains', [objExpr, callArgs[1]], binaryen.i32);
+                }
+
+                if (methodName === 'toString') {
+                    if (this._isDictType(objType)) {
+                        return this.module.call('horizon_collections.dict_to_string', [objExpr], binaryen.i32);
+                    } else {
+                        return this.module.call('horizon_collections.list_to_string', [objExpr], binaryen.i32);
+                    }
+                }
+
+                if (methodName === 'get') {
+                    if (this._isDictType(objType)) {
+                        const keyVal = callArgs[1];
+                        const defaultVal = callArgs[2] !== undefined ? callArgs[2] : this.module.i32.const(0);
+                        return this.module.call('horizon_collections.dict_get_default', [
+                            objExpr,
+                            keyVal,
+                            this.module.i32.const(-1),
+                            defaultVal
+                        ], binaryen.i32);
+                    }
+                }
+            }
+        }
+
+        // Resolve the callee to a known import, top-level function, or struct value constructor
+        let calleeName = '';
+        if (node.callee.type === 'Identifier') {
+            calleeName = node.callee.name;
+            if (this.topLevelFunctions.has(calleeName)) {
+                const fnDecl = this.topLevelFunctions.get(calleeName);
+                const params = fnDecl.parameters || [];
+                const callArgs = (node.args || []).map((a, idx) => {
+                    const val = a.value || a;
+                    let compiled = this._compileExpression(val);
+                    if (compiled && idx < params.length) {
+                        compiled = this._autoCast(compiled, this._horizonTypeToBinaryen(params[idx].varType || params[idx].type));
+                    }
+                    return compiled;
+                });
+                const retType = this._horizonTypeToBinaryen(fnDecl.returnType);
+                return this.module.call(`fn.${calleeName}`, callArgs, retType);
+            }
+            if (this.structNames.has(calleeName) && calleeName !== 'Matrix' && calleeName !== 'Vector') {
+                const layout = this.memory.getUnitLayout(calleeName);
+                const size = layout ? layout.size : 4;
+                const tempIdx = this._addLocal(`$struct_${calleeName}_${this._tempCounter++}`, binaryen.i32);
+                const instExprs = [
+                    this.module.local.set(tempIdx, this.module.global.get('__hp', binaryen.i32)),
+                    this.module.global.set('__hp',
+                        this.module.i32.add(this.module.global.get('__hp', binaryen.i32), this.module.i32.const(size))
+                    )
+                ];
+                const fieldEntries = layout && layout.fields ? Object.values(layout.fields) : [];
+                for (let i = 0; i < fieldEntries.length; i++) {
+                    const field = fieldEntries[i];
+                    const fieldType = this._horizonTypeToBinaryen(field.wasmType);
+                    let initVal = fieldType === binaryen.f32 ? this.module.f32.const(0)
+                        : fieldType === binaryen.f64 ? this.module.f64.const(0)
+                        : fieldType === binaryen.i64 ? this.module.i64.const(0)
+                        : this.module.i32.const(0);
+                    if (node.args && i < node.args.length) {
+                        const argNode = node.args[i].value || node.args[i];
+                        const compiled = this._compileExpression(argNode);
+                        if (compiled) initVal = this._autoCast(compiled, fieldType);
+                    }
+                    if (field.horizonType === 'string' || field.horizonType === 'String') {
+                        const argNode = (node.args && i < node.args.length) ? (node.args[i].value || node.args[i]) : null;
+                        instExprs.push(this._compileStringStore(field.offset, this.module.local.get(tempIdx, binaryen.i32), initVal, argNode));
+                    } else {
+                        instExprs.push(this._storeField(field.offset, 4, this.module.local.get(tempIdx, binaryen.i32), initVal));
+                    }
+                }
+                instExprs.push(this.module.local.get(tempIdx, binaryen.i32));
+                return this.module.block(null, instExprs, binaryen.i32);
+            }
+        } else if (node.callee.type === 'MemberAccess') {
+            calleeName = this._flattenMemberAccess(node.callee);
+        }
+
+        // Map Horizon calls to WASM imports
+        const importMapping = this._resolveCallToImport(calleeName, node);
+        if (importMapping) {
+            // Special: console_log_str needs ptr + len
+            if (importMapping === 'horizon_io.console_log_str') {
+                return this._compileConsoleLog(node);
+            }
+
+            if (importMapping === 'horizon_image.load') {
+                const arg = node.args[0];
+                const argNode = arg.value || arg;
+                if (argNode.type === 'StringLiteral') {
+                    const str = argNode.value;
+                    const { offset, length } = this.memory.addStringConstant(str);
+                    return this.module.call('horizon_image.load', [
+                        this.module.i32.const(offset),
+                        this.module.i32.const(length),
+                    ], binaryen.i32);
+                }
+            }
+
+            const parts = importMapping.split('.');
+            const namespace = parts[0];
+            const name = parts[1];
+            const sig = getImportSignature(namespace, name);
+            let returnType = binaryen.none;
+            if (sig && sig.result && sig.result.length > 0) {
+                returnType = wasmTypeFromString(binaryen, sig.result[0]);
+            }
+
+            const args = (node.args || []).map((a, i) => {
+                const val = a.value || a;
+                let compiled = this._compileExpression(val);
+                if (compiled && sig && sig.params && i < sig.params.length) {
+                    const targetTypeStr = sig.params[i];
+                    const targetType = wasmTypeFromString(binaryen, targetTypeStr);
+                    compiled = this._autoCast(compiled, targetType);
+                }
+                return compiled;
+            }).filter(a => a !== null);
+
+            return this.module.call(importMapping, args, returnType);
+        }
+
+        return this.module.nop();
+    }
+
+    /**
+     * Compile IO.Console.Log / console.log calls.
+     * Dispatches based on argument type.
+     */
+    _compileConsoleLog(node) {
+        if (!node.args || node.args.length === 0) return this.module.nop();
+
+        const arg = node.args[0];
+        const argNode = arg.value || arg;
+
+        // String literal — use ptr + len
+        if (argNode.type === 'StringLiteral') {
+            const str = argNode.value;
+            const { offset, length } = this.memory.addStringConstant(str);
+            return this.module.call('horizon_io.console_log_str', [
+                this.module.i32.const(offset),
+                this.module.i32.const(length),
+            ], binaryen.none);
+        }
+
+        // Integer — use console_log_int
+        if (argNode.type === 'IntegerLiteral') {
+            return this.module.call('horizon_io.console_log_int', [
+                this.module.i32.const(argNode.value),
+            ], binaryen.none);
+        }
+
+        // Interpolated string — log each part without newline, then log a final newline
+        if (argNode.type === 'InterpolatedStringLiteral') {
+            const parts = [];
+            for (const part of argNode.parts) {
+                if (part.type === 'text') {
+                    const { offset, length } = this.memory.addStringConstant(part.value);
+                    parts.push(this.module.call('horizon_io.print_str', [
+                        this.module.i32.const(offset),
+                        this.module.i32.const(length),
+                    ], binaryen.none));
+                } else if (part.type === 'expression') {
+                    const expr = this._compileExpression(part.value);
+                    if (expr) {
+                        parts.push(this._compilePrintExpression(expr, part.value));
+                    }
+                }
+            }
+            // Add a final newline (by logging an empty string)
+            const emptyConst = this.memory.addStringConstant("");
+            parts.push(this.module.call('horizon_io.console_log_str', [
+                this.module.i32.const(emptyConst.offset),
+                this.module.i32.const(0),
+            ], binaryen.none));
+
+            if (parts.length === 0) return this.module.nop();
+            return this.module.block(null, parts);
+        }
+
+        // Default: compile expression and log dynamically
+        const expr = this._compileExpression(argNode);
+        return this._compileConsoleLogExpression(expr, argNode);
+    }
+
+    _compilePrintExpression(expr, originalNode = null) {
+        if (!expr) return this.module.nop();
+
+        if (originalNode) {
+            const inferredType = this._inferType(originalNode);
+            if (inferredType === 'string') {
+                return this.module.call('horizon_collections.print_str_null_terminated', [expr], binaryen.none);
+            }
+            if (inferredType && ((inferredType.startsWith('[') && inferredType.endsWith(']')) || (inferredType.startsWith('{') && inferredType.endsWith('}')))) {
+                let strPtrExpr;
+                if (this._isDictType(inferredType)) {
+                    strPtrExpr = this.module.call('horizon_collections.dict_to_string', [expr], binaryen.i32);
+                } else {
+                    strPtrExpr = this.module.call('horizon_collections.list_to_string', [expr], binaryen.i32);
+                }
+                return this.module.call('horizon_collections.print_str_null_terminated', [strPtrExpr], binaryen.none);
+            }
+        }
+
+        const type = binaryen.getExpressionType(expr);
+        if (type === binaryen.f32) {
+            return this.module.call('horizon_io.print_float', [
+                this.module.f64.promote(expr)
+            ], binaryen.none);
+        }
+        if (type === binaryen.f64) {
+            return this.module.call('horizon_io.print_float', [
+                expr
+            ], binaryen.none);
+        }
+        if (type === binaryen.i64) {
+            return this.module.call('horizon_io.print_int', [
+                this.module.i32.wrap(expr)
+            ], binaryen.none);
+        }
+        return this.module.call('horizon_io.print_int', [expr], binaryen.none);
+    }
+
+    _compileConsoleLogExpression(expr, originalNode = null) {
+        if (!expr) return this.module.nop();
+
+        if (originalNode) {
+            const inferredType = this._inferType(originalNode);
+            if (inferredType === 'string') {
+                return this.module.call('horizon_collections.print_str_null_terminated', [expr], binaryen.none);
+            }
+            if (inferredType && ((inferredType.startsWith('[') && inferredType.endsWith(']')) || (inferredType.startsWith('{') && inferredType.endsWith('}')))) {
+                let strPtrExpr;
+                if (this._isDictType(inferredType)) {
+                    strPtrExpr = this.module.call('horizon_collections.dict_to_string', [expr], binaryen.i32);
+                } else {
+                    strPtrExpr = this.module.call('horizon_collections.list_to_string', [expr], binaryen.i32);
+                }
+                return this.module.call('horizon_collections.print_str_null_terminated', [strPtrExpr], binaryen.none);
+            }
+        }
+
+        const type = binaryen.getExpressionType(expr);
+        if (type === binaryen.f32) {
+            return this.module.call('horizon_io.console_log_float', [
+                this.module.f64.promote(expr)
+            ], binaryen.none);
+        }
+        if (type === binaryen.f64) {
+            return this.module.call('horizon_io.console_log_float', [
+                expr
+            ], binaryen.none);
+        }
+        if (type === binaryen.i64) {
+            return this.module.call('horizon_io.console_log_int', [
+                this.module.i32.wrap(expr)
+            ], binaryen.none);
+        }
+        return this.module.call('horizon_io.console_log_int', [expr], binaryen.none);
+    }
+
+    _resolveCallToImport(calleeName, node) {
+        if ((calleeName === 'Random.Uniform' || calleeName === 'Random.uniform') && node && node.args) {
+            const hasFloat = node.args.some(a => {
+                const val = a.value || a;
+                const type = this._inferType(val);
+                return type === 'float32' || type === 'float64' || val.type === 'FloatLiteral';
+            });
+            return hasFloat ? 'horizon_random.uniform_float' : 'horizon_random.uniform_int';
+        }
+
+        const mapping = {
+            'IO.Console.Log':     'horizon_io.console_log_str',
+            'IO.Console.log':     'horizon_io.console_log_str',
+            'console.log':        'horizon_io.console_log_str',
+            'Log':                'horizon_io.console_log_str',
+            'log':                'horizon_io.console_log_str',
+            'IO.ReadKey':         'horizon_io.read_key',
+            'IO.readKey':         'horizon_io.read_key',
+            'Async.delay':        'horizon_rt.schedule_delay',
+            'delay':              'horizon_rt.schedule_delay',
+            'Time.GetTimestamp':   'horizon_time.get_timestamp',
+            'Time.getTimestamp':   'horizon_time.get_timestamp',
+            'Math.exp':           'horizon_math.exp',
+            'Math.sqrt':          'horizon_math.sqrt',
+            'Math.sin':           'horizon_math.sin',
+            'Math.cos':           'horizon_math.cos',
+            'exp':                'horizon_math.exp',
+            'sqrt':               'horizon_math.sqrt',
+            'sin':                'horizon_math.sin',
+            'cos':                'horizon_math.cos',
+            'Load':               'horizon_image.load',
+            'load':               'horizon_image.load',
+            'Image.Load':         'horizon_image.load',
+            'Image.load':         'horizon_image.load',
+
+            'FindDevices':                 'horizon_devices.find_devices',
+            'findDevices':                 'horizon_devices.find_devices',
+            'Devices.FindDevices':         'horizon_devices.find_devices',
+            'Devices.findDevices':         'horizon_devices.find_devices',
+            'GetCamera':                   'horizon_devices.get_camera',
+            'getCamera':                   'horizon_devices.get_camera',
+            'Devices.GetCamera':           'horizon_devices.get_camera',
+            'Devices.getCamera':           'horizon_devices.get_camera',
+
+            'Matrix':                      'horizon_linalg.matrix_create',
+            'Linalg.Matrix':               'horizon_linalg.matrix_create',
+            'Math.Linalg.Matrix':          'horizon_linalg.matrix_create',
+            'Horizon.Math.Linalg.Matrix':  'horizon_linalg.matrix_create',
+
+            'Vector':                      'horizon_linalg.vector_create',
+            'Linalg.Vector':               'horizon_linalg.vector_create',
+            'Math.Linalg.Vector':          'horizon_linalg.vector_create',
+            'Horizon.Math.Linalg.Vector':  'horizon_linalg.vector_create',
+
+            'Eigs':                        'horizon_linalg.eigs',
+            'eigs':                        'horizon_linalg.eigs',
+            'Linalg.Eigs':                 'horizon_linalg.eigs',
+            'Linalg.eigs':                 'horizon_linalg.eigs',
+            'Math.Linalg.Eigs':            'horizon_linalg.eigs',
+            'Horizon.Math.Linalg.Eigs':    'horizon_linalg.eigs',
+        };
+        let resolved = mapping[calleeName] || pluginRegistry.getCallMapping(calleeName);
+        if (!resolved) {
+            for (const mod of ModuleRegistry.allModules()) {
+                if (mod.symbols && mod.symbols[calleeName]) {
+                    const mappedKey = `${mod.name}.${calleeName}`;
+                    resolved = pluginRegistry.getCallMapping(mappedKey);
+                    if (resolved) break;
+                }
+                if (mod.aliases) {
+                    for (const alias of mod.aliases) {
+                        const mappedKey = `${alias}.${calleeName}`;
+                        resolved = pluginRegistry.getCallMapping(mappedKey);
+                        if (resolved) break;
+                    }
+                    if (resolved) break;
+                }
+            }
+        }
+        return resolved || null;
+    }
+
+    // ─── Control Flow ────────────────────────────────────────────
+
+    _compileIf(node) {
+        const condition = this._compileExpression(node.test);
+        if (!condition) return this.module.nop();
+
+        const thenBody = [];
+        for (const s of (node.consequent || [])) {
+            const e = this._compileStatement(s);
+            if (e) thenBody.push(e);
+        }
+
+        const elseBody = [];
+        if (node.alternate) {
+            for (const s of node.alternate) {
+                const e = this._compileStatement(s);
+                if (e) elseBody.push(e);
+            }
+        }
+
+        const thenBlock = thenBody.length > 0 ? this.module.block(null, thenBody) : this.module.nop();
+        const elseBlock = elseBody.length > 0 ? this.module.block(null, elseBody) : null;
+
+        if (elseBlock) {
+            return this.module.if(condition, thenBlock, elseBlock);
+        }
+        return this.module.if(condition, thenBlock);
+    }
+
+    _compileWhile(node) {
+        const loopId = this._tempCounter++;
+        const breakLabel = `while_break_${loopId}`;
+        const continueLabel = `while_continue_${loopId}`;
+
+        const condition = this._compileExpression(node.test);
+        if (!condition) return this.module.nop();
+
+        this.loopStack.push({ breakLabel, continueLabel });
+        const bodyExprs = [];
+        for (const s of (node.body || [])) {
+            const e = this._compileStatement(s);
+            if (e) bodyExprs.push(e);
+        }
+        this.loopStack.pop();
+
+        return this.module.block(breakLabel, [
+            this.module.loop(continueLabel,
+                this.module.block(null, [
+                    this.module.br(breakLabel, this.module.i32.eqz(condition)),
+                    ...bodyExprs,
+                    this.module.br(continueLabel),
+                ])
+            )
+        ]);
+    }
+
+    _compileForRange(node) {
+        if (node.isParallelRequested || node.isParallel) {
+            return this._compileFor({
+                isParallel: true,
+                init: { name: node.id, value: node.start },
+                test: { operator: node.inclusive ? '<=' : '<', right: node.end },
+                body: node.body
+            });
+        }
+
+        const loopId = this._tempCounter++;
+        const breakLabel = `for_range_break_${loopId}`;
+        const continueLabel = `for_range_continue_${loopId}`;
+        const stepLabel = `for_range_step_${loopId}`;
+
+        const startExpr = this._autoCast(this._compileExpression(node.start), binaryen.i32);
+        const endExpr = this._autoCast(this._compileExpression(node.end), binaryen.i32);
+        const endLocal = this._addLocal(`$range_end_${loopId}`, binaryen.i32);
+
+        const savedLocalEntry = this.currentLocals ? this.currentLocals.get(node.id) : null;
+        const idxLocal = this._addLocal(node.id, binaryen.i32);
+
+        const varTypeKey = this.currentUnitName && this.currentMethodName
+            ? `${this.currentUnitName}.${this.currentMethodName}.${node.id}`
+            : (this.currentUnitName ? `${this.currentUnitName}.${node.id}` : node.id);
+        const savedVarType = this.varTypeMap.get(varTypeKey);
+        this.varTypeMap.set(varTypeKey, node.varType || 'int32');
+
+        this.loopStack.push({ breakLabel, continueLabel: stepLabel });
+        const loopBody = [];
+        for (const s of (node.body || [])) {
+            const e = this._compileStatement(s);
+            if (e) loopBody.push(e);
+        }
+        this.loopStack.pop();
+
+        if (this.currentLocals) {
+            if (savedLocalEntry) this.currentLocals.set(node.id, savedLocalEntry);
+            else this.currentLocals.delete(node.id);
+        }
+        if (savedVarType !== undefined) this.varTypeMap.set(varTypeKey, savedVarType);
+        else this.varTypeMap.delete(varTypeKey);
+
+        const cond = node.inclusive
+            ? this.module.i32.le_s(this.module.local.get(idxLocal, binaryen.i32), this.module.local.get(endLocal, binaryen.i32))
+            : this.module.i32.lt_s(this.module.local.get(idxLocal, binaryen.i32), this.module.local.get(endLocal, binaryen.i32));
+
+        return this.module.block(null, [
+            this.module.local.set(idxLocal, startExpr),
+            this.module.local.set(endLocal, endExpr),
+            this.module.block(breakLabel, [
+                this.module.loop(continueLabel,
+                    this.module.block(null, [
+                        this.module.br(breakLabel, this.module.i32.eqz(cond)),
+                        this.module.block(stepLabel, loopBody),
+                        this.module.local.set(idxLocal,
+                            this.module.i32.add(this.module.local.get(idxLocal, binaryen.i32), this.module.i32.const(1))
+                        ),
+                        this.module.br(continueLabel)
+                    ])
+                )
+            ])
+        ]);
+    }
+
+    _compileFor(node) {
+        if (node.isParallelRequested || node.isParallel) {
+            const parallelLoopId = this._tempCounter++;
+            const captures = [];
+            let currentOffset = 0;
+
+            const loopVarName = node.init?.name || node.init?.target?.name || 'k';
+
+            if (this.currentLocals) {
+                for (const [name, info] of this.currentLocals.entries()) {
+                    if (name === loopVarName) continue;
+
+                    let size = 4;
+                    if (info.type === binaryen.i64 || info.type === binaryen.f64) {
+                        size = 8;
+                    }
+                    captures.push({
+                        name,
+                        type: info.type,
+                        offset: currentOffset,
+                        size
+                    });
+                    currentOffset += size;
+                }
+            }
+
+            const contextSize = currentOffset;
+            const contextIdx = this._addLocal(`$parallel_ctx_${parallelLoopId}`, binaryen.i32);
+
+            const instExprs = [];
+
+            instExprs.push(
+                this.module.local.set(contextIdx, this.module.global.get('__hp', binaryen.i32))
+            );
+            instExprs.push(
+                this.module.global.set('__hp',
+                    this.module.i32.add(
+                        this.module.global.get('__hp', binaryen.i32),
+                        this.module.i32.const(contextSize > 0 ? contextSize : 4)
+                    )
+                )
+            );
+
+            for (const c of captures) {
+                const parentLocalIdx = this._getLocal(c.name);
+                if (parentLocalIdx !== undefined) {
+                    instExprs.push(
+                        this._storeField(
+                            c.offset,
+                            c.size,
+                            this.module.local.get(contextIdx, binaryen.i32),
+                            this.module.local.get(parentLocalIdx, c.type)
+                        )
+                    );
+                }
+            }
+
+            const savedLocals = this.currentLocals;
+            const savedLocalsList = this.localsList;
+            const savedLocalCounter = this.localCounter;
+
+            this.currentLocals = new Map();
+            this.localsList = [binaryen.i32, binaryen.i32];
+            this.localCounter = 2;
+
+            const captureLocals = new Map();
+            for (const c of captures) {
+                const helperLocalIdx = this._addLocal(c.name, c.type);
+                captureLocals.set(c.name, helperLocalIdx);
+            }
+
+            const loadExprs = [];
+            for (const c of captures) {
+                const helperLocalIdx = captureLocals.get(c.name);
+                let typeStr = 'i32';
+                if (c.type === binaryen.f32) typeStr = 'f32';
+                else if (c.type === binaryen.f64) typeStr = 'f64';
+                else if (c.type === binaryen.i64) typeStr = 'i64';
+
+                loadExprs.push(
+                    this.module.local.set(helperLocalIdx,
+                        this._loadField(
+                            c.offset,
+                            c.size,
+                            this.module.local.get(0, binaryen.i32),
+                            typeStr
+                        )
+                    )
+                );
+            }
+
+            this.currentLocals.set(loopVarName, { idx: 1, type: binaryen.i32 });
+
+            const loopBodyExprs = [];
+            for (const s of (node.body || [])) {
+                const e = this._compileStatement(s);
+                if (e) loopBodyExprs.push(e);
+            }
+
+            const helperBody = this.module.block(null, [
+                ...loadExprs,
+                ...loopBodyExprs
+            ]);
+
+            const funcName = `_parallel_loop_${parallelLoopId}`;
+            this.module.addFunction(
+                funcName,
+                binaryen.createType([binaryen.i32, binaryen.i32]),
+                binaryen.none,
+                this.localsList.slice(2),
+                helperBody
+            );
+            this.module.addFunctionExport(funcName, funcName);
+
+            this.currentLocals = savedLocals;
+            this.localsList = savedLocalsList;
+            this.localCounter = savedLocalCounter;
+
+            const startExpr = node.init
+                ? this._compileExpression(node.init.value || node.init.target?.value || node.init)
+                : this.module.i32.const(0);
+
+            let endExpr = node.test
+                ? this._compileExpression(node.test.right || node.test)
+                : this.module.i32.const(1);
+            if (node.test && node.test.operator === '<=') {
+                endExpr = this.module.i32.add(endExpr, this.module.i32.const(1));
+            }
+
+            instExprs.push(
+                this.module.call('horizon_rt.parallel_for', [
+                    startExpr,
+                    endExpr,
+                    this.module.i32.const(parallelLoopId),
+                    this.module.local.get(contextIdx, binaryen.i32)
+                ], binaryen.none)
+            );
+
+            return this.module.block(null, instExprs);
+        }
+
+        const loopId = this._tempCounter++;
+        const breakLabel = `for_break_${loopId}`;
+        const continueLabel = `for_continue_${loopId}`;
+
+        const bodyExprs = [];
+
+        if (node.init) {
+            const initExpr = this._compileStatement(node.init);
+            if (initExpr) bodyExprs.push(initExpr);
+        }
+
+        this.loopStack.push({ breakLabel, continueLabel });
+        const loopBody = [];
+        for (const s of (node.body || [])) {
+            const e = this._compileStatement(s);
+            if (e) loopBody.push(e);
+        }
+
+        if (node.update) {
+            const updateExpr = this._compileStatement(node.update);
+            if (updateExpr) loopBody.push(updateExpr);
+        }
+        this.loopStack.pop();
+
+        const condition = node.test ? this._compileExpression(node.test) : null;
+        const breakCheck = condition
+            ? this.module.br(breakLabel, this.module.i32.eqz(condition))
+            : this.module.nop();
+
+        bodyExprs.push(
+            this.module.block(breakLabel, [
+                this.module.loop(continueLabel,
+                    this.module.block(null, [
+                        breakCheck,
+                        ...loopBody,
+                        this.module.br(continueLabel),
+                    ])
+                )
+            ])
+        );
+
+        return this.module.block(null, bodyExprs);
+    }
+
+    _compileForIn(node) {
+        const loopId = this._tempCounter++;
+        const breakLabel = `for_break_${loopId}`;
+        const continueLabel = `for_continue_${loopId}`;
+
+        const bodyExprs = [];
+
+        // 1. Evaluate iterable and store list handle in a local
+        const iterExpr = this._compileExpression(node.iterable);
+        const iterLocal = this._addLocal(`$for_in_iter_${loopId}`, binaryen.i32);
+        bodyExprs.push(this.module.local.set(iterLocal, iterExpr || this.module.i32.const(0)));
+
+        // 2. Initialize index variable to 0
+        const idxLocal = this._addLocal(`$for_in_idx_${loopId}`, binaryen.i32);
+        bodyExprs.push(this.module.local.set(idxLocal, this.module.i32.const(0)));
+
+        // 3. Get the list length and store in a local
+        const lenLocal = this._addLocal(`$for_in_len_${loopId}`, binaryen.i32);
+        bodyExprs.push(
+            this.module.local.set(
+                lenLocal,
+                this.module.call(
+                    'horizon_collections.list_len',
+                    [this.module.local.get(iterLocal, binaryen.i32)],
+                    binaryen.i32
+                )
+            )
+        );
+
+        // 4. Declare the loop variable (element) with shadowing support
+        const savedLocalEntry = this.currentLocals ? this.currentLocals.get(node.id) : null;
+        const varIdx = this._addLocal(node.id, binaryen.i32);
+
+        // Track in varTypeMap
+        let elemType = 'auto';
+        const iterType = this._inferType(node.iterable);
+        if (iterType && iterType.startsWith('[') && iterType.endsWith(']')) {
+            elemType = iterType.slice(1, -1);
+        }
+        const varTypeKey = this.currentUnitName && this.currentMethodName
+            ? `${this.currentUnitName}.${this.currentMethodName}.${node.id}`
+            : (this.currentUnitName ? `${this.currentUnitName}.${node.id}` : node.id);
+        const savedVarType = this.varTypeMap.get(varTypeKey);
+        this.varTypeMap.set(varTypeKey, elemType);
+
+        // 5. Build loop body
+        const loopBody = [];
+
+        // Fetch element at current index: elem = list_get(iter, idx)
+        const elemExpr = this.module.call(
+            'horizon_collections.list_get',
+            [
+                this.module.local.get(iterLocal, binaryen.i32),
+                this.module.local.get(idxLocal, binaryen.i32)
+            ],
+            binaryen.i32
+        );
+        loopBody.push(this.module.local.set(varIdx, elemExpr));
+
+        // Compile all statements in the body
+        this.loopStack.push({ breakLabel, continueLabel });
+        for (const s of (node.body || [])) {
+            const e = this._compileStatement(s);
+            if (e) loopBody.push(e);
+        }
+        this.loopStack.pop();
+
+        // Increment loop index: idx = idx + 1
+        loopBody.push(
+            this.module.local.set(
+                idxLocal,
+                this.module.i32.add(
+                    this.module.local.get(idxLocal, binaryen.i32),
+                    this.module.i32.const(1)
+                )
+            )
+        );
+
+        // Restore outer variable scope
+        if (this.currentLocals) {
+            if (savedLocalEntry) {
+                this.currentLocals.set(node.id, savedLocalEntry);
+            } else {
+                this.currentLocals.delete(node.id);
+            }
+        }
+        if (savedVarType !== undefined) {
+            this.varTypeMap.set(varTypeKey, savedVarType);
+        } else {
+            this.varTypeMap.delete(varTypeKey);
+        }
+
+        // 6. Build loop condition: idx < len
+        const condition = this.module.i32.lt_s(
+            this.module.local.get(idxLocal, binaryen.i32),
+            this.module.local.get(lenLocal, binaryen.i32)
+        );
+        const breakCheck = this.module.br(breakLabel, this.module.i32.eqz(condition));
+
+        // Assemble into Binaryen loop
+        bodyExprs.push(
+            this.module.block(breakLabel, [
+                this.module.loop(continueLabel,
+                    this.module.block(null, [
+                        breakCheck,
+                        ...loopBody,
+                        this.module.br(continueLabel),
+                    ])
+                )
+            ])
+        );
+
+        return this.module.block(null, bodyExprs);
+    }
+
+    _compileLoop(node) {
+        this.loopStack.push({ breakLabel: 'loop_break', continueLabel: 'loop_continue' });
+        const bodyExprs = [];
+        for (const s of (node.body || [])) {
+            const e = this._compileStatement(s);
+            if (e) bodyExprs.push(e);
+        }
+        this.loopStack.pop();
+
+        return this.module.block('loop_break', [
+            this.module.loop('loop_continue',
+                this.module.block(null, [
+                    ...bodyExprs,
+                    this.module.br('loop_continue'),
+                ])
+            )
+        ]);
+    }
+
+    _compileReturn(node) {
+        if (node.argument) {
+            const val = this._compileExpression(node.argument);
+            return this.module.return(val);
+        }
+        return this.module.return();
+    }
+
+    // ─── Type Mapping ────────────────────────────────────────────
+
+    _horizonTypeToWasm(t) {
+        if (!t) return 'void';
+        let name = typeof t === 'string' ? t : (t.name || t.type || '');
+        if (name.startsWith('inlet ')) {
+            name = name.slice(6);
+        } else if (name.startsWith('outlet ')) {
+            name = name.slice(7);
+        }
+        switch (name) {
+            case 'i32': return 'i32';
+            case 'i64': return 'i64';
+            case 'f32': return 'f32';
+            case 'f64': return 'f64';
+            case 'int32': case 'int': case 'Int32': case 'uint32': case 'Uint32': return 'i32';
+            case 'int64': case 'Int64': case 'uint64': case 'Uint64': return 'i64';
+            case 'float32': case 'float': case 'Float32': return 'f32';
+            case 'float64': case 'double': return 'f64';
+            case 'bool': case 'Bool': return 'i32';
+            case 'string': case 'String': return 'string';
+            case 'void': case 'Void': return 'void';
+            case 'Future': return 'i32'; // Future<T> holds a task id (i32 handle)
+            default:
+                // Handle generic types like Future<void> by checking the base name
+                if (name.startsWith('Future')) return 'i32';
+                return 'i32'; // pointers for units/structs
+        }
+    }
+
+    _horizonTypeToBinaryen(t) {
+        const wt = this._horizonTypeToWasm(t);
+        switch (wt) {
+            case 'i32': case 'string': case 'ptr': return binaryen.i32;
+            case 'i64': return binaryen.i64;
+            case 'f32': return binaryen.f32;
+            case 'f64': return binaryen.f64;
+            case 'void': return binaryen.none;
+            default: return binaryen.i32;
+        }
+    }
+
+    // ─── Local Variable Management ───────────────────────────────
+
+    _addLocal(name, type) {
+        const idx = this.localCounter++;
+        if (this.currentLocals) {
+            this.currentLocals.set(name, { idx, type });
+        }
+        if (this.localsList) {
+            this.localsList[idx] = type;
+        }
+        return idx;
+    }
+
+    _getLocal(name) {
+        if (!this.currentLocals) return undefined;
+        const entry = this.currentLocals.get(name);
+        return entry ? entry.idx : undefined;
+    }
+
+    // ─── Behavior / Coroutine Codegen ─────────────────────────────
+
+    _compileBehavior(unitName, behaviorNode, leafName) {
+        const funcName = `${unitName}.behavior_${leafName}`;
+
+        this.currentLocals = new Map();
+        this.localCounter = 0;
+        this.localsList = [];
+        this.currentMethodName = `behavior_${leafName}`;
+        this.currentUnitName = unitName;
+
+        // Add standard parameters: this, pc_param
+        const thisIdx = this._addLocal('this', binaryen.i32);
+        const pcParamIdx = this._addLocal('pc_param', binaryen.i32);
+
+        // Add local mutable pc variable
+        const pcIdx = this._addLocal('pc', binaryen.i32);
+
+        // We'll collect all compiled state/segment blocks here
+        this.pcCounter = 0;
+        this.statePcs = new Map();
+        this.segments = []; // Array of { startPc, exprs }
+
+        // Recursively collect all NamedBlockDeclarations with inherited transitions
+        const allStateEntries = [];
+        const collectStates = (stmts, parentPath, inheritedTransitions) => {
+            for (const s of (stmts || [])) {
+                if (s.type !== 'NamedBlockDeclaration') continue;
+                const dotPath = parentPath ? `${parentPath}.${s.name}` : s.name;
+                const combinedTransitions = [...inheritedTransitions, ...(s.transitions || [])];
+                const entry = { node: s, dotPath, transitions: combinedTransitions };
+                allStateEntries.push(entry);
+                collectStates(s.body, dotPath, combinedTransitions);
+            }
+        };
+        collectStates(behaviorNode.body, '', behaviorNode.transitions || []);
+
+        allStateEntries.forEach((entry, index) => {
+            const pcVal = 10 * (index + 1);
+            const b = entry.node;
+            this.statePcs.set(b.name, pcVal);
+            this.statePcs.set('parent.' + b.name, pcVal);
+            this.statePcs.set(entry.dotPath, pcVal);
+            if (b.fullStateName) this.statePcs.set(b.fullStateName, pcVal);
+        });
+
+        // Initialize pc mutable local: pc = pc_param
+        const preambleExprs = [
+            this.module.local.set(pcIdx, this.module.local.get(pcParamIdx, binaryen.i32))
+        ];
+
+        // Group the body statements by states/segments
+        const nonBlockStatements = behaviorNode.body.filter(s =>
+            s.type !== 'NamedBlockDeclaration' && s.type !== 'StateHookDeclaration' && s.type !== 'EntryDeclaration' && s.type !== 'ExitDeclaration'
+        );
+        
+        // Compile non-block statements starting at PC = 0
+        this.activeSegmentExprs = [];
+        this.activeSegmentStartPc = 0;
+        
+        this._compileBehaviorStatementsList(nonBlockStatements, pcIdx, funcName);
+
+        // If PC=0 falls through without explicit goto and there are states, enter first state
+        if (allStateEntries.length > 0 && nonBlockStatements.length === 0) {
+            const firstPc = this.statePcs.get(allStateEntries[0].dotPath);
+            this.activeSegmentExprs.push(this.module.local.set(pcIdx, this.module.i32.const(firstPc)));
+            this.activeSegmentExprs.push(this.module.br('machine_loop'));
+        }
+        
+        // If we still have an active segment, close it
+        if (this.activeSegmentExprs.length > 0 || this.activeSegmentStartPc === 0) {
+            this.segments.push({
+                startPc: this.activeSegmentStartPc,
+                exprs: [...this.activeSegmentExprs]
+            });
+        }
+
+        const emitWasmTransitionChecks = (entry, targetPcIdx) => {
+            for (const tr of entry.transitions) {
+                const targetPc = this.statePcs.get(tr.resolvedStateName) ?? this.statePcs.get(tr.target);
+                if (targetPc === undefined) continue;
+                const condExpr = this._compileExpression(tr.condition);
+                const jumpExprs = [];
+                for (const h of (entry.node.onExitHooks || [])) {
+                    for (const hs of (h.body || [])) {
+                        const he = this._compileStatement(hs);
+                        if (he !== null) jumpExprs.push(he);
+                    }
+                }
+                jumpExprs.push(this.module.local.set(targetPcIdx, this.module.i32.const(targetPc)));
+                jumpExprs.push(this.module.br('machine_loop'));
+                this.activeSegmentExprs.push(this.module.if(condExpr, this.module.block(null, jumpExprs, binaryen.none)));
+            }
+        };
+
+        // Now compile each NamedBlockDeclaration (state)
+        for (const entry of allStateEntries) {
+            const b = entry.node;
+            const statePc = this.statePcs.get(entry.dotPath);
+            this.activeSegmentExprs = [];
+            this.activeSegmentStartPc = statePc;
+
+            // Run onEnter hooks for this state
+            for (const h of (b.onEnterHooks || [])) {
+                if (h.paramName && !this.currentLocals.has(h.paramName)) {
+                    const pIdx = this._addLocal(h.paramName, binaryen.i32);
+                    const { offset } = this.memory.addStringConstant(entry.dotPath);
+                    this.activeSegmentExprs.push(this.module.local.set(pIdx, this.module.i32.const(offset)));
+                }
+                for (const hs of (h.body || [])) {
+                    const he = this._compileStatement(hs);
+                    if (he !== null) this.activeSegmentExprs.push(he);
+                }
+            }
+
+            const subStates = (b.body || []).filter(s => s.type === 'NamedBlockDeclaration');
+            const regularBody = (b.body || []).filter(s =>
+                s.type !== 'NamedBlockDeclaration' && s.type !== 'StateHookDeclaration' && s.type !== 'EntryDeclaration' && s.type !== 'ExitDeclaration'
+            );
+
+            emitWasmTransitionChecks(entry, pcIdx);
+            this._compileBehaviorStatementsList(regularBody, pcIdx, funcName);
+
+            if (subStates.length > 0) {
+                const firstChildPc = this.statePcs.get(`${entry.dotPath}.${subStates[0].name}`);
+                if (firstChildPc !== undefined) {
+                    this.activeSegmentExprs.push(this.module.local.set(pcIdx, this.module.i32.const(firstChildPc)));
+                    this.activeSegmentExprs.push(this.module.br('machine_loop'));
+                }
+            } else if (entry.transitions.length > 0) {
+                emitWasmTransitionChecks(entry, pcIdx);
+                // Cooperative yield and re-check transitions
+                this.activeSegmentExprs.push(
+                    this.module.call('horizon_rt.schedule_delay', [this.module.f32.const(0.016)], binaryen.i32)
+                );
+                this.activeSegmentExprs.push(this.module.drop(this.activeSegmentExprs.pop()));
+                this.activeSegmentExprs.push(this.module.return(this.module.i32.const(statePc)));
+            }
+
+            // Close the state segment
+            this.segments.push({
+                startPc: this.activeSegmentStartPc,
+                exprs: [...this.activeSegmentExprs]
+            });
+        }
+
+        // Now build the main loop that executes the state machine
+        const loopExprs = [];
+
+        // Build the switch-case (if-else chain) inside the loop
+        for (const seg of this.segments) {
+            const cond = this.module.i32.eq(
+                this.module.local.get(pcIdx, binaryen.i32),
+                this.module.i32.const(seg.startPc)
+            );
+            
+            // Build the block for this segment
+            const segBlock = this.module.block(null, seg.exprs, binaryen.none);
+            
+            loopExprs.push(
+                this.module.if(cond, segBlock)
+            );
+        }
+
+        // If no segment matches, default to returning -1 (completed)
+        loopExprs.push(this.module.return(this.module.i32.const(-1)));
+
+        // Wrap the loop expressions inside a loop
+        const loopBody = this.module.loop('machine_loop', this.module.block(null, loopExprs));
+
+        // Preamble + Loop
+        const fullBodyExprs = [...preambleExprs, loopBody];
+        const bodyBlock = this.module.block(null, fullBodyExprs);
+
+        // Register the function
+        const additionalLocals = this.localsList.slice(2);
+
+        this.module.addFunction(
+            funcName,
+            binaryen.createType([binaryen.i32, binaryen.i32]),
+            binaryen.i32,
+            additionalLocals,
+            bodyBlock
+        );
+
+        // Export the behavior function so the host scheduler can find and run it
+        this.module.addFunctionExport(funcName, funcName);
+
+        this.currentLocals = null;
+        this.currentMethodName = null;
+        this.currentUnitName = null;
+    }
+
+    _compileBehaviorStatementsList(statements, pcIdx, funcName) {
+        for (const stmt of statements) {
+            if (stmt.type === 'AwaitExpression') {
+                const delayExpr = stmt.expression; // e.g. Async.delay(time) or Beep(time, freq)
+                
+                let isDelay = false;
+                if (delayExpr.type === 'FunctionCall') {
+                    let calleeName = '';
+                    if (delayExpr.callee.type === 'Identifier') {
+                        calleeName = delayExpr.callee.name;
+                    } else if (delayExpr.callee.type === 'MemberAccess') {
+                        calleeName = this._flattenMemberAccess(delayExpr.callee);
+                    }
+                    if (calleeName === 'delay' || calleeName.endsWith('.delay')) {
+                        isDelay = true;
+                    }
+                }
+
+                if (isDelay) {
+                    // Yield Point: compile Async.delay(...) which now maps to
+                    // horizon_rt.schedule_delay(...) returning the task id (i32).
+                    // The runtime's schedule_delay sets self.currentDelayTaskId so
+                    // the scheduler can park this task after we return the resume PC.
+                    const delayCall = this._compileExpression(delayExpr);
+
+                    // Allocate next resume PC
+                    const resumePc = ++this.pcCounter;
+
+                    // Emit: schedule_delay(...); return resumePc
+                    if (delayCall) {
+                        this.activeSegmentExprs.push(this.module.drop(delayCall));
+                    }
+                    this.activeSegmentExprs.push(
+                        this.module.return(this.module.i32.const(resumePc))
+                    );
+
+                    // Close current segment and start a new one at resumePc
+                    this.segments.push({
+                        startPc: this.activeSegmentStartPc,
+                        exprs: [...this.activeSegmentExprs]
+                    });
+
+                    this.activeSegmentExprs = [];
+                    this.activeSegmentStartPc = resumePc;
+                } else if (delayExpr.type === 'Identifier' || (delayExpr.type === 'MemberAccess')) {
+                    // Awaiting a stored Future variable: .= f
+                    // The variable holds a task id (i32) returned from a previous schedule_delay.
+                    // Emit: await_task(f) so the scheduler parks us until that task id completes.
+                    const taskIdExpr = this._compileExpression(delayExpr);
+                    if (taskIdExpr) {
+                        const awaitCall = this.module.call('horizon_rt.await_task', [taskIdExpr], binaryen.none);
+                        const resumePc = ++this.pcCounter;
+
+                        this.activeSegmentExprs.push(awaitCall);
+                        this.activeSegmentExprs.push(
+                            this.module.return(this.module.i32.const(resumePc))
+                        );
+
+                        this.segments.push({
+                            startPc: this.activeSegmentStartPc,
+                            exprs: [...this.activeSegmentExprs]
+                        });
+                        this.activeSegmentExprs = [];
+                        this.activeSegmentStartPc = resumePc;
+                    }
+                } else {
+                    // Custom non-delay await (e.g. await SomeFFICall(...)): compile the
+                    // underlying expression synchronously. No yield point needed.
+                    const expr = this._compileExpression(delayExpr);
+                    if (expr) {
+                        const exprType = binaryen.getExpressionType(expr);
+                        if (exprType !== binaryen.none) {
+                            this.activeSegmentExprs.push(this.module.drop(expr));
+                        } else {
+                            this.activeSegmentExprs.push(expr);
+                        }
+                    }
+                }
+                
+            } else if (stmt.type === 'GotoStatement') {
+                const targetPc = this.statePcs.get(stmt.target);
+                if (targetPc !== undefined) {
+                    // Update PC and branch to top of loop
+                    this.activeSegmentExprs.push(
+                        this.module.local.set(pcIdx, this.module.i32.const(targetPc))
+                    );
+                    this.activeSegmentExprs.push(
+                        this.module.br('machine_loop')
+                    );
+                } else {
+                    console.warn(`[WasmEmitter] Unknown goto target: ${stmt.target}`);
+                }
+                // Stop processing further statements in this block as they are unreachable
+                break;
+                
+            } else if (stmt.type === 'LoopStatement') {
+                const loopStartPc = ++this.pcCounter;
+                
+                // Close current segment by jumping into the loop
+                this.activeSegmentExprs.push(
+                    this.module.local.set(pcIdx, this.module.i32.const(loopStartPc))
+                );
+                this.activeSegmentExprs.push(
+                    this.module.br('machine_loop')
+                );
+                this.segments.push({
+                    startPc: this.activeSegmentStartPc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+                
+                // Compile loop body starting at loopStartPc
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = loopStartPc;
+                
+                this._compileBehaviorStatementsList(stmt.body, pcIdx, funcName);
+                
+                // Close loop body segment by looping back to loopStartPc
+                this.activeSegmentExprs.push(
+                    this.module.local.set(pcIdx, this.module.i32.const(loopStartPc))
+                );
+                this.activeSegmentExprs.push(
+                    this.module.br('machine_loop')
+                );
+                this.segments.push({
+                    startPc: this.activeSegmentStartPc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+                
+                // Set up the segment for any statements after the loop
+                const loopEndPc = ++this.pcCounter;
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = loopEndPc;
+
+            } else if (stmt.type === 'IfStatement') {
+                const thenPc = ++this.pcCounter;
+                const elsePc = stmt.alternate ? ++this.pcCounter : null;
+                const endPc = ++this.pcCounter;
+
+                // 1. Compile condition
+                const condition = this._compileExpression(stmt.test);
+                
+                // 2. Branch: if condition is true, jump to thenPc, else jump to elsePc/endPc
+                const targetPc = elsePc !== null ? elsePc : endPc;
+                
+                this.activeSegmentExprs.push(
+                    this.module.if(
+                        condition,
+                        this.module.block(null, [
+                            this.module.local.set(pcIdx, this.module.i32.const(thenPc)),
+                            this.module.br('machine_loop')
+                        ]),
+                        this.module.block(null, [
+                            this.module.local.set(pcIdx, this.module.i32.const(targetPc)),
+                            this.module.br('machine_loop')
+                        ])
+                    )
+                );
+
+                // Close current segment and push it
+                this.segments.push({
+                    startPc: this.activeSegmentStartPc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+
+                // 3. Compile consequent (then branch) starting at thenPc
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = thenPc;
+                
+                const thenStmts = Array.isArray(stmt.consequent) ? stmt.consequent : [stmt.consequent];
+                this._compileBehaviorStatementsList(thenStmts, pcIdx, funcName);
+                
+                // End of then branch: jump to endPc
+                this.activeSegmentExprs.push(
+                    this.module.local.set(pcIdx, this.module.i32.const(endPc))
+                );
+                this.activeSegmentExprs.push(
+                    this.module.br('machine_loop')
+                );
+                this.segments.push({
+                    startPc: this.activeSegmentStartPc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+
+                // 4. Compile alternate (else branch) if it exists, starting at elsePc
+                if (elsePc !== null) {
+                    this.activeSegmentExprs = [];
+                    this.activeSegmentStartPc = elsePc;
+                    
+                    const elseStmts = Array.isArray(stmt.alternate) ? stmt.alternate : [stmt.alternate];
+                    this._compileBehaviorStatementsList(elseStmts, pcIdx, funcName);
+                    
+                    // End of else branch: jump to endPc
+                    this.activeSegmentExprs.push(
+                        this.module.local.set(pcIdx, this.module.i32.const(endPc))
+                    );
+                    this.activeSegmentExprs.push(
+                        this.module.br('machine_loop')
+                    );
+                    this.segments.push({
+                        startPc: this.activeSegmentStartPc,
+                        exprs: [...this.activeSegmentExprs]
+                    });
+                }
+
+                // 5. Continue compiling any statements after the IfStatement at endPc
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = endPc;
+
+            } else if (stmt.type === 'WhileStatement') {
+                const condPc = ++this.pcCounter;
+                const bodyPc = ++this.pcCounter;
+                const endPc = ++this.pcCounter;
+
+                // 1. In current segment, jump to condPc
+                this.activeSegmentExprs.push(
+                    this.module.local.set(pcIdx, this.module.i32.const(condPc))
+                );
+                this.activeSegmentExprs.push(
+                    this.module.br('machine_loop')
+                );
+                this.segments.push({
+                    startPc: this.activeSegmentStartPc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+
+                // 2. Compile condition segment at condPc
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = condPc;
+
+                const condition = this._compileExpression(stmt.test);
+                this.activeSegmentExprs.push(
+                    this.module.if(
+                        condition,
+                        this.module.block(null, [
+                            this.module.local.set(pcIdx, this.module.i32.const(bodyPc)),
+                            this.module.br('machine_loop')
+                        ]),
+                        this.module.block(null, [
+                            this.module.local.set(pcIdx, this.module.i32.const(endPc)),
+                            this.module.br('machine_loop')
+                        ])
+                    )
+                );
+                this.segments.push({
+                    startPc: this.activeSegmentStartPc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+
+                // 3. Compile body segment at bodyPc
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = bodyPc;
+
+                const bodyStmts = Array.isArray(stmt.body) ? stmt.body : [stmt.body];
+                this._compileBehaviorStatementsList(bodyStmts, pcIdx, funcName);
+
+                // At the end of the body, jump back to condPc
+                this.activeSegmentExprs.push(
+                    this.module.local.set(pcIdx, this.module.i32.const(condPc))
+                );
+                this.activeSegmentExprs.push(
+                    this.module.br('machine_loop')
+                );
+                this.segments.push({
+                    startPc: this.activeSegmentStartPc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+
+                // 4. Continue after the loop at endPc
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = endPc;
+
+            } else if (stmt.type === 'NamedBlockDeclaration') {
+                console.warn(`[WasmEmitter] Nested NamedBlockDeclaration inside behavior: ${stmt.name}`);
+                
+            } else {
+                // Regular statement
+                const expr = this._compileStatement(stmt);
+                if (expr !== null) {
+                    this.activeSegmentExprs.push(expr);
+                }
+            }
+        }
+    }
+
+    _getUnitBehaviors(unitNode) {
+        const leafBehaviors = [];
+        const behaviors = unitNode.body.filter(e => e.type === 'BehaviorDeclaration');
+        for (const b of behaviors) {
+            if (b.behaviorType === 'parallel') {
+                for (const child of b.body) {
+                    if (child.type === 'NamedBlockDeclaration') {
+                        leafBehaviors.push(child.name);
+                    }
+                }
+            } else {
+                leafBehaviors.push('main');
+            }
+        }
+        return leafBehaviors;
+    }
+
+    _compileStartBehaviors(unitNode) {
+        const unitName = unitNode.name;
+        const leafBehaviors = this._getUnitBehaviors(unitNode);
+        const otherStmts = unitNode.body.filter(e => 
+            e.type !== 'PropertyDeclaration' &&
+            e.type !== 'ConstructorDeclaration' &&
+            e.type !== 'MethodDeclaration' &&
+            e.type !== 'BehaviorDeclaration' &&
+            e.type !== 'VariableDeclaration' &&
+            e.type !== 'InletDeclaration' &&
+            e.type !== 'OutletDeclaration'
+        );
+
+        if (leafBehaviors.length === 0 && otherStmts.length === 0) return;
+
+        const funcName = `${unitName}._start_behaviors`;
+        
+        this.currentLocals = new Map();
+        this.localCounter = 0;
+        this.localsList = [];
+        this.currentMethodName = '_start_behaviors';
+        this.currentUnitName = unitName;
+
+        const thisIdx = this._addLocal('this', binaryen.i32);
+
+        const exprs = [];
+
+        // 1. Compile unit-level initialization statements
+        for (const stmt of otherStmts) {
+            const expr = this._compileStatement(stmt);
+            if (expr !== null) exprs.push(expr);
+        }
+
+        // 2. Register behaviors
+        for (const leafName of leafBehaviors) {
+            const behaviorFuncName = `${unitName}.behavior_${leafName}`;
+            // Add string constant for the behavior function name so we can pass its pointer
+            const { offset, length } = this.memory.addStringConstant(behaviorFuncName);
+
+            exprs.push(
+                this.module.call('horizon_rt.register_behavior', [
+                    this.module.local.get(thisIdx, binaryen.i32),
+                    this.module.i32.const(offset),
+                    this.module.i32.const(length)
+                ], binaryen.none)
+            );
+        }
+
+        this.module.addFunction(
+            funcName,
+            binaryen.createType([binaryen.i32]),
+            binaryen.none,
+            this.localsList.slice(1),
+            this.module.block(null, exprs)
+        );
+
+        this.currentLocals = null;
+        this.localsList = [];
+        this.currentMethodName = null;
+        this.currentUnitName = null;
+    }
+
+    _compileStringStore(offset, objExpr, strPtrExpr, strValNode) {
+        let lengthExpr = null;
+        if (strValNode && strValNode.type === 'StringLiteral') {
+            const { length } = this.memory.addStringConstant(strValNode.value);
+            lengthExpr = this.module.i32.const(length);
+        } else {
+            const tempLocalIdx = this._addLocal(`$str_store_ptr_${this._tempCounter++}`, binaryen.i32);
+            const objLocalIdx = this._addLocal(`$str_obj_ptr_${this._tempCounter++}`, binaryen.i32);
+            return this.module.block(null, [
+                this.module.local.set(tempLocalIdx, strPtrExpr),
+                this.module.local.set(objLocalIdx, objExpr),
+                this.module.i32.store(offset, 4, this.module.local.get(objLocalIdx, binaryen.i32), this.module.local.get(tempLocalIdx, binaryen.i32)),
+                this.module.i32.store(offset + 4, 4, this.module.local.get(objLocalIdx, binaryen.i32),
+                    this.module.call('__horizon_str_len', [this.module.local.get(tempLocalIdx, binaryen.i32)], binaryen.i32)
+                )
+            ]);
+        }
+
+        const objLocalIdx = this._addLocal(`$str_obj_ptr_${this._tempCounter++}`, binaryen.i32);
+        return this.module.block(null, [
+            this.module.local.set(objLocalIdx, objExpr),
+            this.module.i32.store(offset, 4, this.module.local.get(objLocalIdx, binaryen.i32), strPtrExpr),
+            this.module.i32.store(offset + 4, 4, this.module.local.get(objLocalIdx, binaryen.i32), lengthExpr)
+        ]);
+    }
+
+    _addStringLengthHelper() {
+        const ptr = 0; // parameter index 0
+        const count = 1; // local variable index 1
+
+        const bodyBlock = this.module.block(null, [
+            this.module.if(
+                this.module.i32.eqz(this.module.local.get(ptr, binaryen.i32)),
+                this.module.return(this.module.i32.const(0))
+            ),
+            this.module.loop('len_loop',
+                this.module.block(null, [
+                    this.module.if(
+                        this.module.i32.eq(
+                            this.module.i32.load8_u(0, 1,
+                                this.module.i32.add(
+                                    this.module.local.get(ptr, binaryen.i32),
+                                    this.module.local.get(count, binaryen.i32)
+                                )
+                            ),
+                            this.module.i32.const(0)
+                        ),
+                        this.module.return(this.module.local.get(count, binaryen.i32))
+                    ),
+                    this.module.local.set(count,
+                        this.module.i32.add(
+                            this.module.local.get(count, binaryen.i32),
+                            this.module.i32.const(1)
+                        )
+                    ),
+                    this.module.br('len_loop')
+                ])
+            )
+        ]);
+
+        this.module.addFunction(
+            '__horizon_str_len',
+            binaryen.createType([binaryen.i32]), // param: ptr
+            binaryen.i32,                       // result: length (i32)
+            [binaryen.i32],                      // local: count
+            bodyBlock
+        );
+    }
+
+    _storeField(offset, alignment, ptr, val) {
+        const valType = binaryen.getExpressionType(val);
+        if (valType === binaryen.f32) {
+            return this.module.f32.store(offset, alignment, ptr, val);
+        }
+        if (valType === binaryen.f64) {
+            return this.module.f64.store(offset, alignment, ptr, val);
+        }
+        if (valType === binaryen.i64) {
+            return this.module.i64.store(offset, alignment, ptr, val);
+        }
+        return this.module.i32.store(offset, alignment, ptr, val);
+    }
+
+    _loadField(offset, alignment, ptr, fieldWasmType) {
+        const wt = this._horizonTypeToBinaryen(fieldWasmType);
+        if (wt === binaryen.f32) {
+            return this.module.f32.load(offset, alignment, ptr);
+        }
+        if (wt === binaryen.f64) {
+            return this.module.f64.load(offset, alignment, ptr);
+        }
+        if (wt === binaryen.i64) {
+            return this.module.i64.load(offset, alignment, ptr);
+        }
+        return this.module.i32.load(offset, alignment, ptr);
+    }
+
+    _autoCast(val, targetType) {
+        if (!val) return null;
+        const currentType = binaryen.getExpressionType(val);
+        if (currentType === targetType) return val;
+
+        // If target is f32 and current is i32
+        if (targetType === binaryen.f32 && currentType === binaryen.i32) {
+            return this.module.f32.convert_s.i32(val);
+        }
+        // If target is f64 and current is i32
+        if (targetType === binaryen.f64 && currentType === binaryen.i32) {
+            return this.module.f64.convert_s.i32(val);
+        }
+        // If target is f32 and current is i64
+        if (targetType === binaryen.f32 && currentType === binaryen.i64) {
+            return this.module.f32.convert_s.i64(val);
+        }
+        // If target is f64 and current is i64
+        if (targetType === binaryen.f64 && currentType === binaryen.i64) {
+            return this.module.f64.convert_s.i64(val);
+        }
+        // If target is i32 and current is f32 (truncation)
+        if (targetType === binaryen.i32 && currentType === binaryen.f32) {
+            return this.module.i32.trunc_s.f32(val);
+        }
+        // If target is i32 and current is f64 (truncation)
+        if (targetType === binaryen.i32 && currentType === binaryen.f64) {
+            return this.module.i32.trunc_s.f64(val);
+        }
+        // If target is i64 and current is f32 (truncation)
+        if (targetType === binaryen.i64 && currentType === binaryen.f32) {
+            return this.module.i64.trunc_s.f32(val);
+        }
+        // If target is i64 and current is f64 (truncation)
+        if (targetType === binaryen.i64 && currentType === binaryen.f64) {
+            return this.module.i64.trunc_s.f64(val);
+        }
+        // If target is f64 and current is f32
+        if (targetType === binaryen.f64 && currentType === binaryen.f32) {
+            return this.module.f64.promote(val);
+        }
+        // If target is f32 and current is f64
+        if (targetType === binaryen.f32 && currentType === binaryen.f64) {
+            return this.module.f32.demote(val);
+        }
+        // If target is i64 and current is i32 (extend)
+        if (targetType === binaryen.i64 && currentType === binaryen.i32) {
+            return this.module.i64.extend_s(val);
+        }
+        // If target is i32 and current is i64 (wrap)
+        if (targetType === binaryen.i32 && currentType === binaryen.i64) {
+            return this.module.i32.wrap(val);
+        }
+
+        return val;
+    }
+}

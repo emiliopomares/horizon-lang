@@ -1,0 +1,98 @@
+{
+  "name": "horizon-ml",
+  "namespace": "horizon_ml",
+  "horizonModule": "Horizon.System.ML",
+  "aliases": ["ML"],
+  "library": "onnx_wrapper.so",
+  "hostBridge": "host.cjs",
+  "symbols": {
+    "Model": { 
+      "type": "Unit", 
+      "cppName": "Model",
+      "methods": {
+        "mapInput": { "kind": "method", "signature": "(name: string, outlet: any) -> void" },
+        "mapOutput": { "kind": "method", "depth": 1, "signature": "(name: string, inlet: any) -> void" }
+      }
+    },
+    "FAISS": {
+      "type": "Unit",
+      "cppName": "FAISS",
+      "methods": {
+        "search": { "kind": "method", "signature": "(vector: [float32], callback: (result: string) -> void) -> void" }
+      }
+    },
+    "VisionDetection": { 
+      "type": "Struct", 
+      "cppName": "VisionDetection",
+      "properties": {
+        "label": { "type": "string" },
+        "confidence": { "type": "float" },
+        "x": { "type": "float" },
+        "y": { "type": "float" },
+        "width": { "type": "float" },
+        "height": { "type": "float" },
+        "landmarks": { "type": "[float32]" }
+      },
+      "members": [
+        { "name": "label", "type": "string" },
+        { "name": "confidence", "type": "float" },
+        { "name": "x", "type": "float" },
+        { "name": "y", "type": "float" },
+        { "name": "width", "type": "float" },
+        { "name": "height", "type": "float" },
+        { "name": "landmarks", "type": "[float32]" }
+      ]
+    },
+    "model_create": {
+      "kind": "function",
+      "signature": "(pathPtr: int32) -> int32",
+      "params": ["i32"],
+      "result": ["i32"]
+    },
+    "model_map_input": {
+      "kind": "function",
+      "signature": "(modelId: int32, namePtr: int32, nameLen: int32, outletUnitPtr: int32, outletOffset: int32) -> void",
+      "params": ["i32", "i32", "i32", "i32", "i32"],
+      "result": []
+    },
+    "model_map_output": {
+      "kind": "function",
+      "signature": "(modelId: int32, namePtr: int32, nameLen: int32, inletUnitPtr: int32, inletOffset: int32) -> void",
+      "params": ["i32", "i32", "i32", "i32", "i32"],
+      "result": []
+    },
+    "model_run_inference": {
+      "kind": "function",
+      "signature": "(modelId: int32) -> void",
+      "params": ["i32"],
+      "result": []
+    },
+    "model_free": {
+      "kind": "function",
+      "signature": "(modelId: int32) -> void",
+      "params": ["i32"],
+      "result": []
+    }
+  },
+  "callMappings": {
+    "Model": "horizon_ml.model_create",
+    "Model.mapInput": "horizon_ml.model_map_input",
+    "Model.mapOutput": "horizon_ml.model_map_output",
+    "Model.runInference": "horizon_ml.model_run_inference",
+    "Model.free": "horizon_ml.model_free"
+  },
+  "cpp": {
+    "header": "plugins/horizon-ml/horizon_ml.hpp",
+    "includePaths": [
+      "{projectRoot}/third_party/onnxruntime/include"
+    ],
+    "linkFlags": "-L{projectRoot}/third_party/onnxruntime/lib -lonnxruntime -Wl,-rpath,{projectRoot}/third_party/onnxruntime/lib",
+    "types": {
+      "Model": "Horizon::System::ML::Model*",
+      "VisionDetection": "Horizon::System::ML::VisionDetection",
+      "FAISS": "Horizon::System::ML::FAISS*",
+      "ImageTensorBridge": "Horizon::System::ML::ImageTensorBridge*",
+      "GenericTensorBridge": "Horizon::System::ML::GenericTensorBridge*"
+    }
+  }
+}

@@ -1,14 +1,13 @@
 /**
- * Horizon AST Node Definitions
- * 
+ * Horizon AST Node Definitions (v0.2)
+ *
  * All AST nodes are plain objects with a `type` discriminator field.
- * Factory functions below ensure consistent shape.
  */
 
-// ─── Program ────────────────────────────────────────────────────────
+// ─── Program & Metadata ─────────────────────────────────────────────
 
-function Program(statements, metadata = null) {
-    return { type: 'Program', statements, metadata };
+function Program(statements, metadata = null, catchClauses = []) {
+    return { type: 'Program', statements, metadata, catchClauses };
 }
 
 function MetaDeclaration(entries) {
@@ -17,7 +16,7 @@ function MetaDeclaration(entries) {
 
 // ─── Declarations ───────────────────────────────────────────────────
 
-function VariableDeclaration(name, varType, value, mutable = false, constant = false, visibility = 'public') {
+function VariableDeclaration(name, varType, value, mutable = true, constant = false, visibility = 'public') {
     return { type: 'VariableDeclaration', name, varType, value, mutable, constant, visibility };
 }
 
@@ -34,6 +33,17 @@ const OutletDeclaration = (name, varType, value = null, visibility = 'public') =
     varType,
     value,
     visibility
+});
+
+const FunctionDeclaration = (name, parameters, returnType, body, catchClauses = [], decorators = [], genericParams = []) => ({
+    type: 'FunctionDeclaration',
+    name,
+    parameters,
+    returnType,
+    body,
+    catchClauses,
+    decorators,
+    genericParams
 });
 
 // ─── Assignment ─────────────────────────────────────────────────────
@@ -92,6 +102,14 @@ function FunctionCall(callee, args) {
     return { type: 'FunctionCall', callee, args };
 }
 
+function RequestExpression(object, method, args) {
+    return { type: 'RequestExpression', object, method, args };
+}
+
+function CatchFallbackExpression(tryExpr, fallbackExpr) {
+    return { type: 'CatchFallbackExpression', tryExpr, fallbackExpr };
+}
+
 function AwaitExpression(expression) {
     return { type: 'AwaitExpression', expression };
 }
@@ -112,8 +130,20 @@ function DictLiteral(pairs) {
     return { type: 'DictLiteral', pairs };
 }
 
-function IndexAccess(object, index) {
-    return { type: 'IndexAccess', object, index };
+function AggregateLiteral(items) {
+    return { type: 'AggregateLiteral', items };
+}
+
+function IndexAccess(object, index, wrap = false, indices = null) {
+    return { type: 'IndexAccess', object, index, wrap, indices };
+}
+
+function SliceExpression(object, start, stop, step) {
+    return { type: 'SliceExpression', object, start, stop, step };
+}
+
+function ListAllocExpression(elementType, size) {
+    return { type: 'ListAllocExpression', elementType, size };
 }
 
 // ─── Modules ────────────────────────────────────────────────────────
@@ -123,25 +153,33 @@ function ModuleDeclaration(name) {
 }
 
 function ImportDeclaration(moduleName, imports = null) {
-    // imports: null = import whole module, array = destructured imports
-    // each import item: { name, alias }
     return { type: 'ImportDeclaration', moduleName, imports };
 }
 
-// ─── Units ──────────────────────────────────────────────────────────
+// ─── Structs, Classes, Units & Interfaces ───────────────────────────
 
-const UnitDeclaration = (name, body, baseTypes = [], genericParams = []) => ({
-    type: 'UnitDeclaration',
+const StructDeclaration = (name, members, genericParams = []) => ({
+    type: 'StructDeclaration',
+    name,
+    members,
+    genericParams
+});
+
+const ClassDeclaration = (name, body, baseTypes = [], genericParams = []) => ({
+    type: 'ClassDeclaration',
     name,
     body,
     baseTypes,
     genericParams
 });
 
-const StructDeclaration = (name, members) => ({
-    type: 'StructDeclaration',
+const UnitDeclaration = (name, body, baseTypes = [], genericParams = [], isSingleton = false) => ({
+    type: 'UnitDeclaration',
     name,
-    members
+    body,
+    baseTypes,
+    genericParams,
+    isSingleton
 });
 
 const InterfaceDeclaration = (name, methods) => ({
@@ -150,33 +188,78 @@ const InterfaceDeclaration = (name, methods) => ({
     methods
 });
 
-const MethodDeclaration = (name, parameters, returnType, body, visibility = 'public', isOverride = false) => ({
+const MethodDeclaration = (name, parameters, returnType, body, visibility = 'public', isOverride = false, catchClauses = []) => ({
     type: 'MethodDeclaration',
     name,
     parameters,
     returnType,
     body,
     visibility,
-    isOverride
+    isOverride,
+    catchClauses
 });
 
-const ConstructorDeclaration = (parameters, body) => ({
+const ConstructorDeclaration = (parameters, body, catchClauses = []) => ({
     type: 'ConstructorDeclaration',
     parameters,
-    body
+    body,
+    catchClauses
 });
 
-const BehaviorDeclaration = (behaviorType, body) => ({
+const BehaviorDeclaration = (behaviorType, body, catchClauses = []) => ({
     type: 'BehaviorDeclaration',
     behaviorType, // 'exclusive' or 'parallel'
-    body
+    body,
+    catchClauses
 });
 
-const NamedBlockDeclaration = (name, isExclusive, body) => ({
+const NamedBlockDeclaration = (name, isExclusive, body, regionKind = 'leaf', catchClauses = []) => ({
     type: 'NamedBlockDeclaration',
     name,
     isExclusive,
+    regionKind, // 'exclusive' | 'parallel' | 'leaf'
+    body,
+    catchClauses
+});
+
+const EntryDeclaration = (body) => ({
+    type: 'EntryDeclaration',
     body
+});
+
+const ExitDeclaration = (body) => ({
+    type: 'ExitDeclaration',
+    body
+});
+
+// ─── Error Handling & Lifecycle ─────────────────────────────────────
+
+const CatchClause = (paramName = null, errorType = null, body = []) => ({
+    type: 'CatchClause',
+    paramName,
+    errorType,
+    body
+});
+
+const DoStatement = (body, catchClauses = []) => ({
+    type: 'DoStatement',
+    body,
+    catchClauses
+});
+
+const DeferStatement = (body) => ({
+    type: 'DeferStatement',
+    body // array of statements
+});
+
+const ThrowStatement = (argument) => ({
+    type: 'ThrowStatement',
+    argument
+});
+
+const SuperCallStatement = (args) => ({
+    type: 'SuperCallStatement',
+    args
 });
 
 // ─── Control Flow ───────────────────────────────────────────────────
@@ -237,21 +320,42 @@ const IfStatement = (test, consequent, alternate) => ({
     alternate
 });
 
-const WhileStatement = (test, body) => ({
+const WhileStatement = (test, body, isConcurrent = false) => ({
     type: 'WhileStatement',
     test,
-    body
+    body,
+    isConcurrent
 });
 
-const ForStatement = (init, test, update, body, isParallelRequested = false) => ({
+const ForStatement = (init, test, update, body, isParallelRequested = false, decorators = [], isConcurrent = false) => ({
     type: 'ForStatement',
     init,
     test,
     update,
     body,
     isParallelRequested,
-    isDataIndependent: null // To be filled by SemanticAnalyzer
+    decorators,
+    isDataIndependent: null,
+    isConcurrent
 });
+
+const ForRangeStatement = (id, varType, start, end, inclusive, body, isParallel = false, decorators = [], isConcurrent = false) => ({
+    type: 'ForRangeStatement',
+    id,
+    varType,
+    start,
+    end,
+    inclusive,
+    body,
+    isParallel,
+    decorators,
+    isDataIndependent: null,
+    isConcurrent
+});
+
+function ForInStatement(id, iterable, body, isParallel = false, varType = null, decorators = [], isConcurrent = false) {
+    return { type: 'ForInStatement', id, varType, iterable, body, isParallel, decorators, isDataIndependent: null, isConcurrent };
+}
 
 function NewExpression(callee, args, genericArgs = []) {
     return { type: 'NewExpression', callee, args, genericArgs };
@@ -270,11 +374,6 @@ const GuardGotoStatement = (condition, target) => ({
 const BreakStatement = () => ({ type: 'BreakStatement' });
 const ContinueStatement = () => ({ type: 'ContinueStatement' });
 
-// ─── Export ─────────────────────────────────────────────────────────
-function ForInStatement(id, iterable, body, isParallel = false) {
-    return { type: 'ForInStatement', id, iterable, body, isParallel };
-}
-
 function CharacterLiteral(value) {
     return { type: 'CharacterLiteral', value };
 }
@@ -292,80 +391,92 @@ const FunctionType = (paramTypes, returnType) => ({
     returnType
 });
 
-// ─── Tuples ──────────────────────────────────────────────────────────
+// ─── Tuples & Destructuring ─────────────────────────────────────────
 
-// Tuple type: (int32, string, bool)
 const TupleType = (elements) => ({ type: 'TupleType', elements });
-
-// Tuple literal: (a, b, c)
 const TupleLiteral = (elements) => ({ type: 'TupleLiteral', elements });
+const DestructuringDeclaration = (names, value, mutable = true, types = []) => ({
+    type: 'DestructuringDeclaration',
+    names,
+    types,
+    value,
+    mutable
+});
 
-// Destructuring declaration: let (a, b) = expr
-const DestructuringDeclaration = (names, value, mutable = false) => ({ type: 'DestructuringDeclaration', names, value, mutable });
+// ─── Async Composition ──────────────────────────────────────────────
 
-// ─── Async Composition ───────────────────────────────────────────────
-
-// Async join: .= f1 && f2  →  resolves when ALL complete, returns tuple
 const AsyncJoinExpression = (operands) => ({ type: 'AsyncJoinExpression', operands });
-
-// Async race: .= f1 || f2  →  resolves when ANY completes, returns first result
 const AsyncRaceExpression = (operands) => ({ type: 'AsyncRaceExpression', operands });
-
 
 export {
     Program,
+    MetaDeclaration,
     VariableDeclaration,
+    InletDeclaration,
+    OutletDeclaration,
+    FunctionDeclaration,
     Assignment,
     BinaryExpression,
     UnaryExpression,
+    UpdateExpression,
     IntegerLiteral,
     FloatLiteral,
     StringLiteral,
+    VoidLiteral,
     BooleanLiteral,
     NullLiteral,
     Identifier,
     MemberAccess,
     FunctionCall,
+    RequestExpression,
+    CatchFallbackExpression,
     AwaitExpression,
     AwaitParallelExpression,
     InterpolatedStringLiteral,
+    ListLiteral,
+    DictLiteral,
+    AggregateLiteral,
+    IndexAccess,
+    SliceExpression,
+    ListAllocExpression,
     ModuleDeclaration,
     ImportDeclaration,
+    StructDeclaration,
+    ClassDeclaration,
     UnitDeclaration,
     InterfaceDeclaration,
     MethodDeclaration,
     ConstructorDeclaration,
     BehaviorDeclaration,
     NamedBlockDeclaration,
-    IfStatement,
-    WhileStatement,
-    ForStatement,
-    LoopStatement,
+    EntryDeclaration,
+    ExitDeclaration,
+    CatchClause,
+    DoStatement,
+    DeferStatement,
+    ThrowStatement,
+    SuperCallStatement,
     GotoStatement,
-    ReturnStatement,
-    UpdateExpression,
-    NewExpression,
-    StateAccessExpression,
-    GuardGotoStatement,
-    BreakStatement,
-    ContinueStatement,
-    ListLiteral,
-    DictLiteral,
-    IndexAccess,
-    InletDeclaration,
-    OutletDeclaration,
+    LoopStatement,
     ConnectionStatement,
     OnUpdateStatement,
     NotifyStatement,
     BroadcastStatement,
     RequestStatement,
-    MetaDeclaration,
+    ReturnStatement,
+    IfStatement,
+    WhileStatement,
+    ForStatement,
+    ForRangeStatement,
     ForInStatement,
+    NewExpression,
+    StateAccessExpression,
+    GuardGotoStatement,
+    BreakStatement,
+    ContinueStatement,
     CharacterLiteral,
-    VoidLiteral,
     LambdaExpression,
     FunctionType,
-    StructDeclaration,
     TupleType,
     TupleLiteral,
     DestructuringDeclaration,

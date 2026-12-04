@@ -27,11 +27,11 @@ for FILE in $FILES; do
     echo -n "Testing $BASENAME... "
     
     # Compilation
-    hc -c "$FILE" -o "$TEMP_BIN" > /dev/null 2>&1
+    node src/index.js -c "$FILE" -o "$TEMP_BIN" > /dev/null 2>&1
     
     if [ $? -ne 0 ]; then
         echo -e "${RED}FAILED (Compilation)${NC}"
-        echo "Check errors with: ./hc -c $FILE"
+        echo "Check errors with: node src/index.js -c $FILE"
         exit 1
     fi
     
@@ -52,7 +52,7 @@ for FILE in $FILES; do
     fi
     
     SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
-    rm -f "$TEMP_BIN" out.cpp
+    rm -f "$TEMP_BIN" "${TEMP_BIN}.cpp" out.cpp
 done
 
 echo "--------------------------------"

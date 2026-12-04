@@ -1,0 +1,32 @@
+#meta = {
+    appid = "com.horizon.vault.client",
+    broadcastGroups = ["com.horizon.vault.secure"]
+}
+
+from Horizon.System import IO, Async
+from Horizon.System.Runtime import find
+
+unit VaultServer {
+    +fetch(): string { return "" }
+    +computeSum(a: int32, b: int32): int32 { return 0 }
+    +onHeartbeat(msg: string) {
+        IO.Console.log($"[VaultClient] Broadcast received: {msg}")
+    }
+}
+
+// Allow broker discovery heartbeats to exchange
+.= Async.delay(1.2)
+
+remote: BaseUnit = find("com.horizon.vault.server")
+
+// 1. Canonical compact RPC call with inline catch fallback
+x: string .= remote.^fetch() catch "offline"
+IO.Console.log($"RPC_FETCH={x}")
+
+// 2. Multi-argument RPC call with inline catch fallback
+sum: int32 .= remote.^computeSum(15, 27) catch -1
+IO.Console.log($"RPC_SUM={sum}")
+
+// 3. Non-'+' method must be rejected and fall back cleanly
+secret: string .= remote.^internalSecret() catch "denied"
+IO.Console.log($"RPC_SECRET={secret}")

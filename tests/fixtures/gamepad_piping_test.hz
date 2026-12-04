@@ -1,0 +1,83 @@
+from Horizon.System.IO import Console
+from Horizon.System.Devices.Gamepad import Gamepad, GamepadAxisEvent, GamepadButtonEvent, findGamepads
+from Horizon.System.Piping import Conduit, FanOut, FanIn, SwitchIn, SwitchOut, Gate, SignalEmitter, SignalReceiver
+
+unit ButtonLogger {
+    inlet ev: GamepadButtonEvent
+    lastBtn: int32 = -1
+    hits: int32 = 0
+
+    constructor() {
+        this.ev.onUpdate = (e: GamepadButtonEvent) {
+            this.lastBtn = e.button
+            this.hits = this.hits + 1
+            Console.log($"BTN_PIPE: {e}")
+        }
+    }
+}
+
+unit AxisLogger {
+    inlet ev: GamepadAxisEvent
+    constructor() {
+        this.ev.onUpdate = (e: GamepadAxisEvent) {
+            Console.log($"AXIS_PIPE: {e}")
+        }
+    }
+}
+
+unit TextSink {
+    inlet msg: string
+    constructor() {
+        this.msg.onUpdate = (s: string) {
+            Console.log($"SINK: {s}")
+        }
+    }
+}
+
+// 1. Gamepad discovery & deadzone + reactive piping through Gate & Conduit
+pads: [string] = findGamepads()
+Console.log($"GAMEPADS_FOUND={pads.length}")
+
+gp: Gamepad = new Gamepad(0)
+gp.setDeadzone(0.15)
+
+btnGate: Gate<GamepadButtonEvent> = new Gate<GamepadButtonEvent>(true)
+btnLog: ButtonLogger = new ButtonLogger()
+axisConduit: Conduit<GamepadAxisEvent> = new Conduit<GamepadAxisEvent>()
+axisLog: AxisLogger = new AxisLogger()
+anySig: SignalReceiver = new SignalReceiver()
+
+gp.onButton -> btnGate.input
+btnGate.output -> btnLog.ev
+gp.onAxis -> axisConduit.input
+axisConduit.output -> axisLog.ev
+gp.onAnyButton -> anySig.signal
+
+// Test deadzone filtering (0.05 -> 0.0) and active axis (0.75)
+gp.injectAxis(0, 0.05).injectAxis(0, 0.75)
+Console.log($"AXIS0={gp.getAxis(0)}")
+
+// Test button through open Gate, then closed Gate
+gp.injectButton(0, true)
+btnGate.close()
+gp.injectButton(1, true)
+btnGate.open()
+gp.injectButton(2, false)
+Console.log($"BTN_HITS={btnLog.hits} ANY_SIG={anySig.count()}")
+
+// 2. Test FanIn (N -> 1 merge)
+fanIn: FanIn<string> = new FanIn<string>(2)
+sink: TextSink = new TextSink()
+fanIn.output -> sink.msg
+fanIn.inputs[0] = "from_A"
+fanIn.inputs[1] = "from_B"
+
+// 3. Test SignalEmitter -> SignalReceiver
+emitter: SignalEmitter = new SignalEmitter()
+recv: SignalReceiver = new SignalReceiver()
+emitter.signal -> recv.signal
+emitter.emit()
+emitter.emit()
+Console.log($"SIGNALS: emitted={emitter.count()} received={recv.count()}")
+
+gp.kill()

@@ -1,0 +1,130 @@
+// Horizon.Sound.Synth.FM — Pure Horizon FM Synthesizer & Musical Helpers
+// Portable across C++, WASM, and future native targets.
+
+from Horizon.Math import sin, pow, PI
+
+fn midiToFreq(note: int32): float32 {
+    return 440.0 * pow(2.0, (note - 69.0) / 12.0)
+}
+
+class FMOperator {
+    phase: float32 = 0.0
+    ratio: float32 = 1.0
+    modIndex: float32 = 1.0
+    feedback: float32 = 0.0
+    lastOut: float32 = 0.0
+
+    constructor(ratio: float32 = 1.0, modIndex: float32 = 1.0, feedback: float32 = 0.0) {
+        this.ratio = ratio
+        this.modIndex = modIndex
+        this.feedback = feedback
+    }
+
+    reset() {
+        this.phase = 0.0
+        this.lastOut = 0.0
+    }
+
+    step(baseFreq: float32, phaseMod: float32, sampleRate: float32): float32 {
+        twoPi: float32 = 6.2831853
+        out: float32 = sin(this.phase + phaseMod + this.lastOut * this.feedback)
+        this.lastOut = out
+        this.phase = this.phase + (twoPi * baseFreq * this.ratio) / sampleRate
+        if (this.phase >= twoPi) {
+            this.phase = this.phase - twoPi
+        }
+        return out
+    }
+}
+
+class FMSynth {
+    sampleRate: float32 = 44100.0
+    baseFreq: float32 = 55.0
+    subMix: float32 = 0.45
+    carrier: FMOperator
+    modulator: FMOperator
+    subPhase: float32 = 0.0
+    gate: bool = false
+    env: float32 = 0.0
+    attackRate: float32 = 0.008
+    releaseRate: float32 = 0.0015
+
+    constructor(sampleRate: float32 = 44100.0, ratio: float32 = 2.0, modIndex: float32 = 3.0) {
+        this.sampleRate = sampleRate
+        this.carrier = new FMOperator(1.0, 1.0, 0.08)
+        this.modulator = new FMOperator(ratio, modIndex, 0.35)
+    }
+
+    noteOn(freq: float32) {
+        this.baseFreq = freq
+        this.gate = true
+    }
+
+    noteOnMidi(note: int32) {
+        this.noteOn(midiToFreq(note))
+    }
+
+    noteOff() {
+        this.gate = false
+    }
+
+    setFrequency(freq: float32) {
+        this.baseFreq = freq
+    }
+
+    setRatio(r: float32) {
+        this.modulator.ratio = r
+    }
+
+    setModIndex(idx: float32) {
+        this.modulator.modIndex = idx
+    }
+
+    setFeedback(fb: float32) {
+        this.modulator.feedback = fb
+    }
+
+    setSubMix(mix: float32) {
+        this.subMix = mix
+    }
+
+    setEnvelope(attackRate: float32, releaseRate: float32) {
+        this.attackRate = attackRate
+        this.releaseRate = releaseRate
+    }
+
+    nextSample(): float32 {
+        if (this.gate) {
+            this.env = this.env + this.attackRate
+            if (this.env > 1.0) { this.env = 1.0 }
+        } else {
+            this.env = this.env - this.releaseRate
+            if (this.env < 0.0) { this.env = 0.0 }
+        }
+
+        if (this.env <= 0.0001) {
+            return 0.0
+        }
+
+        modVal: float32 = this.modulator.step(this.baseFreq, 0.0, this.sampleRate)
+        fmOut: float32 = this.carrier.step(this.baseFreq, modVal * this.modulator.modIndex, this.sampleRate)
+
+        twoPi: float32 = 6.2831853
+        subOut: float32 = sin(this.subPhase)
+        this.subPhase = this.subPhase + (twoPi * this.baseFreq) / this.sampleRate
+        if (this.subPhase >= twoPi) {
+            this.subPhase = this.subPhase - twoPi
+        }
+
+        mixed: float32 = fmOut * (1.0 - this.subMix) + subOut * this.subMix
+        return mixed * this.env
+    }
+
+    renderBlock(numSamples: int32): [float32] {
+        buf: [float32] = []
+        for i: int32 in 0..numSamples {
+            buf.append(this.nextSample())
+        }
+        return buf
+    }
+}

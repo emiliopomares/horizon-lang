@@ -1,0 +1,64 @@
+from Horizon.System import IO
+
+class Vector2D {
+    x: float32
+    y: float32
+}
+
+class TrianguloRotado {
+    posicion: Vector2D,
+    rotacion: float32
+}
+
+struct ColorRGB {
+    r: int32
+    g: int32
+    b: int32 = 255
+}
+
+fn describir(t: TrianguloRotado): string {
+    return $"pos=({t.posicion.x},{t.posicion.y}) rot={t.rotacion}"
+}
+
+fn crearOrigen(): Vector2D {
+    return { x = 1, y = 2 }
+}
+
+// 1. Mixed positional + named (= and :) multiline on class
+a: TrianguloRotado = {
+    {
+        x = 20,
+        y = 80
+    },
+    rotacion: 45
+}
+IO.Console.log($"A: {describir(a)}")
+
+// 2. Pure positional nested on class
+b: TrianguloRotado = {
+    {
+        20, 80
+    },
+    45
+}
+IO.Console.log($"B: {describir(b)}")
+
+// 3. Reordered named fields with : and =
+c: TrianguloRotado = {
+    rotacion: 90,
+    posicion: { y = 12, x = 34 }
+}
+IO.Console.log($"C: {describir(c)}")
+
+// 4. Function argument coercion & return coercion
+IO.Console.log($"ARG: {describir({ { 5, 6 }, 180 })}")
+o: Vector2D = crearOrigen()
+IO.Console.log($"RET: ({o.x},{o.y})")
+
+// 5. Struct value type with default field
+col: ColorRGB = { r = 10, g = 20 }
+IO.Console.log($"COLOR: {col.r},{col.g},{col.b}")
+
+// 6. Regular DictLiteral still works untouched
+d: {string: int32} = { "uno": 1, "dos": 2 }
+IO.Console.log($"DICT: {d["uno"]},{d["dos"]}")

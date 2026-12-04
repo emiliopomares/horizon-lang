@@ -1,0 +1,25 @@
+{
+  "name": "horizon-python-sound",
+  "namespace": "python_sound",
+  "horizonModule": "Horizon.PythonSound",
+  "aliases": ["PythonSound"],
+  "loadByDefault": true,
+  "hostBridge": "host.cjs",
+  "symbols": {
+    "Beep": {
+      "kind": "function",
+      "signature": "(float32, int32) -> Future<void>",
+      "params": ["f32", "i32"],
+      "result": []
+    }
+  },
+  "callMappings": {
+    "PythonSound.Beep": "python_sound.Beep"
+  },
+  "cpp": {
+    "header": "plugins/python-sound/python_sound.hpp",
+    "includePaths": [],
+    "linkFlags": "",
+    "types": {}
+  }
+}

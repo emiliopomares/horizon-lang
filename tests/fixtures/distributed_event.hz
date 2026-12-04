@@ -5,7 +5,7 @@ from Horizon.System import Async
 
 unit Peer {
   
-  onMessage(val:int32) {
+  +onMessage(val:int32) {
     IO.Console.Log($"[Peer {this.uuid}] I got a message: {val}")
   }
 

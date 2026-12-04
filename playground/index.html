@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Horizon Playground — Write &amp; Run Horizon Code in Your Browser</title>
+    <meta name="description" content="Interactive playground for the Horizon programming language. Write, compile to WASM, and execute Horizon code directly in your browser.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="app">
+        <!-- Header -->
+        <header class="header" id="app-header">
+            <div class="header-left">
+                <div class="logo">
+                    <span class="logo-icon">🌅</span>
+                    <span class="logo-text">Horizon</span>
+                    <span class="logo-badge">Playground</span>
+                </div>
+            </div>
+            <div class="header-center">
+                <select id="example-select" class="example-select">
+                    <option value="">— Select Example —</option>
+                    <option value="hello">Hello World</option>
+                    <option value="fibonacci">Fibonacci</option>
+                    <option value="fizzbuzz">FizzBuzz</option>
+                    <option value="variables">Variables &amp; Expressions</option>
+                </select>
+            </div>
+            <div class="header-right">
+                <button id="run-btn" class="btn btn-run">
+                    <span class="btn-icon">▶</span>
+                    <span>Run</span>
+                </button>
+                <button id="clear-btn" class="btn btn-secondary">Clear</button>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- Editor Panel -->
+            <div class="panel editor-panel">
+                <div class="panel-header">
+                    <span class="panel-title">📝 Editor</span>
+                    <span class="panel-badge" id="file-badge">untitled.hz</span>
+                </div>
+                <div class="editor-wrapper">
+                    <div class="line-numbers" id="line-numbers"></div>
+                    <textarea id="code-editor" class="code-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">// Welcome to the Horizon Playground!
+// Write Horizon code here and click Run.
+
+from Horizon.System import IO
+
+a:int32 = 42
+b:int32 = 8
+c:int32 = a + b
+
+IO.Console.Log("Hello from Horizon WASM!")
+IO.Console.Log(c)
+</textarea>
+                </div>
+            </div>
+
+            <!-- Output Panel -->
+            <div class="panel output-panel">
+                <div class="panel-header">
+                    <span class="panel-title">📺 Output</span>
+                    <span class="panel-status" id="status-badge">Ready</span>
+                </div>
+                <div class="output-wrapper" id="output-wrapper">
+                    <pre id="output" class="output"></pre>
+                </div>
+            </div>
+        </main>
+
+        <!-- Status Bar -->
+        <footer class="status-bar" id="status-bar">
+            <span id="compile-time">—</span>
+            <span id="wasm-size">—</span>
+            <span class="status-right">Horizon v0.1.0 | WASM Target</span>
+        </footer>
+    </div>
+
+    <script src="playground.js" type="module"></script>
+</body>
+</html>

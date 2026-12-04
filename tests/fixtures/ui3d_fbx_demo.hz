@@ -1,0 +1,143 @@
+#meta = {appid = "com.axioma.ui3d_fbx_demo"}
+from Horizon.UI import Window, StackLayout, Slider, Label
+from Horizon.UI3D import Viewport3D, Scene3D, Camera3D, Light3D, Mesh3D, FBX, Primitives
+from Horizon.System import IO, Math, Env
+
+unit Scene3DDemo {
+    win: Window = new Window("Horizon 3D Viewport + FBX Loader + 2D Slider & Label")
+    root: StackLayout = new StackLayout()
+    scene: Scene3D = new Scene3D()
+    cam: Camera3D = new Camera3D()
+    keyLight: Light3D = new Light3D()
+    rimLight: Light3D = new Light3D()
+    viewport: Viewport3D
+    speedLabel: Label = new Label("Rotation speed: 0.80")
+    speedSlider: Slider = new Slider(0.0, 4.0)
+
+    ship: Mesh3D
+    crystal: Mesh3D
+    floor: Mesh3D
+
+    rotY: float32 = 0.0
+    rotSpeed: float32 = 0.8
+    camAngle: float32 = 0.45
+    camDist: float32 = 5.2
+    wireframe: bool = false
+    wireCooldown: int32 = 0
+
+    constructor() {
+        this.win.setBackground(12, 16, 28)
+
+        this.cam
+            .setPosition(0.0, 2.0, 5.2)
+            .lookAt(0.0, 0.2, 0.0)
+            .setFov(50.0)
+
+        this.keyLight
+            .setPosition(5.0, 8.0, 6.0)
+            .setColor(1.0, 0.96, 0.88)
+            .setIntensity(1.15)
+
+        this.rimLight
+            .setPosition(-6.0, 3.0, -5.0)
+            .setColor(0.45, 0.72, 1.0)
+            .setIntensity(0.85)
+
+        // Load FBX from FBX_PATH env var (defaults to Eames Lounge Chair FBX)
+        fbxPath: string = Env.get("FBX_PATH", "/home/carla-pineapple/Downloads/cgtrader_optimized_Eames_FBX.fbx")
+        this.ship = FBX.load(fbxPath)
+            .normalize(3.2)
+            .setPosition(0.0, 0.4, 0.0)
+            .setColor(0.82, 0.62, 0.45)
+
+        this.crystal = FBX.load("tests/fixtures/resources/models/demo_crystal_ascii.fbx")
+            .setPosition(2.8, 0.8, -0.8)
+            .setScale(0.5, 0.5, 0.5)
+            .setColor(0.35, 0.78, 1.0)
+
+        this.floor = Primitives.plane(8.0)
+            .setPosition(0.0, -1.2, 0.0)
+            .setColor(0.18, 0.22, 0.30)
+
+        this.scene
+            .setBackground(14, 18, 32)
+            .setAmbient(0.24)
+            .setCamera(this.cam)
+            .addLight(this.keyLight)
+            .addLight(this.rimLight)
+            .addMesh(this.floor)
+            .addMesh(this.ship)
+            .addMesh(this.crystal)
+
+        this.viewport = new Viewport3D(scene=this.scene)
+
+        this.speedLabel.setPosition(24, 534).setColor(235, 242, 255)
+        this.speedSlider.setValue(0.8)
+        this.speedSlider.setBounds(20, 550, 320, 30)
+
+        // Coexist Viewport3D + 2D Label + 2D Slider inside the same StackLayout!
+        this.root.add(this.viewport)
+        this.root.add(this.speedLabel)
+        this.root.add(this.speedSlider)
+        this.win.root = this.root
+
+        IO.Console.log($"Loaded Binary FBX model: {this.ship.vertexCount()} verts, {this.ship.triangleCount()} tris")
+        IO.Console.log($"Loaded ASCII FBX crystal: {this.crystal.vertexCount()} verts, {this.crystal.triangleCount()} tris")
+        IO.Console.log("Controls: [A/D] Orbit camera, [W/S] Zoom, [Space] Wireframe, [Slider] Spin speed, [Esc/Q] Quit")
+    }
+
+    +waitUntilFinished() {
+        .= this.waitUntilKilled()
+    }
+
+    behavior {
+        goto running
+
+        running: {
+            loop {
+                if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                    this.kill()
+                    return
+                }
+                if (this.win.isKeyDown("Left") || this.win.isKeyDown("a")) {
+                    this.camAngle = this.camAngle - 0.03
+                }
+                if (this.win.isKeyDown("Right") || this.win.isKeyDown("d")) {
+                    this.camAngle = this.camAngle + 0.03
+                }
+                if (this.win.isKeyDown("Up") || this.win.isKeyDown("w")) {
+                    this.camDist = this.camDist - 0.08
+                    if (this.camDist < 2.5) { this.camDist = 2.5 }
+                }
+                if (this.win.isKeyDown("Down") || this.win.isKeyDown("s")) {
+                    this.camDist = this.camDist + 0.08
+                    if (this.camDist > 14.0) { this.camDist = 14.0 }
+                }
+
+                if (this.wireCooldown > 0) {
+                    this.wireCooldown = this.wireCooldown - 1
+                }
+                if (this.win.isKeyDown("Space") && this.wireCooldown == 0) {
+                    this.wireframe = !this.wireframe
+                    this.viewport.setWireframe(this.wireframe)
+                    this.wireCooldown = 15
+                }
+
+                this.rotSpeed = this.speedSlider.getValue()
+                this.speedLabel.setText($"Rotation speed: {this.rotSpeed} deg/frame")
+
+                this.cam.setPosition(Math.sin(this.camAngle) * this.camDist, 2.0, Math.cos(this.camAngle) * this.camDist)
+                this.rotY = this.rotY + this.rotSpeed
+                this.ship.setRotation(10.0, this.rotY, 0.0)
+                this.crystal.setRotation(0.0, -this.rotY * 1.5, 15.0)
+            }
+        }
+
+        running.afterUpdate() {
+            .= this.win.frameManager.waitNextFrame()
+        }
+    }
+}
+
+demo: Scene3DDemo = new Scene3DDemo()
+.= demo.waitUntilFinished()

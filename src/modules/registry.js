@@ -10,12 +10,17 @@ import { RandomModule }  from './system/random.js';
 import { IdModule }      from './system/id.js';
 import { RuntimeModule } from './system/runtime.js';
 import { DevicesModule } from './system/devices.js';
+import { GamepadModule } from './system/gamepad.js';
 import { TimeModule }    from './system/time.js';
 import { MathModule, LinalgModule } from './system/math.js';
 import { UIModule }      from './ui.js';
 import { module as MLModule } from './system/ml.js';
 import { ImageModule } from './image.js';
 import { UI2DModule } from './system/ui2d.js';
+import { EnvModule } from './system/env.js';
+import { LLMModule } from './llm.js';
+import { ui3dModule } from './ui3d.js';
+import { AudioOutModule } from './system/audio.js';
 
 // ─── Internal store ─────────────────────────────────────────────────
 
@@ -56,6 +61,7 @@ register(RandomModule);
 register(IdModule);
 register(RuntimeModule);
 register(DevicesModule);
+register(GamepadModule);
 register(TimeModule);
 register(MathModule);
 register(LinalgModule);
@@ -63,6 +69,10 @@ register(UIModule);
 register(MLModule);
 register(ImageModule);
 register(UI2DModule);
+register(EnvModule);
+register(LLMModule);
+register(ui3dModule);
+register(AudioOutModule);
 
 
 // ─── Public API ─────────────────────────────────────────────────────
@@ -86,14 +96,26 @@ function isCppNamespace(cppPath) {
         if (mod.cppNamespaces && mod.cppNamespaces.includes(cppPath)) {
             return true;
         }
+        const cppRoot = mod.cppRoot || mod.cppNamespace;
+        if (cppRoot) {
+            if (cppPath === cppRoot) return true;
+            if (mod.symbols && cppPath.startsWith(`${cppRoot}::`)) {
+                const tail = cppPath.slice(cppRoot.length + 2);
+                for (const [key, sym] of Object.entries(mod.symbols)) {
+                    if (sym && sym.type === 'Namespace' && (sym.cppName || key) === tail) {
+                        return true;
+                    }
+                }
+            }
+        }
     }
     return false;
 }
 
 function resolveCppNamespace(shortName) {
     const mod = _modules.get(shortName);
-    if (mod && mod.cppRoot) {
-        return mod.cppRoot;
+    if (mod && (mod.cppRoot || mod.cppNamespace)) {
+        return mod.cppRoot || mod.cppNamespace;
     }
     return null;
 }

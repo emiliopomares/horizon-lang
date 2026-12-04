@@ -20,15 +20,16 @@
 #define SOCKET_PATH "/tmp/horizon_broker.sock"
 
 struct Client {
-    int fd; // -1 indicates a remote client discovered via network!
+    int fd; // -1 indicates a remote client discovered via network
     std::string appId;
     std::string uuid;
     std::vector<std::string> groups;
-    std::chrono::steady_clock::time_point lastSeen; // For remote clients pruning!
+    std::chrono::steady_clock::time_point lastSeen;
 };
 
 std::vector<Client> clients;
 std::mutex clientsMutex;
+std::mutex sendMutex;
 
 std::string brokerUuid;
 int netSock = -1;
@@ -55,19 +56,34 @@ std::string generateUuid() {
     return ss.str();
 }
 
+std::vector<std::string> splitGroups(const std::string& csv) {
+    std::vector<std::string> res;
+    std::stringstream ss(csv);
+    std::string g;
+    while (std::getline(ss, g, ',')) {
+        if (!g.empty()) res.push_back(g);
+    }
+    return res;
+}
+
 struct GroupMatcher {
-    static bool match(const std::string& pattern, const std::string& group) {
-        if (pattern == "*" || group == "*") return true;
-        if (pattern.back() == '*') {
-            std::string prefix = pattern.substr(0, pattern.size() - 1);
-            return group.compare(0, prefix.size(), prefix) == 0;
+    static bool match(const std::string& a, const std::string& b) {
+        if (a.empty() || b.empty()) return false;
+        if (a == "*" || b == "*") return true;
+        if (a.back() == '*') {
+            std::string prefix = a.substr(0, a.size() - 1);
+            if (b.compare(0, prefix.size(), prefix) == 0) return true;
         }
-        return pattern == group;
+        if (b.back() == '*') {
+            std::string prefix = b.substr(0, b.size() - 1);
+            if (a.compare(0, prefix.size(), prefix) == 0) return true;
+        }
+        return a == b;
     }
 
-    static bool matchAny(const std::vector<std::string>& patterns, const std::vector<std::string>& groups) {
-        for (const auto& p : patterns) {
-            for (const auto& g : groups) {
+    static bool matchAny(const std::vector<std::string>& g1, const std::vector<std::string>& g2) {
+        for (const auto& p : g1) {
+            for (const auto& g : g2) {
                 if (match(p, g)) return true;
             }
         }
@@ -77,6 +93,7 @@ struct GroupMatcher {
 
 void sendPacket(int fd, const std::string& data) {
     if (fd < 0) return;
+    std::lock_guard<std::mutex> lock(sendMutex);
     std::string pkt = data + "\n";
     send(fd, pkt.c_str(), pkt.size(), MSG_NOSIGNAL);
 }
@@ -107,6 +124,8 @@ void initNetwork() {
 
     if (bind(netSock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
         perror("[HMB] Network bind failed");
+        close(netSock);
+        netSock = -1;
         return;
     }
 
@@ -125,20 +144,24 @@ void initNetwork() {
 }
 
 void listenNetworkLoop() {
-    char buf[4096];
+    char buf[8192];
     while (true) {
+        if (netSock < 0) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            continue;
+        }
         struct sockaddr_in from;
         socklen_t fromlen = sizeof(from);
         int n = recvfrom(netSock, buf, sizeof(buf) - 1, 0, (struct sockaddr*)&from, &fromlen);
         if (n <= 0) continue;
         buf[n] = '\0';
 
-        std::string pkt(buf);
+        std::string pkt(buf, n);
         size_t pos = pkt.find('\v');
         if (pos == std::string::npos) continue;
 
         std::string senderBrokerUuid = pkt.substr(0, pos);
-        if (senderBrokerUuid == brokerUuid) continue; // Ignore our own loopback packets!
+        if (senderBrokerUuid == brokerUuid) continue;
 
         std::string line = pkt.substr(pos + 1);
         if (line.empty()) continue;
@@ -149,21 +172,15 @@ void listenNetworkLoop() {
         while (std::getline(ss, item, '\v')) {
             parts.push_back(item);
         }
-
         if (parts.empty()) continue;
 
         if (parts[0] == "HEART" && parts.size() >= 4) {
             std::lock_guard<std::mutex> lock(clientsMutex);
             std::string remoteUuid = parts[1];
             std::string remoteAppId = parts[2];
-            std::vector<std::string> remoteGroups;
-            std::stringstream gss(parts[3]);
-            std::string g;
-            while (std::getline(gss, g, ',')) {
-                remoteGroups.push_back(g);
-            }
+            std::vector<std::string> remoteGroups = splitGroups(parts[3]);
 
-            auto it = std::find_if(clients.begin(), clients.end(), [remoteUuid](const Client& c) {
+            auto it = std::find_if(clients.begin(), clients.end(), [&remoteUuid](const Client& c) {
                 return c.uuid == remoteUuid;
             });
 
@@ -181,89 +198,57 @@ void listenNetworkLoop() {
                 std::cout << "[HMB] Discovered Remote App: " << rc.appId << " (" << rc.uuid << ") via network." << std::endl;
             }
 
-            // Forward remote HEART to local matching Unix clients
             for (const auto& localClient : clients) {
-                if (localClient.fd != -1) {
-                    if (GroupMatcher::matchAny(localClient.groups, remoteGroups)) {
-                        sendPacket(localClient.fd, line);
-                    }
+                if (localClient.fd != -1 && GroupMatcher::matchAny(localClient.groups, remoteGroups)) {
+                    sendPacket(localClient.fd, line);
                 }
             }
         } else if (parts[0] == "MSG" && parts.size() >= 5) {
-            std::string unitType = parts[1];
-            std::string method = parts[2];
-            std::string payload = parts[3];
-            std::string group = parts[4];
-
+            std::vector<std::string> senderGroups = splitGroups(parts[4]);
             std::lock_guard<std::mutex> lock(clientsMutex);
             for (const auto& target : clients) {
                 if (target.fd == -1) continue;
-
-                bool match = false;
-                for (const auto& targetGroup : target.groups) {
-                    if (GroupMatcher::match(group, targetGroup)) {
-                        match = true;
-                        break;
-                    }
-                }
-                if (match) {
+                if (GroupMatcher::matchAny(senderGroups, target.groups)) {
                     sendPacket(target.fd, line);
                 }
             }
         } else if (parts[0] == "DIRECT" && parts.size() >= 5) {
             std::string targetAppId = parts[1];
-            std::string method = parts[2];
-            std::string payload = parts[3];
-            std::string group = parts[4];
-
+            std::vector<std::string> senderGroups = splitGroups(parts[4]);
             std::lock_guard<std::mutex> lock(clientsMutex);
             for (const auto& target : clients) {
                 if (target.fd == -1) continue;
-
-                if (target.appId == targetAppId || targetAppId == "*") {
-                    bool match = false;
-                    for (const auto& targetGroup : target.groups) {
-                        if (GroupMatcher::match(group, targetGroup)) {
-                            match = true;
-                            break;
-                        }
-                    }
-                    if (match) {
-                        sendPacket(target.fd, line);
-                    }
+                if ((target.appId == targetAppId || targetAppId == "*") && GroupMatcher::matchAny(senderGroups, target.groups)) {
+                    sendPacket(target.fd, line);
                 }
             }
         } else if (parts[0] == "REQ" && parts.size() >= 7) {
             std::string reqId = parts[1];
             std::string senderUuid = parts[2];
             std::string targetAppId = parts[3];
-            std::string method = parts[4];
-            std::string payload = parts[5];
-            std::string group = parts[6];
+            std::vector<std::string> senderGroups = splitGroups(parts[6]);
 
+            bool foundApp = false;
+            bool matched = false;
             std::lock_guard<std::mutex> lock(clientsMutex);
             for (const auto& target : clients) {
                 if (target.fd == -1) continue;
-
                 if (target.appId == targetAppId) {
-                    bool match = false;
-                    for (const auto& targetGroup : target.groups) {
-                        if (GroupMatcher::match(group, targetGroup)) {
-                            match = true;
-                            break;
-                        }
-                    }
-                    if (match) {
+                    foundApp = true;
+                    if (GroupMatcher::matchAny(senderGroups, target.groups)) {
+                        matched = true;
                         sendPacket(target.fd, line);
                     }
                 }
+            }
+            if (foundApp && !matched) {
+                broadcastNetwork("RESP\v" + reqId + "\v" + senderUuid + "\v\x01" + "ERR:PermissionDenied");
             }
         } else if (parts[0] == "RESP" && parts.size() >= 4) {
             std::string senderUuid = parts[2];
             std::lock_guard<std::mutex> lock(clientsMutex);
             for (const auto& target : clients) {
                 if (target.fd == -1) continue;
-
                 if (target.uuid == senderUuid) {
                     sendPacket(target.fd, line);
                     break;
@@ -280,7 +265,6 @@ void networkHeartbeatLoop() {
             std::lock_guard<std::mutex> lock(clientsMutex);
             auto now = std::chrono::steady_clock::now();
 
-            // 1. Prune expired remote clients
             clients.erase(
                 std::remove_if(clients.begin(), clients.end(), [now](const Client& c) {
                     if (c.fd == -1) {
@@ -295,10 +279,9 @@ void networkHeartbeatLoop() {
                 clients.end()
             );
 
-            // 2. Broadcast local client heartbeats
             for (const auto& client : clients) {
                 if (client.fd != -1) {
-                    std::string gs = "";
+                    std::string gs;
                     for (size_t i = 0; i < client.groups.size(); ++i) {
                         gs += client.groups[i] + (i == client.groups.size() - 1 ? "" : ",");
                     }
@@ -310,9 +293,9 @@ void networkHeartbeatLoop() {
 }
 
 void handleClient(int clientFd) {
-    char buffer[4096];
+    char buffer[8192];
     std::string partial;
-    
+
     std::cout << "[HMB] New client connected on fd " << clientFd << std::endl;
 
     while (true) {
@@ -321,14 +304,12 @@ void handleClient(int clientFd) {
             std::cout << "[HMB] Client disconnected on fd " << clientFd << std::endl;
             break;
         }
-        buffer[n] = '\0';
-        partial += buffer;
+        partial.append(buffer, n);
 
         size_t pos;
         while ((pos = partial.find('\n')) != std::string::npos) {
             std::string line = partial.substr(0, pos);
             partial = partial.substr(pos + 1);
-
             if (line.empty()) continue;
 
             std::vector<std::string> parts;
@@ -337,26 +318,23 @@ void handleClient(int clientFd) {
             while (std::getline(ss, item, '\v')) {
                 parts.push_back(item);
             }
-
             if (parts.empty()) continue;
 
-            if (parts[0] == "REG" && parts.size() >= 4) {
+            if (parts[0] == "REG" && parts.size() >= 3) {
                 std::lock_guard<std::mutex> lock(clientsMutex);
                 std::string uuid = parts[1];
                 std::string appId = parts[2];
-                std::vector<std::string> newGroups;
-                std::stringstream gss(parts[3]);
-                std::string g;
-                while (std::getline(gss, g, ',')) {
-                    newGroups.push_back(g);
-                }
+                std::vector<std::string> newGroups = (parts.size() >= 4) ? splitGroups(parts[3]) : std::vector<std::string>{};
 
                 auto it = std::find_if(clients.begin(), clients.end(), [clientFd](const Client& c) {
                     return c.fd == clientFd;
                 });
 
                 if (it != clients.end()) {
+                    it->uuid = uuid;
+                    it->appId = appId;
                     it->groups = newGroups;
+                    it->lastSeen = std::chrono::steady_clock::now();
                     std::cout << "[HMB] Updated App: " << it->appId << " (" << it->uuid << ") now with " << it->groups.size() << " groups." << std::endl;
                 } else {
                     Client c;
@@ -369,47 +347,34 @@ void handleClient(int clientFd) {
                     std::cout << "[HMB] Registered App: " << c.appId << " (" << c.uuid << ") with " << c.groups.size() << " groups." << std::endl;
                 }
 
-                // Notify peers (local + network)
-                std::string gs = "";
+                std::string gs;
                 for (size_t i = 0; i < newGroups.size(); ++i) {
                     gs += newGroups[i] + (i == newGroups.size() - 1 ? "" : ",");
                 }
-                
-                // Forward HEART locally
+
                 for (const auto& other : clients) {
-                    if (other.uuid != uuid && other.fd != -1) {
+                    if (other.uuid != uuid) {
                         if (GroupMatcher::matchAny(newGroups, other.groups)) {
-                            std::string otherGs = "";
+                            std::string otherGs;
                             for (size_t i = 0; i < other.groups.size(); ++i) {
                                 otherGs += other.groups[i] + (i == other.groups.size() - 1 ? "" : ",");
                             }
                             sendPacket(clientFd, "HEART\v" + other.uuid + "\v" + other.appId + "\v" + otherGs);
-                            sendPacket(other.fd, "HEART\v" + uuid + "\v" + appId + "\v" + gs);
+                            if (other.fd != -1) {
+                                sendPacket(other.fd, "HEART\v" + uuid + "\v" + appId + "\v" + gs);
+                            }
                         }
                     }
                 }
 
-                // Forward HEART to network
                 broadcastNetwork("HEART\v" + uuid + "\v" + appId + "\v" + gs);
 
             } else if (parts[0] == "MSG" && parts.size() >= 5) {
-                std::string unitType = parts[1];
-                std::string method = parts[2];
-                std::string payload = parts[3];
-                std::string group = parts[4];
-
+                std::vector<std::string> senderGroups = splitGroups(parts[4]);
                 std::lock_guard<std::mutex> lock(clientsMutex);
                 for (const auto& target : clients) {
                     if (target.fd == clientFd || target.fd == -1) continue;
-
-                    bool match = false;
-                    for (const auto& targetGroup : target.groups) {
-                        if (GroupMatcher::match(group, targetGroup)) {
-                            match = true;
-                            break;
-                        }
-                    }
-                    if (match) {
+                    if (GroupMatcher::matchAny(senderGroups, target.groups)) {
                         sendPacket(target.fd, line);
                     }
                 }
@@ -417,25 +382,12 @@ void handleClient(int clientFd) {
 
             } else if (parts[0] == "DIRECT" && parts.size() >= 5) {
                 std::string targetAppId = parts[1];
-                std::string method = parts[2];
-                std::string payload = parts[3];
-                std::string group = parts[4];
-
+                std::vector<std::string> senderGroups = splitGroups(parts[4]);
                 std::lock_guard<std::mutex> lock(clientsMutex);
                 for (const auto& target : clients) {
                     if (target.fd == clientFd || target.fd == -1) continue;
-
-                    if (target.appId == targetAppId || targetAppId == "*") {
-                        bool match = false;
-                        for (const auto& targetGroup : target.groups) {
-                            if (GroupMatcher::match(group, targetGroup)) {
-                                match = true;
-                                break;
-                            }
-                        }
-                        if (match) {
-                            sendPacket(target.fd, line);
-                        }
+                    if ((target.appId == targetAppId || targetAppId == "*") && GroupMatcher::matchAny(senderGroups, target.groups)) {
+                        sendPacket(target.fd, line);
                     }
                 }
                 broadcastNetwork(line);
@@ -444,44 +396,54 @@ void handleClient(int clientFd) {
                 std::string reqId = parts[1];
                 std::string senderUuid = parts[2];
                 std::string targetAppId = parts[3];
-                std::string method = parts[4];
-                std::string payload = parts[5];
-                std::string group = parts[6];
+                std::vector<std::string> senderGroups = splitGroups(parts[6]);
 
-                std::lock_guard<std::mutex> lock(clientsMutex);
-                for (const auto& target : clients) {
-                    if (target.fd == clientFd || target.fd == -1) continue;
+                bool foundLocalOrRemote = false;
+                bool matchedAny = false;
+                bool needsNetworkForward = false;
 
-                    if (target.appId == targetAppId) {
-                        bool match = false;
-                        for (const auto& targetGroup : target.groups) {
-                            if (GroupMatcher::match(group, targetGroup)) {
-                                match = true;
-                                break;
+                {
+                    std::lock_guard<std::mutex> lock(clientsMutex);
+                    for (const auto& target : clients) {
+                        if (target.fd == clientFd) continue;
+                        if (target.appId == targetAppId) {
+                            foundLocalOrRemote = true;
+                            if (GroupMatcher::matchAny(senderGroups, target.groups)) {
+                                matchedAny = true;
+                                if (target.fd != -1) {
+                                    sendPacket(target.fd, line);
+                                } else {
+                                    needsNetworkForward = true;
+                                }
                             }
                         }
-                        if (match) {
+                    }
+                }
+
+                if (needsNetworkForward || !foundLocalOrRemote) {
+                    broadcastNetwork(line);
+                }
+                if (foundLocalOrRemote && !matchedAny) {
+                    sendPacket(clientFd, "RESP\v" + reqId + "\v" + senderUuid + "\v\x01" + "ERR:PermissionDenied");
+                }
+
+            } else if (parts[0] == "RESP" && parts.size() >= 4) {
+                std::string senderUuid = parts[2];
+                bool deliveredLocally = false;
+                {
+                    std::lock_guard<std::mutex> lock(clientsMutex);
+                    for (const auto& target : clients) {
+                        if (target.fd == clientFd || target.fd == -1) continue;
+                        if (target.uuid == senderUuid) {
                             sendPacket(target.fd, line);
+                            deliveredLocally = true;
+                            break;
                         }
                     }
                 }
-                broadcastNetwork(line);
-
-            } else if (parts[0] == "RESP" && parts.size() >= 4) {
-                std::string reqId = parts[1];
-                std::string senderUuid = parts[2];
-                std::string response = parts[3];
-
-                std::lock_guard<std::mutex> lock(clientsMutex);
-                for (const auto& target : clients) {
-                    if (target.fd == clientFd || target.fd == -1) continue;
-
-                    if (target.uuid == senderUuid) {
-                        sendPacket(target.fd, line);
-                        break;
-                    }
+                if (!deliveredLocally) {
+                    broadcastNetwork(line);
                 }
-                broadcastNetwork(line);
             }
         }
     }
@@ -517,7 +479,7 @@ int main() {
         return 1;
     }
 
-    if (listen(serverFd, 10) < 0) {
+    if (listen(serverFd, 32) < 0) {
         perror("[HMB] Socket listen failed");
         return 1;
     }
@@ -526,7 +488,6 @@ int main() {
 
     std::cout << "[HMB] Horizon Message Broker local listener running at " << SOCKET_PATH << std::endl;
 
-    // Start background federated threads
     std::thread(listenNetworkLoop).detach();
     std::thread(networkHeartbeatLoop).detach();
 

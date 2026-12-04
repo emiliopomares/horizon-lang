@@ -1,0 +1,92 @@
+#meta = {appid = "com.axioma.fbc_layout_demo"}
+from Horizon.UI import Window, VerticalLayout, HorizontalLayout
+from Horizon.UI2D import Sprite, FrameBufferCanvas
+from Horizon.Math import Math
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit Main {
+    win: Window = new Window("Horizon Multi-Canvas Drawing Sandbox")
+    mainLayout: VerticalLayout = new VerticalLayout()
+    topLayout: HorizontalLayout = new HorizontalLayout()
+    canvas1: FrameBufferCanvas = new FrameBufferCanvas(400, 300)
+    canvas2: FrameBufferCanvas = new FrameBufferCanvas(400, 300)
+    canvasBottom: FrameBufferCanvas = new FrameBufferCanvas(800, 300)
+
+    sprite1: Sprite = new Sprite()
+    sprite2: Sprite = new Sprite()
+
+    behavior {
+        IO.Console.Log("Initializing nested layout tree...")
+        this.win.root = this.mainLayout
+        this.mainLayout.add(this.topLayout)
+        this.mainLayout.add(this.canvasBottom)
+
+        this.topLayout.add(this.canvas1)
+        this.topLayout.add(this.canvas2)
+
+        this.canvas1.add(this.sprite1)
+        this.canvas2.add(this.sprite2)
+
+        let mut theta: float = 0.0
+        let mut count: int32 = 0
+
+        goto animate
+
+        animate: {
+            theta = theta + 0.05
+            count = count + 1
+
+            // Canvas 1: Clear with deep navy/gray (#1a1b26)
+            if (count % 120 == 0) {
+                this.canvas1.clear("#1a1b26")
+            }
+
+            // Draw spinning line patterns on Canvas 1 (accumulates over frames)
+            let x1: float = 200.0 + 150.0 * Math.cos(theta)
+            let y1: float = 150.0 + 100.0 * Math.sin(theta)
+            let x2: float = 200.0 - 150.0 * Math.cos(theta)
+            let y2: float = 150.0 - 100.0 * Math.sin(theta)
+            this.canvas1.drawLine(x1, y1, x2, y2, "#ea580c", 2.0)
+
+            // Draw bouncing/moving floating sprite over Canvas 1
+            this.sprite1.setPosition(x1, y1)
+            this.sprite1.setRotation(theta)
+
+            // Canvas 2: Clear with elegant charcoal (#16161e) every frame
+            this.canvas2.clear("#16161e")
+            let radius: float = 40.0 + 20.0 * Math.sin(theta)
+            this.canvas2.drawCircle(200.0, 150.0, radius, "#38bdf8", 0) // unfilled blue circle
+            this.canvas2.drawCircle(100.0, 80.0, 20.0, "#4ade80", 1) // filled green circle
+            this.canvas2.drawCircle(300.0, 220.0, 25.0, "#a855f7", 1) // filled purple circle
+
+            // Animate sprite 2 on canvas 2
+            let s2x: float = 200.0 + 100.0 * Math.sin(theta * 1.5)
+            let s2y: float = 150.0 + 80.0 * Math.cos(theta * 1.5)
+            this.sprite2.setPosition(s2x, s2y)
+            this.sprite2.setScale(1.5, 1.5)
+
+            // Bottom Canvas: Clear with storm blue (#1f2335)
+            let mut px: float = 0.0
+            this.canvasBottom.clear("#1f2335")
+            while (px < 800.0) {
+                let py: float = 150.0 + 60.0 * Math.sin((px * 0.02) + theta)
+                this.canvasBottom.drawPixel(px, py, "#00ffcc")
+                
+                // Draw vertical connector lines
+                if (count % 2 == 0) {
+                    this.canvasBottom.drawLine(px, 150.0, px, py, "rgba(0, 255, 204, 0.15)", 1.0)
+                }
+                px = px + 8.0
+            }
+
+            await Async.delay(0.016) // ~60 FPS
+            goto parent.animate
+        }
+    }
+}
+
+main: Main = new Main()
+IO.Console.Log("Running FBC Layout Sandbox Animation with Custom clear colors...")
+.= Async.delay(5.0)
+IO.Console.Log("Finished FBC Layout animation successfully!")

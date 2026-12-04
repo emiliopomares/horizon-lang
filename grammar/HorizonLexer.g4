@@ -15,6 +15,7 @@ CONTINUE    : 'continue' ;
 IMPORT      : 'import' ;
 FROM        : 'from' ;
 AS          : 'as' ;
+EXPORT      : 'export' ;
 MODULE      : 'module' ;
 AWAIT       : 'await' ;
 TRUE        : 'true' ;
@@ -23,8 +24,20 @@ NULL_LIT    : 'null' ;
 BEHAVIOR    : 'behavior' ;
 EXCLUSIVE   : 'exclusive' ;
 PARALLEL    : 'parallel' ;
+CONCURRENT  : 'concurrent' ;
+PFOR        : 'pfor' ;
+CFOR        : 'cfor' ;
+CWHILE      : 'cwhile' ;
 GOTO        : 'goto' ;
 NEW         : 'new' ;
+SINGLETON   : 'singleton' ;
+SUPER       : 'super' ;
+DO          : 'do' ;
+CATCH       : 'catch' ;
+DEFER       : 'defer' ;
+THROW       : 'throw' ;
+ENTRY       : 'entry' ;
+EXIT        : 'exit' ;
 
 // ─── Type keywords ─────────────────────────────────────────────────
 INT8        : 'int8' ;
@@ -48,8 +61,10 @@ VOID        : 'void' ;
 AUTO        : 'auto' ;
 FUNCTION    : 'function' ;
 
-// ─── Future keywords (reserved) ────────────────────────────────────
+// ─── Object / Actor / Dataflow keywords ─────────────────────────────
 UNIT        : 'unit' ;
+CLASS       : 'class' ;
+STRUCT      : 'struct' ;
 CONSTRUCTOR : 'constructor' ;
 INTERFACE   : 'interface' ;
 OVERRIDE    : 'override' ;
@@ -57,20 +72,19 @@ LOOP        : 'loop' ;
 FUTURE      : 'Future' ;
 STATE       : 'state' ;
 ON          : 'on' ;
-EMIT        : 'emit' ;
-CHANNEL     : 'channel' ;
-SUBSCRIBE   : 'subscribe' ;
-PUBLISH     : 'publish' ;
-CLASS       : 'class' ;
-STRUCT      : 'struct' ;
 ENUM        : 'enum' ;
 MATCH       : 'match' ;
 IN          : 'in' ;
-INLET       : 'inlet' | 'intlet' ;
+INLET       : 'inlet' ;
 OUTLET      : 'outlet' ;
 META        : 'meta' ;
 
 // ─── Operators ──────────────────────────────────────────────────────
+RANGE_INCL  : '..=' ;
+RANGE_EXCL  : '..' ;
+DOT_CARET   : '.^' ;
+AWAIT_ASSIGN: '.=' ;
+
 PLUS        : '+' ;
 MINUS       : '-' ;
 STAR        : '*' ;
@@ -81,16 +95,15 @@ PLUS_ASSIGN : '+=' ;
 MINUS_ASSIGN: '-=' ;
 STAR_ASSIGN : '*=' ;
 SLASH_ASSIGN: '/=' ;
-AWAIT_ASSIGN: '.=' ;
 
 INCREMENT   : '++' ;
 DECREMENT   : '--' ;
 EQ          : '==' ;
 NEQ         : '!=' ;
-LT          : '<' ;
-GT          : '>' ;
 LTE         : '<=' ;
 GTE         : '>=' ;
+LT          : '<' ;
+GT          : '>' ;
 AND         : '&&' ;
 OR          : '||' ;
 NOT         : '!' ;
@@ -108,14 +121,15 @@ COLON       : ':' ;
 SEMI        : ';' ;
 QUESTION    : '?' ;
 HASH        : '#' ;
+AT          : '@' ;
 ARROW_LEFT  : '<-' ;
 ARROW_RIGHT : '->' ;
 CARET       : '^' ;
-DOT_CARET   : '.^' ;
 
 // ─── Literals ───────────────────────────────────────────────────────
-INTEGER_LIT : DIGIT+ ;
+HEX_LIT     : '0' [xX] [0-9a-fA-F]+ ;
 FLOAT_LIT   : DIGIT+ '.' DIGIT+ ;
+INTEGER_LIT : DIGIT+ ;
 STRING_LIT  : '"' (~["\\\r\n] | '\\' .)* '"' ;
 CHAR_LIT    : '\'' (~['\\\r\n] | '\\' .) '\'' ;
 INTERP_STRING_LIT : '$"' ( ~["{\\\r\n] | '\\' . | '{' ~[}\r\n]* '}' )* '"' ;
@@ -124,13 +138,8 @@ INTERP_STRING_LIT : '$"' ( ~["{\\\r\n] | '\\' . | '{' ~[}\r\n]* '}' )* '"' ;
 IDENT       : LETTER (LETTER | DIGIT)* ;
 
 // ─── Whitespace & newlines ──────────────────────────────────────────
-// Newlines are significant (statement terminators)
 NEWLINE     : ('\r'? '\n' | '\r') ;
-
-// Line continuation: backslash followed by newline is skipped
 LINE_CONT   : '\\' ('\r'? '\n' | '\r') -> skip ;
-
-// Spaces and tabs are skipped (but not newlines)
 WS          : [ \t]+ -> skip ;
 
 // ─── Comments ───────────────────────────────────────────────────────

@@ -1,0 +1,25 @@
+{
+  "name": "horizon-public-ip",
+  "namespace": "horizon_public_ip",
+  "horizonModule": "Horizon.PublicIP",
+  "aliases": ["PublicIP"],
+  "library": "libpublic_ip.so",
+  "hostBridge": "host.cjs",
+  "symbols": {
+    "WhatIsMyIP": {
+      "kind": "function",
+      "signature": "() -> Future<string>",
+      "params": [],
+      "result": ["i32"]
+    }
+  },
+  "callMappings": {
+    "PublicIP.WhatIsMyIP": "horizon_public_ip.WhatIsMyIP"
+  },
+  "cpp": {
+    "header": "plugins/public-ip/public_ip.hpp",
+    "includePaths": [],
+    "linkFlags": "-L{projectRoot}/plugins/public-ip -lpublic_ip -Wl,-rpath,{projectRoot}/plugins/public-ip",
+    "types": {}
+  }
+}

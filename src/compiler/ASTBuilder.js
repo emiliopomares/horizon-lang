@@ -5,13 +5,13 @@ import HorizonParserVisitor from '../parser/HorizonParserVisitor.js';
 import * as AST from './ast.js';
 
 class ASTBuilder extends HorizonParserVisitor {
-    
+
     _attachLoc(node, ctxOrToken) {
         if (!node || !ctxOrToken) return node;
         if (typeof node !== 'object' || Array.isArray(node)) return node;
-        
+
         let line, column;
-        if (ctxOrToken.start) {
+        if (ctxOrToken.start && typeof ctxOrToken.start.line === 'number') {
             line = ctxOrToken.start.line;
             column = ctxOrToken.start.column;
         } else if (ctxOrToken.symbol) {
@@ -37,8 +37,9 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitProgram(ctx) {
         const metadata = ctx.metaBlock() ? this.visit(ctx.metaBlock()) : null;
-        const statements = ctx.statement() ? ctx.statement().map(stmt => this.visit(stmt)) : [];
-        return AST.Program(statements, metadata);
+        const rawStmts = ctx.statement() ? ctx.statement().map(stmt => this.visit(stmt)).filter(Boolean) : [];
+        const { body, catchClauses } = this._foldCatchClauses(rawStmts, true);
+        return AST.Program(body, metadata, catchClauses);
     }
 
     visitMetaBlock(ctx) {
@@ -56,22 +57,63 @@ class ASTBuilder extends HorizonParserVisitor {
         return { key, value };
     }
 
+    visitDecorator(ctx) {
+        return {
+            name: ctx.IDENT().getText(),
+            args: ctx.argumentList() ? this.visit(ctx.argumentList()) : []
+        };
+    }
+
+    // ─── Statements ─────────────────────────────────────────────────────
+
     visitStmtDeclaration(ctx) { return this.visit(ctx.declaration()); }
-    visitStmtInlet(ctx) { return this.visit(ctx.inletDecl()); }
-    visitStmtOutlet(ctx) { return this.visit(ctx.outletDecl()); }
     visitStmtAssignment(ctx) { return this.visit(ctx.assignment()); }
     visitStmtModuleDecl(ctx) { return this.visit(ctx.moduleDecl()); }
     visitStmtImport(ctx) { return this.visit(ctx.importStmt()); }
+    visitStmtFnDecl(ctx) { return this.visit(ctx.fnDecl()); }
+    visitStmtStructDecl(ctx) { return this.visit(ctx.structDecl()); }
+    visitStmtClassDecl(ctx) { return this.visit(ctx.classDecl()); }
     visitStmtUnitDecl(ctx) { return this.visit(ctx.unitDecl()); }
+    visitStmtInterfaceDecl(ctx) { return this.visit(ctx.interfaceDecl()); }
+    visitStmtDo(ctx) { return this.visit(ctx.doStmt()); }
+    visitStmtDefer(ctx) { return this.visit(ctx.deferStmt()); }
+    visitStmtThrow(ctx) { return this.visit(ctx.throwStmt()); }
+    visitStmtCatch(ctx) { return this.visit(ctx.catchClause()); }
+    visitStmtSuper(ctx) { return this.visit(ctx.superCallStmt()); }
     visitStmtReturn(ctx) { return this.visit(ctx.returnStmt()); }
     visitStmtGoto(ctx) { return AST.GotoStatement(ctx.qualifiedName().getText()); }
+    visitStmtGuardGoto(ctx) {
+        return AST.GuardGotoStatement(
+            this.visit(ctx.expression()),
+            ctx.qualifiedName().getText()
+        );
+    }
     visitStmtLoop(ctx) { return this.visit(ctx.loopStmt()); }
+    visitStmtWhile(ctx) { return this.visit(ctx.whileStmt()); }
+    visitStmtFor(ctx) { return this.visit(ctx.forStmt()); }
     visitStmtIf(ctx) { return this.visit(ctx.ifStmt()); }
+    visitStmtBreak() { return AST.BreakStatement(); }
+    visitStmtContinue() { return AST.ContinueStatement(); }
+
     visitStmtConnection(ctx) {
-        const left = this.visit(ctx.expression(0));
-        const operator = ctx.ARROW_LEFT() ? '<-' : '->';
-        const right = this.visit(ctx.expression(1));
-        return AST.ConnectionStatement(left, operator, right);
+        const exprs = ctx.expression().map(e => this.visit(e));
+        const ops = [];
+        for (const child of (ctx.children || [])) {
+            const sym = child.symbol;
+            if (sym && (sym.type === HorizonLexer.ARROW_LEFT || sym.type === HorizonLexer.ARROW_RIGHT)) {
+                ops.push(sym.type === HorizonLexer.ARROW_LEFT ? '<-' : '->');
+            }
+        }
+        if (ops.length === 1) {
+            return AST.ConnectionStatement(exprs[0], ops[0], exprs[1]);
+        }
+        return {
+            type: 'ConnectionChain',
+            connections: ops.map((op, i) => {
+                const conn = AST.ConnectionStatement(exprs[i], op, exprs[i + 1]);
+                return this._attachLoc(conn, ctx.expression(i));
+            })
+        };
     }
 
     visitStmtNotify(ctx) {
@@ -82,20 +124,13 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitStmtBroadcast(ctx) {
-        const unitName = ctx.IDENT(0).getText(); // First IDENT is the unit name
-        const method = ctx.IDENT(1).getText();  // Second IDENT is the method
+        const unitName = ctx.IDENT(0).getText();
+        const method = ctx.IDENT(1).getText();
         const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
         return AST.BroadcastStatement(unitName, method, args);
     }
 
-    visitStmtRequest(ctx) {
-        const obj = this.visit(ctx.expression());
-        const method = ctx.IDENT().getText();
-        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
-        return AST.RequestStatement(obj, method, args);
-    }
-
-    visitStmtExpression(ctx) { 
+    visitStmtExpression(ctx) {
         const expr = this.visit(ctx.expression());
         if (expr && expr.type === 'BinaryExpression' && (expr.operator === '&&' || expr.operator === '||')) {
             const lifted = this._liftFutureComposition(expr);
@@ -106,11 +141,139 @@ class ASTBuilder extends HorizonParserVisitor {
         return expr;
     }
 
+    // ─── Blocks, Catch, Defer, Throw, Super ─────────────────────────────
+
+    _foldCatchClauses(stmts, isProgram = false) {
+        if (!stmts || stmts.length === 0) {
+            return { body: stmts || [], catchClauses: [] };
+        }
+        if (!stmts.some(s => s && s.type === 'CatchClause')) {
+            return { body: stmts, catchClauses: [] };
+        }
+
+        const TOP_LEVEL_DECL_TYPES = new Set([
+            'ImportDeclaration',
+            'ModuleDeclaration',
+            'FunctionDeclaration',
+            'StructDeclaration',
+            'ClassDeclaration',
+            'UnitDeclaration',
+            'InterfaceDeclaration'
+        ]);
+        const BEHAVIOR_DECL_TYPES = new Set([
+            'EntryDeclaration',
+            'ExitDeclaration',
+            'StateHookDeclaration',
+            'NamedBlockDeclaration'
+        ]);
+
+        const out = [];
+        let execBuf = [];
+        let foldedAnyMidBlock = false;
+        let i = 0;
+
+        while (i < stmts.length) {
+            const s = stmts[i];
+            if (!s) {
+                i++;
+                continue;
+            }
+            if ((isProgram && TOP_LEVEL_DECL_TYPES.has(s.type)) || (!isProgram && BEHAVIOR_DECL_TYPES.has(s.type))) {
+                out.push(s);
+                i++;
+                continue;
+            }
+            if (s.type === 'CatchClause') {
+                const catchStartIdx = i;
+                const catchGroup = [];
+                while (i < stmts.length && stmts[i] && stmts[i].type === 'CatchClause') {
+                    catchGroup.push(stmts[i]);
+                    i++;
+                }
+                if (i >= stmts.length && !foldedAnyMidBlock) {
+                    return {
+                        body: stmts.slice(0, catchStartIdx).filter(Boolean),
+                        catchClauses: catchGroup
+                    };
+                }
+                const d = AST.DoStatement(execBuf, catchGroup);
+                d._fromMidBlockCatch = true;
+                this._attachLoc(d, catchGroup[0] || execBuf[0]);
+                out.push(d);
+                execBuf = [];
+                foldedAnyMidBlock = true;
+                continue;
+            }
+            execBuf.push(s);
+            i++;
+        }
+
+        if (execBuf.length > 0) {
+            out.push(...execBuf);
+        }
+        return { body: out, catchClauses: [] };
+    }
+
+    visitCatchClause(ctx) {
+        const ident = ctx.IDENT();
+        const paramName = ident ? ident.getText() : null;
+        const errorType = this.visit(ctx.type());
+        const body = ctx.statement() ? ctx.statement().map(s => this.visit(s)).filter(Boolean) : [];
+        return AST.CatchClause(paramName, errorType, body);
+    }
+
+    visitBlockWithCatch(ctx) {
+        const rawStmts = ctx.statement() ? ctx.statement().map(s => this.visit(s)).filter(Boolean) : [];
+        const { body, catchClauses } = this._foldCatchClauses(rawStmts, false);
+        return { statements: body, catchClauses };
+    }
+
+    visitDoStmt(ctx) {
+        const { statements, catchClauses } = this.visit(ctx.blockWithCatch());
+        const trailing = (ctx.catchClause() || []).map(c => this.visit(c));
+        return AST.DoStatement(statements, [...catchClauses, ...trailing]);
+    }
+
+    visitDeferStmt(ctx) {
+        const stmts = ctx.statement();
+        if (Array.isArray(stmts)) {
+            return AST.DeferStatement(stmts.map(s => this.visit(s)).filter(Boolean));
+        }
+        return AST.DeferStatement([this.visit(stmts)].filter(Boolean));
+    }
+
+    visitThrowStmt(ctx) {
+        return AST.ThrowStatement(this.visit(ctx.expression()));
+    }
+
+    visitSuperCallStmt(ctx) {
+        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        return AST.SuperCallStatement(args);
+    }
+
+    // ─── Declarations & Await Wrapping ──────────────────────────────────
+
+    _wrapAwaitValue(expr) {
+        if (!expr) return expr;
+        if (expr.type === 'CatchFallbackExpression') {
+            return this._attachLoc(
+                AST.CatchFallbackExpression(
+                    AST.AwaitExpression(this._liftFutureComposition(expr.tryExpr)),
+                    expr.fallbackExpr
+                ),
+                expr
+            );
+        }
+        return AST.AwaitExpression(this._liftFutureComposition(expr));
+    }
+
     visitLetDeclaration(ctx) {
         const name = ctx.IDENT().getText();
         const typeCtx = ctx.type();
         const varType = typeCtx ? this.visit(typeCtx) : 'auto';
-        const value = this.visit(ctx.expression());
+        const isAwait = ctx.AWAIT_ASSIGN() != null;
+        let value = this.visit(ctx.expression());
+        if (isAwait) value = this._wrapAwaitValue(value);
         const mutable = ctx.MUT() != null;
         return AST.VariableDeclaration(name, varType, value, mutable, false);
     }
@@ -123,19 +286,23 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.VariableDeclaration(name, varType, value, false, true);
     }
 
-    visitInletDeclaration(ctx) {
-        const name = ctx.IDENT().getText();
-        const type = this.visit(ctx.type());
-        const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
-        return AST.InletDeclaration(name, type, visibility);
-    }
-
-    visitOutletDeclaration(ctx) {
-        const name = ctx.IDENT().getText();
-        const type = this.visit(ctx.type());
-        const value = ctx.expression() ? this.visit(ctx.expression()) : null;
-        const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
-        return AST.OutletDeclaration(name, type, value, visibility);
+    visitDestructuringDecl(ctx) {
+        const params = ctx.destructParam().map(p => ({
+            name: p.IDENT().getText(),
+            varType: p.type() ? this.visit(p.type()) : 'auto'
+        }));
+        const names = params.map(p => p.name);
+        const types = params.map(p => p.varType);
+        const mutable = ctx.LET() ? (ctx.MUT() != null) : true;
+        const isAwait = ctx.AWAIT_ASSIGN() != null;
+        let value = this.visit(ctx.expression());
+        if (isAwait) {
+            value = this._wrapAwaitValue(value);
+        } else {
+            const lifted = this._liftFutureComposition(value);
+            if (lifted !== value) value = AST.AwaitExpression(lifted);
+        }
+        return AST.DestructuringDeclaration(names, value, mutable, types);
     }
 
     visitTypedDeclaration(ctx) {
@@ -143,12 +310,10 @@ class ASTBuilder extends HorizonParserVisitor {
         let varType = this.visit(ctx.type());
         if (ctx.INLET()) varType = `inlet ${varType}`;
         else if (ctx.OUTLET()) varType = `outlet ${varType}`;
-        
+
         const isAwait = ctx.AWAIT_ASSIGN() != null;
         let value = this.visit(ctx.expression());
-        if (isAwait) {
-            value = AST.AwaitExpression(value);
-        }
+        if (isAwait) value = this._wrapAwaitValue(value);
         const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
         return AST.VariableDeclaration(name, varType, value, true, false, visibility);
     }
@@ -158,15 +323,8 @@ class ASTBuilder extends HorizonParserVisitor {
         let type = this.visit(ctx.type());
         if (ctx.INLET()) type = `inlet ${type}`;
         else if (ctx.OUTLET()) type = `outlet ${type}`;
-        
         const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
         return AST.VariableDeclaration(name, type, null, true, false, visibility);
-    }
-
-    visitUntypedAwaitDeclaration(ctx) {
-        const name = ctx.IDENT().getText();
-        const value = AST.AwaitExpression(this.visit(ctx.expression()));
-        return AST.VariableDeclaration(name, 'auto', value, true, false);
     }
 
     visitReturnStmt(ctx) {
@@ -174,56 +332,65 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.ReturnStatement(expr ? this.visit(expr) : null);
     }
 
-    visitUnitDecl(ctx) {
-        const idents = ctx.IDENT();
-        let name = idents[0].getText();
-        const isStruct = name.startsWith('__struct_');
-        if (isStruct) name = name.substring(9);
+    // ─── Functions, Structs, Classes, Units, Interfaces ─────────────────
 
-        const genericParams = [];
-        const baseTypes = [];
-
-        // Determine how many IDENTs belong to generic params vs base types
-        // Grammar: UNIT IDENT (LT IDENT (COMMA IDENT)* GT)? (COLON IDENT (COMMA IDENT)*)? LBRACE ...
-        let nextIdentIdx = 1;
-
-        if (ctx.LT()) {
-            // Count IDENTs that appear between LT and GT by position
-            const ltPos = ctx.LT().symbol.tokenIndex;
-            const gtPos = ctx.GT().symbol.tokenIndex;
-            for (let i = 1; i < idents.length; i++) {
-                const pos = idents[i].symbol.tokenIndex;
-                if (pos > ltPos && pos < gtPos) {
-                    genericParams.push(idents[i].getText());
-                    nextIdentIdx = i + 1;
-                }
-            }
-        }
-
-        // Remaining IDENTs after generic params are base types (from the COLON clause)
-        // ANTLR returns null if no COLON, a token if one, or array if multiple
-        const colons = ctx.COLON();
-        const hasInheritanceColon = colons && (Array.isArray(colons) ? colons.length > 0 : true);
-        if (hasInheritanceColon && nextIdentIdx < idents.length) {
-            for (let i = nextIdentIdx; i < idents.length; i++) {
-                baseTypes.push(idents[i].getText());
-            }
-        }
-
-        const bodyElements = ctx.unitBodyElement().map(e => this.visit(e));
-        
-        if (isStruct) {
-            // Struct members should only be VariableDeclarations
-            // We'll ignore other things for now or let them be.
-            const members = bodyElements.filter(e => e.type === 'VariableDeclaration');
-            return AST.StructDeclaration(name, members);
-        }
-
-        return AST.UnitDeclaration(name, bodyElements, baseTypes, genericParams);
+    visitGenericParams(ctx) {
+        return ctx.IDENT().map(id => id.getText());
     }
 
-    visitStmtInterfaceDecl(ctx) {
-        return this.visit(ctx.interfaceDecl());
+    visitBaseTypeList(ctx) {
+        return ctx.type().map(t => this.visit(t));
+    }
+
+    visitFnDecl(ctx) {
+        const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
+        const name = ctx.IDENT().getText();
+        const genericParams = ctx.genericParams() ? this.visit(ctx.genericParams()) : [];
+        const parameters = ctx.parameterList() ? this.visit(ctx.parameterList()) : [];
+        const returnType = ctx.type() ? this.visit(ctx.type()) : 'void';
+        const guard = ctx.guard ? this.visit(ctx.guard) : null;
+        const { statements, catchClauses } = this.visit(ctx.blockWithCatch());
+        const node = AST.FunctionDeclaration(name, parameters, returnType, statements, catchClauses, decorators, genericParams);
+        node.guard = guard;
+        if (ctx.guard) node.guardText = ctx.guard.getText();
+        return node;
+    }
+
+    visitStructDecl(ctx) {
+        const name = ctx.IDENT().getText();
+        const genericParams = ctx.genericParams() ? this.visit(ctx.genericParams()) : [];
+        const members = ctx.structMember() ? ctx.structMember().map(m => this.visit(m)) : [];
+        return AST.StructDeclaration(name, members, genericParams);
+    }
+
+    visitStructMember(ctx) {
+        const name = ctx.IDENT().getText();
+        const varType = this.visit(ctx.type());
+        const defaultVal = ctx.expression() ? this.visit(ctx.expression()) : null;
+        return AST.VariableDeclaration(name, varType, defaultVal, true, false, 'public');
+    }
+
+    visitClassDecl(ctx) {
+        const name = ctx.IDENT().getText();
+        const genericParams = ctx.genericParams() ? this.visit(ctx.genericParams()) : [];
+        const baseTypes = ctx.baseTypeList() ? this.visit(ctx.baseTypeList()) : [];
+        const bodyElements = ctx.classBodyElement() ? ctx.classBodyElement().map(e => this.visit(e)).filter(Boolean) : [];
+        return AST.ClassDeclaration(name, bodyElements, baseTypes, genericParams);
+    }
+
+    visitClassBodyElement(ctx) {
+        if (ctx.methodDecl()) return this.visit(ctx.methodDecl());
+        if (ctx.statement()) return this.visit(ctx.statement());
+        return null;
+    }
+
+    visitUnitDecl(ctx) {
+        const isSingleton = ctx.SINGLETON() != null;
+        const name = ctx.IDENT().getText();
+        const genericParams = ctx.genericParams() ? this.visit(ctx.genericParams()) : [];
+        const baseTypes = ctx.baseTypeList() ? this.visit(ctx.baseTypeList()) : [];
+        const bodyElements = ctx.unitBodyElement() ? ctx.unitBodyElement().map(e => this.visit(e)).filter(Boolean) : [];
+        return AST.UnitDeclaration(name, bodyElements, baseTypes, genericParams, isSingleton);
     }
 
     visitInterfaceDecl(ctx) {
@@ -233,16 +400,10 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitInterfaceMethodDecl(ctx) {
-        let visibility = 'public';
-        if (ctx.visibility()) {
-            visibility = this.visit(ctx.visibility());
-        }
+        const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
         const name = ctx.IDENT().getText();
-        const paramListCtx = ctx.parameterList();
-        const parameters = paramListCtx ? this.visit(paramListCtx) : [];
-        const returnTypeCtx = ctx.type();
-        const returnType = returnTypeCtx ? this.visit(returnTypeCtx) : 'void';
-        // Interface methods have no body
+        const parameters = ctx.parameterList() ? this.visit(ctx.parameterList()) : [];
+        const returnType = ctx.type() ? this.visit(ctx.type()) : 'void';
         return AST.MethodDeclaration(name, parameters, returnType, [], visibility, false);
     }
 
@@ -253,55 +414,115 @@ class ASTBuilder extends HorizonParserVisitor {
         return null;
     }
 
+    visitStateTransitions(ctx) {
+        return ctx.stateTransition() ? ctx.stateTransition().map(t => this.visit(t)) : [];
+    }
+
+    visitStateTransition(ctx) {
+        return {
+            type: 'StateTransition',
+            condition: this.visit(ctx.condition),
+            target: ctx.target.getText(),
+            line: ctx.start?.line,
+            col: ctx.start?.column
+        };
+    }
+
+    visitStateHookDecl(ctx) {
+        const statePath = ctx.statePath.getText();
+        const hookName = ctx.hookName.text;
+        const paramName = ctx.paramName ? ctx.paramName.text : null;
+        const paramType = ctx.paramType ? this.visit(ctx.paramType) : 'State';
+        const body = ctx.statement() ? ctx.statement().map(s => this.visit(s)).filter(Boolean) : [];
+        return {
+            type: 'StateHookDeclaration',
+            statePath,
+            hookName,
+            paramName,
+            paramType,
+            body,
+            line: ctx.start?.line,
+            col: ctx.start?.column
+        };
+    }
+
     visitBehaviorDecl(ctx) {
         const type = ctx.PARALLEL() ? 'parallel' : 'exclusive';
-        const stmts = ctx.behaviorStmt().map(s => this.visit(s)).filter(Boolean);
-        return AST.BehaviorDeclaration(type, stmts);
+        const rawStmts = ctx.behaviorStmt() ? ctx.behaviorStmt().map(s => this.visit(s)).filter(Boolean) : [];
+        const existingCatches = ctx.catchClause() ? ctx.catchClause().map(c => this.visit(c)).filter(Boolean) : [];
+        const { body, catchClauses } = this._foldCatchClauses(rawStmts, false);
+        const node = AST.BehaviorDeclaration(type, body, [...catchClauses, ...existingCatches]);
+        node.transitions = ctx.stateTransitions() ? this.visit(ctx.stateTransitions()) : [];
+        return node;
     }
 
     visitBehaviorStmt(ctx) {
+        if (ctx.entryDecl()) return this.visit(ctx.entryDecl());
+        if (ctx.exitDecl()) return this.visit(ctx.exitDecl());
+        if (ctx.stateHookDecl()) return this.visit(ctx.stateHookDecl());
         if (ctx.namedBlockDecl()) return this.visit(ctx.namedBlockDecl());
         if (ctx.statement()) return this.visit(ctx.statement());
         return null;
     }
 
+    visitEntryDecl(ctx) {
+        const stmts = ctx.statement() ? ctx.statement().map(s => this.visit(s)).filter(Boolean) : [];
+        return AST.EntryDeclaration(stmts);
+    }
+
+    visitExitDecl(ctx) {
+        const stmts = ctx.statement() ? ctx.statement().map(s => this.visit(s)).filter(Boolean) : [];
+        return AST.ExitDeclaration(stmts);
+    }
+
     visitNamedBlockDecl(ctx) {
         const name = ctx.IDENT().getText();
-        const isExclusive = ctx.EXCLUSIVE() != null || ctx.PARALLEL() != null;
-        const stmts = ctx.behaviorStmt().map(s => this.visit(s)).filter(Boolean);
-        return AST.NamedBlockDeclaration(name, isExclusive, stmts);
+        const regionKind = ctx.PARALLEL() ? 'parallel' : (ctx.EXCLUSIVE() ? 'exclusive' : 'leaf');
+        const isExclusive = ctx.EXCLUSIVE() != null;
+        const rawStmts = ctx.behaviorStmt() ? ctx.behaviorStmt().map(s => this.visit(s)).filter(Boolean) : [];
+        const existingCatches = ctx.catchClause() ? ctx.catchClause().map(c => this.visit(c)).filter(Boolean) : [];
+        const { body, catchClauses } = this._foldCatchClauses(rawStmts, false);
+        const node = AST.NamedBlockDeclaration(name, isExclusive, body, regionKind, [...catchClauses, ...existingCatches]);
+        node.transitions = ctx.stateTransitions() ? this.visit(ctx.stateTransitions()) : [];
+        return node;
     }
 
     visitMethodDecl(ctx) {
-        let visibility = "public";
-        if (ctx.visibility()) {
-            visibility = this.visit(ctx.visibility());
-        }
+        const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
         const isOverride = ctx.OVERRIDE() != null;
 
+        const guard = ctx.guard ? this.visit(ctx.guard) : null;
+        const guardText = ctx.guard ? ctx.guard.getText() : null;
+
         if (ctx.CONSTRUCTOR()) {
-            const paramListCtx = ctx.parameterList();
-            const parameters = paramListCtx ? this.visit(paramListCtx) : [];
-            const body = ctx.statement().map(stmt => this.visit(stmt));
-            return AST.ConstructorDeclaration(parameters, body);
+            const parameters = ctx.parameterList() ? this.visit(ctx.parameterList()) : [];
+            const { statements, catchClauses } = this.visit(ctx.blockWithCatch());
+            const node = AST.ConstructorDeclaration(parameters, statements, catchClauses);
+            node.guard = guard;
+            if (guardText) node.guardText = guardText;
+            return node;
         } else {
             const name = ctx.IDENT().getText();
-            const paramListCtx = ctx.parameterList();
-            const parameters = paramListCtx ? this.visit(paramListCtx) : [];
-            const returnTypeCtx = ctx.type();
-            const returnType = returnTypeCtx ? this.visit(returnTypeCtx) : "void";
-            let body;
+            const parameters = ctx.parameterList() ? this.visit(ctx.parameterList()) : [];
+            const returnType = ctx.type() ? this.visit(ctx.type()) : 'void';
+            let body = [];
+            let catchClauses = [];
             if (ctx.ASSIGN()) {
-                const expr = this.visit(ctx.expression());
-                if (expr && expr.type === "LambdaExpression") {
+                const expr = this.visit(ctx.bodyExpr);
+                if (expr && expr.type === 'LambdaExpression') {
                     body = expr.body;
                 } else {
                     body = [AST.ReturnStatement(expr)];
                 }
             } else {
-                body = ctx.statement().map(stmt => this.visit(stmt));
+                const res = this.visit(ctx.blockWithCatch());
+                body = res.statements;
+                catchClauses = res.catchClauses;
             }
-            return AST.MethodDeclaration(name, parameters, returnType, body, visibility, isOverride);
+            const node = AST.MethodDeclaration(name, parameters, returnType, body, visibility, isOverride, catchClauses);
+            node.guard = guard;
+            if (guardText) node.guardText = guardText;
+            return node;
         }
     }
 
@@ -310,18 +531,14 @@ class ASTBuilder extends HorizonParserVisitor {
         if (ctx.MINUS()) return 'private';
         return 'public';
     }
-    visitStmtIf(ctx) {
-        return this.visit(ctx.ifStmt());
-    }
 
-    visitStmtLoop(ctx) {
-        return this.visit(ctx.loopStmt());
-    }
+    // ─── Loops & Conditionals ───────────────────────────────────────────
 
     visitLoopStmt(ctx) {
         const stmts = ctx.statement().map(s => this.visit(s)).filter(Boolean);
         return AST.LoopStatement(stmts);
     }
+
     visitIfStmt(ctx) {
         const test = this.visit(ctx.expression(0));
         const consequent = [];
@@ -358,21 +575,19 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.IfStatement(test, consequent, alternate.length > 0 ? alternate : null);
     }
 
-    visitStmtWhile(ctx) {
-        return this.visit(ctx.whileStmt());
-    }
-
     visitWhileStmt(ctx) {
-        const test = this.visit(ctx.expression(0));
+        const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CWHILE?.());
+        const test = this.visit(ctx.expression());
         const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
-        return AST.WhileStatement(test, body);
+        return AST.WhileStatement(test, body, isConcurrent);
     }
 
-    visitStmtFor(ctx) { return this.visit(ctx.forStmt()); }
     visitStmtForC(ctx) {
-        let isParallel = !!ctx.PARALLEL();
+        const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
+        const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.());
+        const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
         let init = null, test = null, update = null;
-        
+
         let semiCount = 0;
         let startIdx = 0;
         for (let i = 0; i < ctx.getChildCount(); i++) {
@@ -397,25 +612,34 @@ class ASTBuilder extends HorizonParserVisitor {
         }
 
         const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
-        return AST.ForStatement(init, test, update, body, isParallel);
+        return AST.ForStatement(init, test, update, body, isParallel, decorators, isConcurrent);
     }
-    visitStmtForIn(ctx) {
-        const isParallel = !!ctx.PARALLEL();
+
+    visitStmtForRange(ctx) {
+        const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
+        const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.());
+        const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
         const id = ctx.IDENT().getText();
+        const varType = ctx.type() ? this.visit(ctx.type()) : 'int32';
+        const start = this.visit(ctx.rangeStart);
+        const end = this.visit(ctx.rangeEnd);
+        const inclusive = ctx.RANGE_INCL() != null;
+        const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        return AST.ForRangeStatement(id, varType, start, end, inclusive, body, isParallel, decorators, isConcurrent);
+    }
+
+    visitStmtForIn(ctx) {
+        const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
+        const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.());
+        const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
+        const id = ctx.IDENT().getText();
+        const varType = ctx.type() ? this.visit(ctx.type()) : null;
         const iterable = this.visit(ctx.expression());
         const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
-        return AST.ForInStatement(id, iterable, body, isParallel);
+        return AST.ForInStatement(id, iterable, body, isParallel, varType, decorators, isConcurrent);
     }
 
-    visitStmtBreak(ctx) {
-        return AST.BreakStatement();
-    }
-
-    visitStmtContinue(ctx) {
-        return AST.ContinueStatement();
-    }
-
-
+    // ─── Parameters & Assignments ───────────────────────────────────────
 
     visitParameterList(ctx) {
         return ctx.parameter().map(p => this.visit(p));
@@ -424,7 +648,8 @@ class ASTBuilder extends HorizonParserVisitor {
     visitParameter(ctx) {
         return {
             name: ctx.IDENT().getText(),
-            varType: this.visit(ctx.type())
+            varType: this.visit(ctx.type()),
+            defaultValue: ctx.expression() ? this.visit(ctx.expression()) : null
         };
     }
 
@@ -432,18 +657,17 @@ class ASTBuilder extends HorizonParserVisitor {
         const target = this.visit(ctx.expression(0));
         const operator = this.visit(ctx.assignOp());
         const value = this.visit(ctx.expression(1));
+        if (operator === '.=') {
+            return AST.Assignment(target, '=', this._wrapAwaitValue(value));
+        }
         return AST.Assignment(target, operator, value);
-    }
-
-    visitIndexAccess(ctx) {
-        const object = this.visit(ctx.expression(0));
-        const index = this.visit(ctx.expression(1));
-        return AST.IndexAccess(object, index);
     }
 
     visitAssignOp(ctx) {
         return ctx.getText();
     }
+
+    // ─── Modules & Imports ──────────────────────────────────────────────
 
     visitModuleDeclRule(ctx) {
         return AST.ModuleDeclaration(ctx.qualifiedName().getText());
@@ -483,32 +707,34 @@ class ASTBuilder extends HorizonParserVisitor {
         };
     }
 
-    visitIntLitExpr(ctx) { 
-        const text = ctx.getText();
-        if (text.startsWith('0x') || text.startsWith('0X')) return AST.IntegerLiteral(parseInt(text, 16));
-        return AST.IntegerLiteral(parseInt(text, 10)); 
+    // ─── Literals & Expressions ─────────────────────────────────────────
+
+    visitHexLitExpr(ctx) {
+        return AST.IntegerLiteral(parseInt(ctx.getText(), 16));
     }
+
+    visitIntLitExpr(ctx) {
+        return AST.IntegerLiteral(parseInt(ctx.getText(), 10));
+    }
+
     visitFloatLitExpr(ctx) { return AST.FloatLiteral(parseFloat(ctx.getText())); }
     visitStringLitExpr(ctx) { return AST.StringLiteral(ctx.getText().slice(1, -1)); }
-    visitVoidLitExpr(ctx) { return AST.VoidLiteral(); }
+    visitVoidLitExpr() { return AST.VoidLiteral(); }
     visitTrueLitExpr() { return AST.BooleanLiteral(true); }
     visitFalseLitExpr() { return AST.BooleanLiteral(false); }
     visitNullLitExpr() { return AST.NullLiteral(); }
-    visitVoidLitExpr() { return AST.VoidLiteral(); }
-    visitCharLitExpr(ctx) { 
-        let text = ctx.getText();
-        // Remove single quotes
-        return AST.CharacterLiteral(text.slice(1, -1)); 
+    visitCharLitExpr(ctx) {
+        return AST.CharacterLiteral(ctx.getText().slice(1, -1));
     }
 
     visitInterpStringLitExpr(ctx) {
         const raw = ctx.getText().slice(2, -1);
         const parts = [];
         let currentText = '';
-        
+
         let i = 0;
         while (i < raw.length) {
-            if (raw[i] === '{' && (i === 0 || raw[i-1] !== '\\')) {
+            if (raw[i] === '{' && (i === 0 || raw[i - 1] !== '\\')) {
                 if (currentText) {
                     parts.push({ type: 'text', value: currentText });
                     currentText = '';
@@ -519,12 +745,10 @@ class ASTBuilder extends HorizonParserVisitor {
                 while (i < raw.length && depth > 0) {
                     if (raw[i] === '{') depth++;
                     else if (raw[i] === '}') depth--;
-                    
                     if (depth > 0) exprStr += raw[i];
                     i++;
                 }
-                
-                // Parse exprStr using Horizon parser
+
                 const chars = new antlr4.InputStream(exprStr);
                 const lexer = new HorizonLexer(chars);
                 const tokens = new antlr4.CommonTokenStream(lexer);
@@ -532,7 +756,6 @@ class ASTBuilder extends HorizonParserVisitor {
                 parser.removeErrorListeners();
                 const exprTree = parser.expression();
                 const exprAst = this.visit(exprTree);
-                
                 parts.push({ type: 'expression', value: exprAst });
             } else {
                 currentText += raw[i];
@@ -542,7 +765,7 @@ class ASTBuilder extends HorizonParserVisitor {
         if (currentText) {
             parts.push({ type: 'text', value: currentText });
         }
-        
+
         return AST.InterpolatedStringLiteral(parts);
     }
 
@@ -559,8 +782,26 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitParenExpr(ctx) { return this.visit(ctx.expression()); }
 
+    visitListTypeMethodExpr(ctx) {
+        const elemType = this.visit(ctx.type());
+        const method = ctx.IDENT().getText();
+        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        if (method === 'alloc') {
+            const sizeArg = args[0] ? (args[0].value ?? args[0]) : AST.IntegerLiteral(0);
+            return AST.ListAllocExpression(elemType, sizeArg);
+        }
+        return AST.NewExpression(`[${elemType}]`, args);
+    }
+
     visitMemberAccessExpr(ctx) {
         return AST.MemberAccess(this.visit(ctx.expression()), ctx.IDENT().getText());
+    }
+
+    visitRequestExpr(ctx) {
+        const obj = this.visit(ctx.expression());
+        const method = ctx.IDENT().getText();
+        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        return AST.RequestExpression(obj, method, args);
     }
 
     visitUpdateExpr(ctx) {
@@ -573,24 +814,31 @@ class ASTBuilder extends HorizonParserVisitor {
         const callee = this.visit(ctx.expression());
         const argsCtx = ctx.argumentList();
         const args = argsCtx ? this.visit(argsCtx) : [];
-
-        // Detect destructuring from preprocessor: __horizon_destruct([a, b], expr)
-        const calleeName = callee.name || (callee.type === 'Identifier' ? callee.name : null);
-        if (calleeName === '__horizon_destruct' || calleeName === '__horizon_destruct_mut') {
-            const mutable = calleeName === '__horizon_destruct_mut';
-            // args[0] is the ListLiteral of names, args[1] is the value expression
-            const namesArg = args[0]?.value ?? args[0];
-            const valueArg = args[1]?.value ?? args[1];
-            const names = (namesArg?.elements || []).map(e => e.name || e);
-            // The value may be a BinaryExpression (&&/||) with AwaitExpression arms due to
-            // grammar precedence. Lift it into AsyncJoinExpression/AsyncRaceExpression.
-            const liftedValue = this._liftFutureComposition(valueArg);
-            // Wrap in AwaitExpression so CppEmitter handles the state-change check
-            const wrappedValue = (liftedValue !== valueArg) ? AST.AwaitExpression(liftedValue) : liftedValue;
-            return AST.DestructuringDeclaration(names, wrappedValue, mutable);
-        }
-
         return AST.FunctionCall(callee, args);
+    }
+
+    visitSliceExpr(ctx) {
+        const obj = this.visit(ctx.expression(0));
+        const start = ctx.sliceStart ? this.visit(ctx.sliceStart) : null;
+        const stop = ctx.sliceStop ? this.visit(ctx.sliceStop) : null;
+        const step = ctx.sliceStep ? this.visit(ctx.sliceStep) : null;
+        return AST.SliceExpression(obj, start, stop, step);
+    }
+
+    visitIndexArg(ctx) {
+        return {
+            expr: this.visit(ctx.expression()),
+            wrap: Boolean(ctx.PERCENT())
+        };
+    }
+
+    visitIndexAccessExpr(ctx) {
+        const object = this.visit(ctx.expression());
+        const args = ctx.indexArg().map(a => this.visit(a));
+        return args.reduce(
+            (acc, a) => this._attachLoc(AST.IndexAccess(acc, a.expr, a.wrap, null), ctx),
+            object
+        );
     }
 
     visitLambdaExpression(ctx) {
@@ -601,7 +849,7 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitUntypedLambdaExpression(ctx) {
-        const params = ctx.IDENT().map(id => ({ name: id.getText(), varType: { type: 'AutoType' } }));
+        const params = ctx.IDENT().map(id => ({ name: id.getText(), varType: 'auto', defaultValue: null }));
         const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
         return AST.LambdaExpression(params, body);
     }
@@ -626,21 +874,6 @@ class ASTBuilder extends HorizonParserVisitor {
         return { name: null, value: expr };
     }
 
-    /**
-     * Post-processes an expression that appears as the operand of `.=` or a
-     * `let (a,b) = .=` destructuring.
-     *
-     * Due to grammar precedence, `.= f1 && f2` parses as:
-     *   LogicalAndExpr( AwaitAssignExpr(f1), f2 )
-     * not as:
-     *   AwaitAssignExpr( LogicalAndExpr(f1, f2) )
-     *
-     * This function handles both cases:
-     *   - When called from visitAwaitAssignExpr, inner is already built (f1 && f2 is the inner)
-     *   - When called on the outer LogicalAndExpr, we unwrap AwaitExpression wrappers from each arm
-     *
-     * Returns AsyncJoinExpression, AsyncRaceExpression, or the original expr unchanged.
-     */
     _liftFutureComposition(expr) {
         if (!expr) return expr;
 
@@ -657,17 +890,11 @@ class ASTBuilder extends HorizonParserVisitor {
         return expr;
     }
 
-    /**
-     * If node is an AwaitExpression, unwrap it (the inner expression is the actual future).
-     * This is needed because `.= f` has higher precedence than `&&`, so `.= f1 && f2`
-     * parses with the `.= f1` becoming AwaitExpression(f1) before the && is processed.
-     */
     _unwrapAwait(node) {
         if (node && node.type === 'AwaitExpression') return node.expression;
         return node;
     }
 
-    /** Flatten a left-associative binary chain into an array of operands. */
     _flattenBinary(op, expr) {
         if (expr.type === 'BinaryExpression' && expr.operator === op) {
             return [...this._flattenBinary(op, expr.left), expr.right];
@@ -677,12 +904,12 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitAwaitExpr(ctx) {
         const inner = this.visit(ctx.expression());
-        return AST.AwaitExpression(this._liftFutureComposition(inner));
+        return this._wrapAwaitValue(inner);
     }
 
     visitAwaitAssignExpr(ctx) {
         const inner = this.visit(ctx.expression());
-        return AST.AwaitExpression(this._liftFutureComposition(inner));
+        return this._wrapAwaitValue(inner);
     }
 
     visitAwaitParallelExpr(ctx) {
@@ -690,24 +917,44 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.AwaitParallelExpression(expressions);
     }
 
-    visitIndexAccessExpr(ctx) {
-        const object = this.visit(ctx.expression(0));
-        const index = this.visit(ctx.expression(1));
-        return AST.IndexAccess(object, index);
-    }
-
     visitListLiteral(ctx) {
         const elements = ctx.expression().map(e => this.visit(e));
         return AST.ListLiteral(elements);
     }
 
-    visitDictLiteral(ctx) {
-        const pairs = [];
-        const exprs = ctx.expression();
-        for (let i = 0; i < exprs.length; i += 2) {
-            pairs.push({ key: this.visit(exprs[i]), value: this.visit(exprs[i+1]) });
+    visitBraceNamedAssignItem(ctx) {
+        return { kind: 'named', name: ctx.IDENT().getText(), value: this.visit(ctx.expression()) };
+    }
+
+    visitBraceColonItem(ctx) {
+        return { kind: 'colon', key: this.visit(ctx.expression(0)), value: this.visit(ctx.expression(1)) };
+    }
+
+    visitBracePositionalItem(ctx) {
+        return { kind: 'positional', value: this.visit(ctx.expression()) };
+    }
+
+    visitBraceLiteral(ctx) {
+        const rawItems = (ctx.braceItem() || []).map(it => this.visit(it));
+        if (rawItems.length === 0) {
+            return AST.DictLiteral([]);
         }
-        return AST.DictLiteral(pairs);
+        if (rawItems.every(it => it.kind === 'colon')) {
+            return AST.DictLiteral(rawItems.map(it => ({ key: it.key, value: it.value })));
+        }
+        const items = rawItems.map(it => {
+            if (it.kind === 'named') {
+                return { kind: 'named', name: it.name, value: it.value };
+            }
+            if (it.kind === 'colon' && it.key && it.key.type === 'Identifier') {
+                return { kind: 'named', name: it.key.name, value: it.value };
+            }
+            if (it.kind === 'colon') {
+                return { kind: 'colon', key: it.key, value: it.value };
+            }
+            return { kind: 'positional', value: it.value };
+        });
+        return AST.AggregateLiteral(items);
     }
 
     visitUnaryExpr(ctx) {
@@ -750,6 +997,15 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.BinaryExpression('||', this.visit(ctx.expression(0)), this.visit(ctx.expression(1)));
     }
 
+    visitCatchFallbackExpr(ctx) {
+        return AST.CatchFallbackExpression(
+            this.visit(ctx.expression(0)),
+            this.visit(ctx.expression(1))
+        );
+    }
+
+    // ─── Types ──────────────────────────────────────────────────────────
+
     visitInt8Type() { return 'int8'; }
     visitInt16Type() { return 'int16'; }
     visitInt32Type() { return 'int32'; }
@@ -769,7 +1025,7 @@ class ASTBuilder extends HorizonParserVisitor {
     visitCharType() { return 'char'; }
     visitVoidType() { return 'void'; }
     visitAutoType() { return 'auto'; }
-    
+
     visitFutureType(ctx) {
         return `Future<${this.visit(ctx.type())}>`;
     }
@@ -779,7 +1035,7 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitDictType(ctx) {
-        return `{${this.visit(ctx.type(0))}, ${this.visit(ctx.type(1))}}`;
+        return `{${this.visit(ctx.type(0))}: ${this.visit(ctx.type(1))}}`;
     }
 
     visitInletType(ctx) {
@@ -804,7 +1060,7 @@ class ASTBuilder extends HorizonParserVisitor {
         const types = ctx.type().map(t => this.visit(t));
         const hasReturnType = ctx.ARROW_RIGHT() !== null;
         const paramTypes = hasReturnType ? types.slice(0, -1) : types;
-        const returnType = hasReturnType ? types[types.length - 1] : { type: 'VoidType' };
+        const returnType = hasReturnType ? types[types.length - 1] : 'void';
         return AST.FunctionType(paramTypes, returnType);
     }
 }

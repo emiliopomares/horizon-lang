@@ -7,31 +7,42 @@ program
     : nl* (metaBlock nl+)? (statement (nl+ statement)*)? nl* EOF
     ;
 
-// Helper: one or more newlines
 nl  : NEWLINE ;
+
+// ─── Decorators ─────────────────────────────────────────────────────
+decorator
+    : AT IDENT (LPAREN argumentList? RPAREN)?
+    ;
 
 // ─── Statements ─────────────────────────────────────────────────────
 statement
-    : declaration                                   # StmtDeclaration
-    | assignment                                    # StmtAssignment
-    | moduleDecl                                    # StmtModuleDecl
-    | importStmt                                    # StmtImport
-    | unitDecl                                      # StmtUnitDecl
-    | interfaceDecl                                 # StmtInterfaceDecl
-    | returnStmt                                    # StmtReturn
-    | GOTO qualifiedName                            # StmtGoto
-    | expression QUESTION GOTO qualifiedName        # StmtGuardGoto
-    | loopStmt                                      # StmtLoop
-    | whileStmt                                     # StmtWhile
-    | forStmt                                       # StmtFor
-    | ifStmt                                        # StmtIf
-    | BREAK                                         # StmtBreak
-    | CONTINUE                                      # StmtContinue
-    | expression (ARROW_LEFT | ARROW_RIGHT) expression     # StmtConnection
-    | expression CARET IDENT LPAREN argumentList? RPAREN           # StmtNotify
-    | IDENT DOT STAR CARET IDENT LPAREN argumentList? RPAREN       # StmtBroadcast
-    | expression DOT_CARET IDENT LPAREN argumentList? RPAREN       # StmtRequest
-    | expression                                           # StmtExpression
+    : declaration                                           # StmtDeclaration
+    | assignment                                            # StmtAssignment
+    | moduleDecl                                            # StmtModuleDecl
+    | importStmt                                            # StmtImport
+    | fnDecl                                                # StmtFnDecl
+    | structDecl                                            # StmtStructDecl
+    | classDecl                                             # StmtClassDecl
+    | unitDecl                                              # StmtUnitDecl
+    | interfaceDecl                                         # StmtInterfaceDecl
+    | doStmt                                                # StmtDo
+    | catchClause                                           # StmtCatch
+    | deferStmt                                             # StmtDefer
+    | throwStmt                                             # StmtThrow
+    | superCallStmt                                         # StmtSuper
+    | returnStmt                                            # StmtReturn
+    | GOTO qualifiedName                                    # StmtGoto
+    | expression QUESTION GOTO qualifiedName                # StmtGuardGoto
+    | loopStmt                                              # StmtLoop
+    | whileStmt                                             # StmtWhile
+    | forStmt                                               # StmtFor
+    | ifStmt                                                # StmtIf
+    | BREAK                                                 # StmtBreak
+    | CONTINUE                                              # StmtContinue
+    | expression ((ARROW_LEFT | ARROW_RIGHT) expression)+     # StmtConnection
+    | expression CARET IDENT LPAREN argumentList? RPAREN    # StmtNotify
+    | IDENT DOT STAR CARET IDENT LPAREN argumentList? RPAREN # StmtBroadcast
+    | expression                                            # StmtExpression
     ;
 
 metaBlock
@@ -42,13 +53,43 @@ metaItem
     : IDENT ASSIGN expression
     ;
 
+// ─── Blocks & Error Catching ────────────────────────────────────────
+catchClause
+    : CATCH LPAREN (IDENT COLON)? type RPAREN LBRACE nl* (statement nl*)* RBRACE
+    ;
+
+blockWithCatch
+    : LBRACE nl* (statement nl*)* RBRACE
+    ;
+
+doStmt
+    : DO blockWithCatch (nl* catchClause)*
+    ;
+
+deferStmt
+    : DEFER LBRACE nl* (statement nl*)* RBRACE
+    | DEFER statement
+    ;
+
+throwStmt
+    : THROW expression
+    ;
+
+superCallStmt
+    : SUPER LPAREN argumentList? RPAREN
+    ;
+
 // ─── Declarations ───────────────────────────────────────────────────
+destructParam
+    : IDENT (COLON type)?
+    ;
+
 declaration
-    : LET MUT? IDENT (COLON type)? ASSIGN expression       # LetDeclaration
-    | CONST IDENT (COLON type)? ASSIGN expression          # ConstDeclaration
+    : LET MUT? IDENT (COLON type)? (ASSIGN | AWAIT_ASSIGN) expression                      # LetDeclaration
+    | CONST IDENT (COLON type)? ASSIGN expression                                          # ConstDeclaration
+    | (LET MUT?)? LPAREN destructParam (COMMA destructParam)+ RPAREN (ASSIGN | AWAIT_ASSIGN) expression # DestructuringDecl
     | (visibility? (INLET | OUTLET)?) IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
     | (visibility? (INLET | OUTLET)?) IDENT COLON type                                     # UninitializedDeclaration
-    | IDENT AWAIT_ASSIGN expression                        # UntypedAwaitDeclaration
     ;
 
 // ─── Return Statement ───────────────────────────────────────────────
@@ -56,13 +97,43 @@ returnStmt
     : RETURN expression?
     ;
 
-// ─── Unit and Interface Declaration ──────────────────────────────────
+// ─── Top-Level Functions ────────────────────────────────────────────
+genericParams
+    : LT IDENT (COMMA IDENT)* GT
+    ;
+
+baseTypeList
+    : type (COMMA type)*
+    ;
+
+fnDecl
+    : (decorator nl*)* EXPORT? FN IDENT genericParams? LPAREN parameterList? RPAREN (COLON type)? (LBRACKET guard=expression RBRACKET)? blockWithCatch
+    ;
+
+// ─── Struct, Class, Unit, and Interface Declarations ────────────────
+structDecl
+    : EXPORT? STRUCT IDENT genericParams? LBRACE nl* (structMember nl*)* RBRACE
+    ;
+
+structMember
+    : IDENT COLON type (ASSIGN expression)? COMMA?
+    ;
+
+classDecl
+    : EXPORT? CLASS IDENT genericParams? (COLON baseTypeList)? LBRACE nl* (classBodyElement nl*)* RBRACE
+    ;
+
+classBodyElement
+    : methodDecl
+    | statement COMMA?
+    ;
+
 unitDecl
-    : UNIT IDENT (LT IDENT (COMMA IDENT)* GT)? (COLON IDENT (COMMA IDENT)*)? LBRACE nl* (unitBodyElement nl*)* RBRACE
+    : EXPORT? SINGLETON? UNIT IDENT genericParams? (COLON baseTypeList)? LBRACE nl* (unitBodyElement nl*)* RBRACE
     ;
 
 interfaceDecl
-    : INTERFACE IDENT LBRACE nl* (interfaceMethodDecl nl*)* RBRACE
+    : EXPORT? INTERFACE IDENT LBRACE nl* (interfaceMethodDecl nl*)* RBRACE
     ;
 
 interfaceMethodDecl
@@ -75,19 +146,43 @@ unitBodyElement
     | statement
     ;
 
+stateTransition
+    : condition=expression ARROW_RIGHT target=qualifiedName
+    ;
+
+stateTransitions
+    : LBRACKET nl* stateTransition (nl* COMMA nl* stateTransition)* nl* RBRACKET
+    ;
+
+stateHookDecl
+    : statePath=qualifiedName DOT hookName=IDENT LPAREN (paramName=IDENT (COLON paramType=type)?)? RPAREN LBRACE nl* (statement nl*)* RBRACE
+    ;
+
 behaviorDecl
-    : BEHAVIOR (COLON (EXCLUSIVE | PARALLEL)?)? LBRACE nl* (behaviorStmt nl*)* RBRACE
+    : BEHAVIOR (COLON (EXCLUSIVE | PARALLEL)?)? stateTransitions? LBRACE nl* (behaviorStmt nl*)* (catchClause nl*)* RBRACE (nl* catchClause)*
     ;
 
 behaviorStmt
-    : namedBlockDecl
+    : entryDecl
+    | exitDecl
+    | stateHookDecl
+    | namedBlockDecl
     | statement
     ;
 
-namedBlockDecl
-    : IDENT COLON (EXCLUSIVE | PARALLEL)? LBRACE nl* (behaviorStmt nl*)* RBRACE
+entryDecl
+    : ENTRY LBRACE nl* (statement nl*)* RBRACE
     ;
 
+exitDecl
+    : EXIT LBRACE nl* (statement nl*)* RBRACE
+    ;
+
+namedBlockDecl
+    : IDENT COLON (EXCLUSIVE | PARALLEL)? stateTransitions? LBRACE nl* (behaviorStmt nl*)* (catchClause nl*)* RBRACE
+    ;
+
+// ─── Control Flow ───────────────────────────────────────────────────
 loopStmt
     : LOOP LBRACE nl* (statement nl*)* RBRACE
     ;
@@ -97,17 +192,18 @@ ifStmt
     ;
 
 whileStmt
-    : WHILE LPAREN expression RPAREN LBRACE nl* (statement nl*)* RBRACE
+    : (CONCURRENT? WHILE | CWHILE) LPAREN expression RPAREN LBRACE nl* (statement nl*)* RBRACE
     ;
 
 forStmt
-    : PARALLEL? FOR LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtForC
-    | PARALLEL? FOR IDENT IN expression LBRACE nl* (statement nl*)* RBRACE # StmtForIn
+    : (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | CFOR) LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtForC
+    | (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | CFOR) IDENT (COLON type)? IN rangeStart=expression (RANGE_EXCL | RANGE_INCL) rangeEnd=expression LBRACE nl* (statement nl*)* RBRACE # StmtForRange
+    | (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | CFOR) IDENT (COLON type)? IN expression LBRACE nl* (statement nl*)* RBRACE # StmtForIn
     ;
 
 methodDecl
-    : visibility? OVERRIDE? IDENT LPAREN parameterList? RPAREN (COLON type)? (LBRACE nl* (statement nl*)* RBRACE | ASSIGN expression)
-    | visibility? CONSTRUCTOR LPAREN parameterList? RPAREN LBRACE nl* (statement nl*)* RBRACE
+    : visibility? OVERRIDE? IDENT LPAREN parameterList? RPAREN (COLON type)? (LBRACKET guard=expression RBRACKET)? (blockWithCatch | ASSIGN bodyExpr=expression)
+    | visibility? CONSTRUCTOR LPAREN parameterList? RPAREN (LBRACKET guard=expression RBRACKET)? blockWithCatch
     ;
 
 visibility
@@ -120,16 +216,12 @@ parameterList
     ;
 
 parameter
-    : IDENT COLON type
+    : IDENT COLON type (ASSIGN expression)?
     ;
 
 // ─── Assignment ─────────────────────────────────────────────────────
 assignment
     : expression assignOp expression    # AssignExpr
-    ;
-
-indexAccess
-    : expression LBRACKET expression RBRACKET
     ;
 
 assignOp
@@ -138,19 +230,19 @@ assignOp
     | MINUS_ASSIGN
     | STAR_ASSIGN
     | SLASH_ASSIGN
+    | AWAIT_ASSIGN
     ;
 
-// ─── Module Declaration ─────────────────────────────────────────────
+// ─── Module & Imports ───────────────────────────────────────────────
 moduleDecl
     : MODULE qualifiedName                                  # ModuleDeclRule
     ;
 
-// ─── Imports ────────────────────────────────────────────────────────
 importStmt
-    : IMPORT IDENT                                         # SimpleImport
-    | IMPORT LBRACE importList RBRACE FROM IDENT           # DestructuredImport
-    | FROM qualifiedName IMPORT importList                 # FromImport
-    | FROM qualifiedName IMPORT IDENT                      # FromSimpleImport
+    : IMPORT IDENT                                          # SimpleImport
+    | IMPORT LBRACE importList RBRACE FROM IDENT            # DestructuredImport
+    | FROM qualifiedName IMPORT importList                  # FromImport
+    | FROM qualifiedName IMPORT IDENT                       # FromSimpleImport
     ;
 
 importList
@@ -163,82 +255,99 @@ importItem
 
 // ─── Expressions ────────────────────────────────────────────────────
 expression
-    : LPAREN expression RPAREN                             # ParenExpr
-    | expression DOT IDENT                                 # MemberAccessExpr
-    | expression LPAREN argumentList? RPAREN               # FunctionCallExpr
-    | qualifiedName (INCREMENT | DECREMENT)                # UpdateExpr
-    | AWAIT expression                                     # AwaitExpr
-    | AWAIT_ASSIGN expression                              # AwaitAssignExpr
-    | AWAIT LBRACE nl* expression (nl+ expression)* nl* RBRACE # AwaitParallelExpr
-    | expression LBRACKET expression RBRACKET              # IndexAccessExpr
-    | LBRACKET (expression (COMMA expression)*)? RBRACKET   # ListLiteral
-    | LBRACE (expression COLON expression (COMMA expression COLON expression)*)? RBRACE # DictLiteral
-    | (MINUS | NOT) expression                             # UnaryExpr
-    | expression (STAR | SLASH | PERCENT) expression       # MulDivExpr
-    | expression (PLUS | MINUS) expression                 # AddSubExpr
-    | expression (LT | LTE | GT | GTE) expression          # ComparisonExpr
-    | expression (EQ | NEQ) expression                     # EqualityExpr
-    | expression AND expression                            # LogicalAndExpr
-    | expression OR expression                             # LogicalOrExpr
-    | INTEGER_LIT                                          # IntLitExpr
-    | FLOAT_LIT                                            # FloatLitExpr
-    | STRING_LIT                                           # StringLitExpr
-    | INTERP_STRING_LIT                                    # InterpStringLitExpr
-    | TRUE                                                 # TrueLitExpr
-    | FALSE                                                # FalseLitExpr
-    | NULL_LIT                                             # NullLitExpr
-    | VOID                                                 # VoidLitExpr
-    | CHAR_LIT                                             # CharLitExpr
+    : LPAREN expression RPAREN                                                         # ParenExpr
+    | LBRACKET type RBRACKET DOT IDENT LPAREN argumentList? RPAREN                     # ListTypeMethodExpr
+    | expression nl* DOT IDENT                                                         # MemberAccessExpr
+    | expression nl* DOT_CARET IDENT LPAREN argumentList? RPAREN                       # RequestExpr
+    | expression LPAREN argumentList? RPAREN                                           # FunctionCallExpr
+    | expression LBRACKET sliceStart=expression? COLON sliceStop=expression? (COLON sliceStep=expression?)? RBRACKET # SliceExpr
+    | expression LBRACKET indexArg (COMMA indexArg)* RBRACKET                          # IndexAccessExpr
+    | qualifiedName (INCREMENT | DECREMENT)                                            # UpdateExpr
+    | AWAIT expression                                                                 # AwaitExpr
+    | AWAIT_ASSIGN expression                                                          # AwaitAssignExpr
+    | AWAIT LBRACE nl* expression (nl+ expression)* nl* RBRACE                         # AwaitParallelExpr
+    | LBRACKET nl* (expression (nl* COMMA nl* expression)* (nl* COMMA)?)? nl* RBRACKET # ListLiteral
+    | LBRACE nl* (braceItem (nl* COMMA nl* braceItem)* (nl* COMMA)?)? nl* RBRACE       # BraceLiteral
+    | (MINUS | NOT) expression                                                         # UnaryExpr
+    | expression (STAR | SLASH | PERCENT) expression                                   # MulDivExpr
+    | expression (PLUS | MINUS) expression                                             # AddSubExpr
+    | expression (LT | LTE | GT | GTE) expression                                      # ComparisonExpr
+    | expression (EQ | NEQ) expression                                                 # EqualityExpr
+    | expression AND expression                                                        # LogicalAndExpr
+    | expression OR expression                                                         # LogicalOrExpr
+    | expression CATCH expression                                                      # CatchFallbackExpr
+    | HEX_LIT                                                                          # HexLitExpr
+    | INTEGER_LIT                                                                      # IntLitExpr
+    | FLOAT_LIT                                                                        # FloatLitExpr
+    | STRING_LIT                                                                       # StringLitExpr
+    | INTERP_STRING_LIT                                                                # InterpStringLitExpr
+    | TRUE                                                                             # TrueLitExpr
+    | FALSE                                                                            # FalseLitExpr
+    | NULL_LIT                                                                         # NullLitExpr
+    | VOID                                                                             # VoidLitExpr
+    | CHAR_LIT                                                                         # CharLitExpr
     | NEW type LPAREN argumentList? RPAREN                                             # NewExpr
     | LPAREN parameterList? RPAREN (ARROW_RIGHT type)? LBRACE nl* (statement nl*)* RBRACE # LambdaExpression
-    | LPAREN IDENT (COMMA IDENT)* RPAREN LBRACE nl* (statement nl*)* RBRACE # UntypedLambdaExpression
-    | qualifiedName                                        # QualifiedNameExpr
+    | LPAREN IDENT (COMMA IDENT)* RPAREN LBRACE nl* (statement nl*)* RBRACE            # UntypedLambdaExpression
+    | qualifiedName                                                                    # QualifiedNameExpr
+    ;
+
+braceItem
+    : IDENT ASSIGN expression                                                          # BraceNamedAssignItem
+    | expression COLON expression                                                      # BraceColonItem
+    | expression                                                                       # BracePositionalItem
+    ;
+
+indexArg
+    : expression PERCENT?
     ;
 
 argumentList
-    : argument (COMMA argument)*
+    : nl* argument (nl* COMMA nl* argument)* nl*
     ;
 
 argumentName
     : IDENT
     | FROM
+    | IN
+    | STATE
+    | ON
     ;
 
 argument
     : (argumentName ASSIGN)? expression
     ;
 
-// ─── Qualified name (for member access in assignments) ──────────────
 qualifiedName
     : IDENT (DOT IDENT)*
     ;
 
 // ─── Types ──────────────────────────────────────────────────────────
 type
-    : INT8                                                 # Int8Type
-    | INT16                                                # Int16Type
-    | INT32                                                # Int32Type
-    | INT64                                                # Int64Type
-    | UINT8                                                # Uint8Type
-    | UINT16                                               # Uint16Type
-    | UINT32                                               # Uint32Type
-    | UINT64                                               # Uint64Type
-    | FLOAT32                                              # Float32Type
-    | FLOAT64                                              # Float64Type
-    | COMPLEX32                                            # Complex32Type
-    | COMPLEX64                                            # Complex64Type
-    | QUAT32                                               # Quat32Type
-    | QUAT64                                               # Quat64Type
-    | STRING                                               # StringType
-    | BOOL                                                 # BoolType
-    | CHAR                                                 # CharType
-    | VOID                                                 # VoidType
-    | AUTO                                                 # AutoType
-    | FUTURE LT type GT                                    # FutureType
-    | LBRACKET type RBRACKET                                # ListType
-    | LBRACE type COMMA type RBRACE                        # DictType
-    | INLET type                                            # InletType
-    | OUTLET type                                           # OutletType
-    | IDENT (LT type (COMMA type)* GT)?                    # NamedType
-    | FUNCTION LT (type (COMMA type)*)? GT (ARROW_RIGHT type)? # TypeFunction
+    : INT8                                                      # Int8Type
+    | INT16                                                     # Int16Type
+    | INT32                                                     # Int32Type
+    | INT64                                                     # Int64Type
+    | UINT8                                                     # Uint8Type
+    | UINT16                                                    # Uint16Type
+    | UINT32                                                    # Uint32Type
+    | UINT64                                                    # Uint64Type
+    | FLOAT32                                                   # Float32Type
+    | FLOAT64                                                   # Float64Type
+    | COMPLEX32                                                 # Complex32Type
+    | COMPLEX64                                                 # Complex64Type
+    | QUAT32                                                    # Quat32Type
+    | QUAT64                                                    # Quat64Type
+    | STRING                                                    # StringType
+    | BOOL                                                      # BoolType
+    | CHAR                                                      # CharType
+    | VOID                                                      # VoidType
+    | AUTO                                                      # AutoType
+    | FUTURE LT type GT                                         # FutureType
+    | LBRACKET type RBRACKET                                    # ListType
+    | LBRACE type (COLON | COMMA) type RBRACE                   # DictType
+    | INLET type                                                # InletType
+    | OUTLET type                                               # OutletType
+    | IDENT (LT type (COMMA type)* GT)?                         # NamedType
+    | FUNCTION LT (type (COMMA type)*)? GT (ARROW_RIGHT type)?  # TypeFunction
     ;

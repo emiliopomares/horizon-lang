@@ -10,6 +10,7 @@ export const RuntimeModule = {
         'Horizon.System.Runtime',
     ],
     symbols: {
-        'Find': { type: 'function', cppName: 'Node::get().findInstances' },
+        'Find': { kind: 'function', type: 'function', signature: '(appId: string) -> BaseUnit', cppName: 'Node::get().findInstances' },
+        'find': { kind: 'function', type: 'function', signature: '(appId: string) -> BaseUnit', cppName: 'Node::get().findInstances' },
     },
 };

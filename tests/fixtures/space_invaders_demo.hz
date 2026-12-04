@@ -1,0 +1,489 @@
+#meta = {appid = "com.axioma.space_invaders"}
+from Horizon.UI import Window, StackLayout
+from Horizon.UI2D import Sprite
+from Horizon.Image import Image, Load
+from Horizon.System import IO, Async, Random
+
+const SPRITE_DIR: string = "tests/fixtures/resources/sprites/space_invaders"
+const NUM_ALIENS: int32 = 15
+const MAX_LASERS: int32 = 4
+const MAX_ENEMY_BEAMS: int32 = 6
+
+unit PlayerShip {
+    win: Window
+    shipSprite: Sprite = new Sprite()
+    thrustSprite: Sprite = new Sprite()
+    explSprite: Sprite = new Sprite()
+
+    thrustFrames: [Image] = [Image].alloc(3)
+    explFrames: [Image] = [Image].alloc(3)
+
+    x: float32 = 400.0
+    y: float32 = 520.0
+    energy: int32 = 3
+    isInvulnerable: bool = false
+    isDestroyed: bool = false
+    hitPending: bool = false
+    fireRequested: bool = false
+    explosionDone: bool = false
+
+    constructor(win: Window) {
+        this.win = win
+        this.thrustFrames[0] = Load($"{SPRITE_DIR}/thrust_0.png")
+        this.thrustFrames[1] = Load($"{SPRITE_DIR}/thrust_1.png")
+        this.thrustFrames[2] = Load($"{SPRITE_DIR}/thrust_2.png")
+
+        this.explFrames[0] = Load($"{SPRITE_DIR}/explosion_0.png")
+        this.explFrames[1] = Load($"{SPRITE_DIR}/explosion_1.png")
+        this.explFrames[2] = Load($"{SPRITE_DIR}/explosion_2.png")
+
+        this.shipSprite.setImage(Load($"{SPRITE_DIR}/player_ship.png"))
+        this.shipSprite.setScale(0.55, 0.55)
+        this.shipSprite.setPosition(this.x, this.y)
+
+        this.thrustSprite.setImage(this.thrustFrames[0])
+        this.thrustSprite.setScale(0.32, 0.32)
+        this.thrustSprite.setPosition(this.x, this.y + 42.0)
+
+        this.explSprite.setImage(this.explFrames[0])
+        this.explSprite.setScale(0.75, 0.75)
+        this.explSprite.setVisible(false)
+    }
+
+    +tryHit(): bool {
+        if (this.isInvulnerable || this.isDestroyed || this.hitPending) {
+            return false
+        }
+        this.hitPending = true
+        return true
+    }
+
+    +consumeFireRequest(): bool {
+        if (this.fireRequested) {
+            this.fireRequested = false
+            return true
+        }
+        return false
+    }
+
+    +getX(): float32 { return this.x }
+    +getY(): float32 { return this.y }
+    +getEnergy(): int32 { return this.energy }
+    +getIsDestroyed(): bool { return this.isDestroyed }
+    +getExplosionDone(): bool { return this.explosionDone }
+
+    behavior: parallel {
+        // Region 1 (orthogonal): Movement, thrust animation, firing, and death explosion
+        flight: exclusive {
+            thrustIdx: int32 = 0
+            tickCount: int32 = 0
+            fireCooldown: int32 = 0
+
+            goto active
+
+            active: [this.isDestroyed -> destroyed] {
+                loop {
+                    if (this.win.isKeyDown("Left") || this.win.isKeyDown("a")) {
+                        this.x = this.x - 6.0
+                    }
+                    if (this.win.isKeyDown("Right") || this.win.isKeyDown("d")) {
+                        this.x = this.x + 6.0
+                    }
+                    if (this.x < 42.0) { this.x = 42.0 }
+                    if (this.x > 758.0) { this.x = 758.0 }
+
+                    if (fireCooldown > 0) {
+                        fireCooldown = fireCooldown - 1
+                    }
+                    if (this.win.isKeyDown("Space") && fireCooldown == 0) {
+                        this.fireRequested = true
+                        fireCooldown = 14
+                    }
+
+                    tickCount = tickCount + 1
+                    if (tickCount % 4 == 0) {
+                        thrustIdx = (thrustIdx + 1) % 3
+                        this.thrustSprite.setImage(this.thrustFrames[thrustIdx])
+                    }
+
+                    this.shipSprite.setPosition(this.x, this.y)
+                    this.thrustSprite.setPosition(this.x, this.y + 42.0)
+                }
+            }
+
+            active.afterUpdate() {
+                .= this.win.frameManager.waitNextFrame()
+            }
+
+            destroyed: {
+                this.shipSprite.setVisible(false)
+                this.thrustSprite.setVisible(false)
+                this.explSprite.setPosition(this.x, this.y)
+                this.explSprite.setVisible(true)
+                cfor f: int32 in 0..3 {
+                    this.explSprite.setImage(this.explFrames[f])
+                    .= Async.delay(0.16)
+                }
+                this.explSprite.setVisible(false)
+                this.explosionDone = true
+            }
+        }
+
+        // Region 2 (orthogonal sibling): Invulnerability & 3-second blinking when hit
+        shield: exclusive {
+            goto vulnerable
+
+            vulnerable: {
+                loop {
+                    if (this.isDestroyed) {
+                        .= Async.delay(0.1)
+                        continue
+                    }
+                    if (this.hitPending) {
+                        this.hitPending = false
+                        this.energy = this.energy - 1
+                        IO.Console.log($"[PLAYER HIT] Remaining energy: {this.energy}")
+                        if (this.energy <= 0) {
+                            this.isDestroyed = true
+                            IO.Console.log("[PLAYER DESTROYED] Energy depleted!")
+                        } else {
+                            goto parent.invulnerable
+                        }
+                    }
+                }
+            }
+
+            vulnerable.afterUpdate() {
+                .= this.win.frameManager.waitNextFrame()
+            }
+
+            invulnerable: {
+                this.isInvulnerable = true
+                IO.Console.log("[SHIELD] Blinking & invulnerable for 3.0 seconds...")
+                vis: bool = false
+                cfor step: int32 in 0..25 {
+                    if (this.isDestroyed) {
+                        break
+                    }
+                    this.shipSprite.setVisible(vis)
+                    vis = !vis
+                    .= Async.delay(0.12)
+                }
+                if (!this.isDestroyed) {
+                    this.shipSprite.setVisible(true)
+                }
+                this.isInvulnerable = false
+                IO.Console.log("[SHIELD] Invulnerability ended.")
+                goto parent.vulnerable
+            }
+        }
+    }
+}
+
+unit AlienInvader {
+    sprite: Sprite = new Sprite()
+    explSprite: Sprite = new Sprite()
+    frames: [Image] = [Image].alloc(3)
+    explFrames: [Image] = [Image].alloc(3)
+
+    x: float32 = 0.0
+    y: float32 = 0.0
+    alive: bool = true
+    exploding: bool = false
+    frameIdx: int32 = 0
+
+    constructor(startX: float32, startY: float32, startFrame: int32) {
+        this.x = startX
+        this.y = startY
+        this.frameIdx = startFrame % 3
+        this.frames[0] = Load($"{SPRITE_DIR}/alien_0.png")
+        this.frames[1] = Load($"{SPRITE_DIR}/alien_1.png")
+        this.frames[2] = Load($"{SPRITE_DIR}/alien_2.png")
+
+        this.explFrames[0] = Load($"{SPRITE_DIR}/explosion_0.png")
+        this.explFrames[1] = Load($"{SPRITE_DIR}/explosion_1.png")
+        this.explFrames[2] = Load($"{SPRITE_DIR}/explosion_2.png")
+
+        this.sprite.setImage(this.frames[this.frameIdx])
+        this.sprite.setScale(0.42, 0.42)
+        this.sprite.setPosition(this.x, this.y)
+
+        this.explSprite.setImage(this.explFrames[0])
+        this.explSprite.setScale(0.55, 0.55)
+        this.explSprite.setVisible(false)
+    }
+
+    +setPos(nx: float32, ny: float32) {
+        this.x = nx
+        this.y = ny
+        this.sprite.setPosition(this.x, this.y)
+    }
+
+    +advanceAnim() {
+        if (this.alive) {
+            this.frameIdx = (this.frameIdx + 1) % 3
+            this.sprite.setImage(this.frames[this.frameIdx])
+        }
+    }
+
+    +destroy() {
+        if (this.alive) {
+            this.alive = false
+            this.exploding = true
+            this.sprite.setVisible(false)
+            this.explSprite.setPosition(this.x, this.y)
+            this.explSprite.setVisible(true)
+        }
+    }
+
+    +getX(): float32 { return this.x }
+    +getY(): float32 { return this.y }
+    +isAlive(): bool { return this.alive }
+
+    behavior {
+        goto idle
+
+        idle: {
+            if (this.exploding) {
+                for f: int32 in 0..3 {
+                    this.explSprite.setImage(this.explFrames[f])
+                    .= Async.delay(0.11)
+                }
+                this.explSprite.setVisible(false)
+                this.exploding = false
+            }
+            .= Async.delay(0.05)
+            goto parent.idle
+        }
+    }
+}
+
+unit Projectile {
+    sprite: Sprite = new Sprite()
+    x: float32 = 0.0
+    y: float32 = 0.0
+    vy: float32 = 0.0
+    active: bool = false
+
+    constructor(imgPath: string, scale: float32) {
+        this.sprite.setImage(Load(imgPath))
+        this.sprite.setScale(scale, scale)
+        this.sprite.setVisible(false)
+    }
+
+    +spawn(sx: float32, sy: float32, speedY: float32) {
+        this.x = sx
+        this.y = sy
+        this.vy = speedY
+        this.active = true
+        this.sprite.setPosition(this.x, this.y)
+        this.sprite.setVisible(true)
+    }
+
+    +step() {
+        if (this.active) {
+            this.y = this.y + this.vy
+            if (this.y < -40.0 || this.y > 640.0) {
+                this.deactivate()
+            } else {
+                this.sprite.setPosition(this.x, this.y)
+            }
+        }
+    }
+
+    +deactivate() {
+        this.active = false
+        this.sprite.setVisible(false)
+    }
+
+    +isActive(): bool { return this.active }
+    +getX(): float32 { return this.x }
+    +getY(): float32 { return this.y }
+}
+
+unit SpaceInvadersGame {
+    win: Window = new Window("Horizon Space Invaders (Orthogonal HSM + K Event Loops)")
+    root: StackLayout = new StackLayout()
+    player: PlayerShip
+    aliens: [AlienInvader] = [AlienInvader].alloc(NUM_ALIENS)
+    lasers: [Projectile] = [Projectile].alloc(MAX_LASERS)
+    enemyBeams: [Projectile] = [Projectile].alloc(MAX_ENEMY_BEAMS)
+
+    alienDir: float32 = 2.2
+    score: int32 = 0
+    tick: int32 = 0
+    finished: bool = false
+
+    constructor() {
+        this.win.setBackground(8, 12, 26)
+        this.win.root = this.root
+
+        this.player = new PlayerShip(this.win)
+        this.root.add(this.player.thrustSprite)
+        this.root.add(this.player.shipSprite)
+        this.root.add(this.player.explSprite)
+
+        for i: int32 in 0..NUM_ALIENS {
+            col: int32 = i % 5
+            row: int32 = i / 5
+            ax: float32 = 160.0 + col * 115.0
+            ay: float32 = 75.0 + row * 70.0
+            this.aliens[i] = new AlienInvader(ax, ay, i)
+            this.root.add(this.aliens[i].sprite)
+            this.root.add(this.aliens[i].explSprite)
+        }
+
+        for i: int32 in 0..MAX_LASERS {
+            this.lasers[i] = new Projectile($"{SPRITE_DIR}/player_laser.png", 0.45)
+            this.root.add(this.lasers[i].sprite)
+        }
+
+        for i: int32 in 0..MAX_ENEMY_BEAMS {
+            this.enemyBeams[i] = new Projectile($"{SPRITE_DIR}/enemy_beam.png", 0.45)
+            this.root.add(this.enemyBeams[i].sprite)
+        }
+
+        IO.Console.log("Space Invaders ready! Controls: [A/D or Left/Right] Move, [Space] Fire, [Esc] Quit")
+    }
+
+    +waitUntilFinished() {
+        .= this.waitUntilKilled()
+    }
+
+    dispose() {
+        this.player.kill()
+        for i: int32 in 0..NUM_ALIENS {
+            this.aliens[i].kill()
+        }
+    }
+
+    behavior {
+        goto playing
+
+        playing: {
+            loop {
+                if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                    IO.Console.log("Quit requested.")
+                    this.kill()
+                    return
+                }
+
+                if (this.player.getIsDestroyed()) {
+                    if (this.player.getExplosionDone()) {
+                        IO.Console.log($"GAME OVER! Final Score: {this.score}")
+                        this.kill()
+                        return
+                    }
+                    .= this.win.frameManager.waitNextFrame()
+                    continue
+                }
+
+                // Spawn player laser on Space
+                if (this.player.consumeFireRequest()) {
+                    for l: int32 in 0..MAX_LASERS {
+                        if (!this.lasers[l].isActive()) {
+                            this.lasers[l].spawn(this.player.getX(), this.player.getY() - 42.0, -11.0)
+                            break
+                        }
+                    }
+                }
+
+                // Advance player lasers & check hits against aliens
+                for l: int32 in 0..MAX_LASERS {
+                    if (this.lasers[l].isActive()) {
+                        this.lasers[l].step()
+                        lx: float32 = this.lasers[l].getX()
+                        ly: float32 = this.lasers[l].getY()
+                        for a: int32 in 0..NUM_ALIENS {
+                            if (this.aliens[a].isAlive()) {
+                                dx: float32 = lx - this.aliens[a].getX()
+                                dy: float32 = ly - this.aliens[a].getY()
+                                if (dx > -28.0 && dx < 28.0 && dy > -26.0 && dy < 26.0) {
+                                    this.lasers[l].deactivate()
+                                    this.aliens[a].destroy()
+                                    this.score = this.score + 100
+                                    IO.Console.log($"Alien #{a} destroyed! Score={this.score}")
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // March alien formation & check win
+                aliveCount: int32 = 0
+                hitEdge: bool = false
+                for a: int32 in 0..NUM_ALIENS {
+                    if (this.aliens[a].isAlive()) {
+                        aliveCount = aliveCount + 1
+                        nx: float32 = this.aliens[a].getX() + this.alienDir
+                        if (nx < 55.0 || nx > 745.0) {
+                            hitEdge = true
+                        }
+                    }
+                }
+
+                if (aliveCount == 0) {
+                    IO.Console.log($"VICTORY! All aliens cleared! Final Score={this.score}")
+                    this.kill()
+                    return
+                }
+
+                dropY: float32 = 0.0
+                if (hitEdge) {
+                    this.alienDir = -this.alienDir
+                    dropY = 16.0
+                }
+
+                this.tick = this.tick + 1
+                animStep: bool = (this.tick % 12 == 0)
+                for a: int32 in 0..NUM_ALIENS {
+                    if (this.aliens[a].isAlive()) {
+                        this.aliens[a].setPos(this.aliens[a].getX() + this.alienDir, this.aliens[a].getY() + dropY)
+                        if (animStep) {
+                            this.aliens[a].advanceAnim()
+                        }
+                    }
+                }
+
+                // Periodic enemy beam firing
+                if (this.tick % 32 == 0) {
+                    shooter: int32 = Random.uniform(0, NUM_ALIENS - 1)
+                    if (this.aliens[shooter].isAlive()) {
+                        for b: int32 in 0..MAX_ENEMY_BEAMS {
+                            if (!this.enemyBeams[b].isActive()) {
+                                this.enemyBeams[b].spawn(this.aliens[shooter].getX(), this.aliens[shooter].getY() + 26.0, 5.5)
+                                break
+                            }
+                        }
+                    }
+                }
+
+                // Advance enemy beams & check hit against player
+                px: float32 = this.player.getX()
+                py: float32 = this.player.getY()
+                for b: int32 in 0..MAX_ENEMY_BEAMS {
+                    if (this.enemyBeams[b].isActive()) {
+                        this.enemyBeams[b].step()
+                        bx: float32 = this.enemyBeams[b].getX()
+                        by: float32 = this.enemyBeams[b].getY()
+                        dx: float32 = bx - px
+                        dy: float32 = by - py
+                        if (dx > -26.0 && dx < 26.0 && dy > -30.0 && dy < 30.0) {
+                            this.enemyBeams[b].deactivate()
+                            this.player.tryHit()
+                        }
+                    }
+                }
+            }
+        }
+
+        playing.afterUpdate() {
+            .= this.win.frameManager.waitNextFrame()
+        }
+    }
+}
+
+game: SpaceInvadersGame = new SpaceInvadersGame()
+.= game.waitUntilFinished()
+game.dispose()

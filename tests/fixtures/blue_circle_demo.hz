@@ -1,0 +1,40 @@
+from Horizon.UI import Window
+from Horizon.UI2D import FrameBufferCanvas
+
+unit CirculoApp {
+    win: Window = new Window("Círculo Azul (píxel a píxel)")
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+
+    constructor() {
+        this.win.root = this.canvas
+        this.canvas.clear("#0f172a")
+
+        cx: int32 = 400
+        cy: int32 = 300
+        r: int32 = 120
+        r2: int32 = r * r
+
+        pfor y: int32 in (cy - r)..=(cy + r) {
+            for x: int32 in (cx - r)..=(cx + r) {
+                dx: int32 = x - cx
+                dy: int32 = y - cy
+                if (dx * dx + dy * dy <= r2) {
+                    this.canvas.setPixel(x, y, 59, 130, 246)
+                }
+            }
+        }
+    }
+
+    behavior {
+        loop {
+            if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                this.kill()
+                return
+            }
+            .= this.win.frameManager.waitNextFrame()
+        }
+    }
+}
+
+app: CirculoApp = new CirculoApp()
+.= app.waitUntilKilled()

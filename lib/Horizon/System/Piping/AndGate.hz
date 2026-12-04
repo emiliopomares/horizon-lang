@@ -1,0 +1,24 @@
+// Horizon.System.Piping.AndGate — 2-input logical AND conduit (inA && inB -> output)
+
+unit AndGate {
+    inA: inlet bool
+    inB: inlet bool
+    output: outlet bool
+    valA: bool = false
+    valB: bool = false
+
+    constructor() {
+        this.inA.onUpdate = (a: bool) {
+            this.valA = a
+            this.output = this.valA && this.valB
+        }
+        this.inB.onUpdate = (b: bool) {
+            this.valB = b
+            this.output = this.valA && this.valB
+        }
+    }
+
+    value(): bool {
+        return this.valA && this.valB
+    }
+}

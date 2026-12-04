@@ -1,0 +1,53 @@
+from Horizon.LLM import LLMClient, ChatHistory, LLMStreamResult, LLMInferenceResult
+from Horizon.System import Env, IO
+
+baseUrl: string = Env.get("LLM_BASE_URL", "http://192.168.1.207:11434/v1")
+apiKey: string = Env.get("LLM_API_KEY", "ollama")
+model: string = Env.get("LLM_MODEL", "qwen3.8:27b-128k-mtp")
+
+// 1. Fluent ChatHistory setup & LLMClient configuration
+history: ChatHistory = new ChatHistory()
+history.addSystem("You are Horizon Assistant. Reply in one very short sentence.")
+llm: LLMClient = new LLMClient(
+    baseUrl=baseUrl,
+    apiKey=apiKey,
+    model=model,
+    memory=history
+)
+
+// 2. Fluent sync inference train
+syncReply: LLMInferenceResult = llm
+    .setTemperature(0.4)
+    .infer("Hello, how are you?")
+IO.Console.log($"SYNC: {syncReply.text}")
+IO.Console.log($"SYNC METRICS: in={syncReply.tokens.input} out={syncReply.tokens.output} reasoning={syncReply.tokens.reasoning} ttft={syncReply.latency.ttft}s total={syncReply.latency.total}s")
+
+// 3. Hierarchical async inference (awaited with .=)
+asyncReply: LLMInferenceResult .= llm.async.infer("What is your name?")
+IO.Console.log($"ASYNC: {asyncReply.text}")
+
+// 4. Multiline fluent async streaming train
+streamed: LLMInferenceResult .= llm.async
+    .onStream((chunk: LLMStreamResult) -> void {
+        if (!chunk.done) {
+            IO.Console.log($"DELTA: {chunk.delta}")
+        }
+    })
+    .infer("Count from 1 to 3 separated by commas.")
+IO.Console.log($"STREAMED: {streamed.text}")
+IO.Console.log($"STREAMED METRICS: in={streamed.tokens.input} out={streamed.tokens.output} reasoning={streamed.tokens.reasoning} ttft={streamed.latency.ttft}s total={streamed.latency.total}s")
+
+// 5. Inspect conversation turns
+IO.Console.log("=== HISTORY ===")
+IO.Console.log(history.toTurns(userPrefix="user", agentPrefix="assistant"))
+
+// 6. Network error handling with inline catch
+offlineClient: LLMClient = new LLMClient(baseUrl="http://127.0.0.1:1/v1", apiKey="test")
+safeReply: string = offlineClient.infer("ping").text catch "offline"
+IO.Console.log($"FALLBACK: {safeReply}")
+
+catch (KilledException) {
+    IO.Console.log("Interrupted by Ctrl+C (KilledException).")
+} catch (e: Exception) {
+    IO.Console.log($"Error: {e.toString()}")
+}

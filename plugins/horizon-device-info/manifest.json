@@ -1,0 +1,40 @@
+{
+  "name": "horizon-device-info",
+  "namespace": "horizon_device_info",
+  "horizonModule": "Horizon.Hardware.DeviceInfo",
+  "aliases": ["DeviceInfo"],
+  "library": "device_info.so",
+  "hostBridge": "host.cjs",
+  "symbols": {
+    "get_uptime": {
+      "kind": "function",
+      "signature": "() -> int32",
+      "params": [],
+      "result": ["i32"]
+    },
+    "getUptime": {
+      "kind": "function",
+      "nativeName": "get_uptime",
+      "signature": "() -> int32",
+      "params": [],
+      "result": ["i32"]
+    },
+    "get_cpu_temp": {
+      "kind": "function",
+      "signature": "() -> float32",
+      "params": [],
+      "result": ["f32"]
+    },
+    "getCpuTemp": {
+      "kind": "function",
+      "nativeName": "get_cpu_temp",
+      "signature": "() -> float32",
+      "params": [],
+      "result": ["f32"]
+    }
+  },
+  "cpp": {
+    "header": "plugins/horizon-device-info/device_info.hpp",
+    "includePaths": ["{projectRoot}/plugins/horizon-device-info"]
+  }
+}

@@ -1,0 +1,148 @@
+module Iris.App
+
+from Iris import AppInternal
+
+unit Component {
+    id: string = ""
+    type: string = ""
+    weight: int32 = 0
+}
+
+unit VerticalLayout: Component {
+    children: [Component] = []
+
+    constructor() {
+        this.type = "VerticalLayout"
+    }
+
+    add(c: Component) {
+        children.append(c)
+    }
+}
+
+unit HorizontalLayout: Component {
+    children: [Component] = []
+
+    constructor() {
+        this.type = "HorizontalLayout"
+    }
+
+    add(c: Component) {
+        children.append(c)
+    }
+}
+
+unit StackedLayout: Component {
+    children: [Component] = []
+
+    constructor() {
+        this.type = "StackedLayout"
+    }
+
+    add(c: Component) {
+        children.append(c)
+    }
+}
+
+unit WebcamView: Component {
+    withAudio: bool = false
+
+    constructor() {
+        this.type = "WebcamView"
+    }
+}
+
+unit Canvas: Component {
+    constructor() {
+        this.type = "Canvas"
+    }
+}
+
+unit Button: Component {
+    label: string = ""
+    clicked: outlet int32
+
+    constructor(label: string, weight: int32) {
+        this.type = "Button"
+        this.label = label
+        this.weight = weight
+    }
+}
+
+unit Switch: Component {
+    label: string = ""
+    isOn: int32 = 0
+    changed: outlet int32
+
+    constructor(label: string, weight: int32) {
+        this.type = "Switch"
+        this.label = label
+        this.weight = weight
+    }
+}
+
+unit Loudspeaker: Component {
+    volume: int32 = 50
+
+    constructor(weight: int32) {
+        this.type = "Loudspeaker"
+        this.weight = weight
+    }
+}
+
+unit Microphone: Component {
+    enabled: int32 = 0
+
+    constructor(weight: int32) {
+        this.type = "Microphone"
+        this.weight = weight
+    }
+}
+
+unit Label: Component {
+    text: string = ""
+
+    constructor(text: string, weight: int32) {
+        this.type = "Label"
+        this.text = text
+        this.weight = weight
+    }
+}
+
+unit TextField: Component {
+    text: string = ""
+    changed: outlet string
+
+    constructor(text: string, weight: int32) {
+        this.type = "TextField"
+        this.text = text
+        this.weight = weight
+    }
+}
+
+unit TextArea: Component {
+    text: string = ""
+    changed: outlet string
+
+    constructor(text: string, weight: int32) {
+        this.type = "TextArea"
+        this.text = text
+        this.weight = weight
+    }
+}
+
+unit Title: Component {
+    text: string = ""
+
+    constructor(text: string, weight: int32) {
+        this.type = "Title"
+        this.text = text
+        this.weight = weight
+    }
+}
+
+unit App {
+    RegisterUI(root: Component) {
+        AppInternal.RegisterUI(root)
+    }
+}

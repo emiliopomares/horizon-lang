@@ -1,64 +1,90 @@
 from Horizon.System import IO
 
-unit Main {
-    behavior {
-        IO.Console.Log("Testing Exceptions...", color=IO.Console.Colors.Green)
-        
-        {
-            IO.Console.Log("Inside try block")
-            throw new ValueError("Oops, something went wrong!")
-        }.onException(e: ValueError) {
-            IO.Console.Log($"Caught expected ValueError: {e.get_message()}", color=IO.Console.Colors.Orange)
-        }.onException(e: Exception) {
-            IO.Console.Log($"Caught generic Exception: {e.get_message()}", color=IO.Console.Colors.Red)
-        }.finally() {
-            IO.Console.Log("Cleanup in finally block")
-        }
-        
-        IO.Console.Log("Testing nested exceptions...")
-        
-        {
-            {
-                throw new RuntimeException("Nested error")
-            }.onException(e: ValueError) {
-                IO.Console.Log("This should NOT be caught here")
-            }
-        }.onException(e: Exception) {
-            IO.Console.Log($"Caught nested exception in outer block: {e.get_message()}", color=IO.Console.Colors.Cyan)
-        }
+fn parsePositive(val: int32): int32 {
+    if (val <= 0) {
+        throw ValueError("Expected positive integer")
+    }
+    return val * 2
+}
 
-        IO.Console.Log("Testing Division by Zero...")
-        {
-            let a = 10
-            let b = 0
-            let c = a / b
-        }.onException(e: ArithmeticException) {
-            IO.Console.Log($"Caught expected ArithmeticException: {e.get_message()}", color=IO.Console.Colors.Purple)
-        }
-
-        IO.Console.Log("Testing Null Reference Access...")
-        {
-            let mut s: Main = null
-            s.dispatchNotify("test", "payload")
-        }.onException(e: NullReferenceException) {
-            IO.Console.Log($"Caught expected NullReferenceException: {e.get_message()}", color=IO.Console.Colors.Grey)
-        }
-
-        IO.Console.Log("Testing Finally with UNCAUGHT exception...")
-        {
-            {
-                {
-                    throw new RuntimeException("This will not be caught locally")
-                }.finally() {
-                    IO.Console.Log("FINALLY block executed for uncaught exception", color=IO.Console.Colors.Green)
-                }
-            }.onException(e: ValueError) {
-                 IO.Console.Log("Should NOT be caught here")
-            }
-        }.onException(e: RuntimeException) {
-            IO.Console.Log($"Caught at top level: {e.get_message()}")
-        }
-        
-        IO.Console.Log("Tests Completed Successfully!", color=IO.Console.Colors.Green)
+class Probe {
+    ping(): string {
+        return "pong"
     }
 }
+
+unit Main {
+    behavior {
+        IO.Console.log("Testing Exceptions...", color=IO.Console.Colors.Green)
+
+        // 1. do { ... } catch + defer cleanup
+        do {
+            defer {
+                IO.Console.log("Cleanup in defer block")
+            }
+            IO.Console.log("Inside do block")
+            throw ValueError("Oops, something went wrong!")
+        } catch (e: ValueError) {
+            IO.Console.log($"Caught expected ValueError: {e.getMessage()}", color=IO.Console.Colors.Orange)
+        } catch (e: Exception) {
+            IO.Console.log($"Caught generic Exception: {e.getMessage()}", color=IO.Console.Colors.Red)
+        }
+
+        // 2. Nested floating exceptions (unmatched inner catch floats to outer catch)
+        IO.Console.log("Testing nested floating exceptions...")
+        do {
+            do {
+                throw RuntimeException("Nested error")
+            } catch (e: ValueError) {
+                IO.Console.log("This should NOT be caught here")
+            }
+        } catch (e: Exception) {
+            IO.Console.log($"Caught nested exception in outer block: {e.getMessage()}", color=IO.Console.Colors.Cyan)
+        }
+
+        // 3. Division by zero -> ArithmeticException
+        IO.Console.log("Testing Division by Zero...")
+        do {
+            a: int32 = 10
+            b: int32 = 0
+            c: int32 = a / b
+            IO.Console.log($"Unreachable: {c}")
+        } catch (e: ArithmeticException) {
+            IO.Console.log($"Caught expected ArithmeticException: {e.getMessage()}", color=IO.Console.Colors.Purple)
+        }
+
+        // 4. Null reference access -> NullReferenceException
+        IO.Console.log("Testing Null Reference Access...")
+        do {
+            s: Probe = null
+            res: string = s.ping()
+            IO.Console.log($"Unreachable: {res}")
+        } catch (e: NullReferenceException) {
+            IO.Console.log($"Caught expected NullReferenceException: {e.getMessage()}", color=IO.Console.Colors.Grey)
+        }
+
+        // 5. Defer runs on uncaught floating exception
+        IO.Console.log("Testing defer with UNCAUGHT local exception...")
+        do {
+            do {
+                defer {
+                    IO.Console.log("DEFER block executed for uncaught exception", color=IO.Console.Colors.Green)
+                }
+                throw RuntimeException("This will not be caught locally")
+            } catch (e: ValueError) {
+                IO.Console.log("Should NOT be caught here")
+            }
+        } catch (e: RuntimeException) {
+            IO.Console.log($"Caught at top level: {e.getMessage()}")
+        }
+
+        // 6. Inline 1-line catch fallback expression
+        safeVal: int32 = parsePositive(-5) catch 99
+        okVal: int32 = parsePositive(21) catch 0
+        IO.Console.log($"Inline catch results: safeVal={safeVal}, okVal={okVal}")
+
+        IO.Console.log("Tests Completed Successfully!", color=IO.Console.Colors.Green)
+    }
+}
+
+m: Main = new Main()

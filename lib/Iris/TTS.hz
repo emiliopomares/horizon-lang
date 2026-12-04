@@ -1,0 +1,4 @@
+module Iris.TTS
+
+// Text-To-Speech API stub
+// The implementation is provided by the iris-runtime WASM imports.

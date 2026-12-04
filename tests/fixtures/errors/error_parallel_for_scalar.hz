@@ -1,0 +1,6 @@
+
+sum: int32 = 0
+parallel for i in 0..10 {
+    sum += i
+}
+IO.Console.Log("sum = ${sum}")

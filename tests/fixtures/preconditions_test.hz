@@ -1,0 +1,65 @@
+from Horizon.System import IO
+
+fn checkUnder20(x: int32): string [x < 20] {
+    return $"ok:{x}"
+}
+
+fn clampPercent(p: int32): int32 [p >= 0 && p <= 100] {
+    return p
+}
+
+class Account {
+    owner: string
+    balance: int32
+
+    constructor(owner: string, initial: int32) [owner != "" && initial >= 0] {
+        this.owner = owner
+        this.balance = initial
+    }
+
+    deposit(amount: int32): int32 [amount > 0] {
+        this.balance = this.balance + amount
+        return this.balance
+    }
+}
+
+unit Motor {
+    speed: float32 = 0.0
+
+    +setSpeed(s: float32): float32 [s >= 0.0 && s <= 100.0] {
+        this.speed = s
+        return this.speed
+    }
+}
+
+// 1. Valid calls
+IO.Console.log(checkUnder20(10))
+IO.Console.log($"percent={clampPercent(75)}")
+
+acc: Account = new Account("Ada", 50)
+IO.Console.log($"balance={acc.deposit(25)}")
+
+motor: Motor = new Motor()
+IO.Console.log($"speed={motor.setSpeed(42.5)}")
+
+// 2. Failing guard caught by ValidationError
+do {
+    bad: string = checkUnder20(25)
+    IO.Console.log($"UNEXPECTED: {bad}")
+} catch (e: ValidationError) {
+    IO.Console.log($"Caught ValidationError: {e.message}")
+}
+
+// 3. Failing guard also caught by ValueError (ValidationError <: ValueError)
+do {
+    acc2: Account = new Account("", 10)
+    IO.Console.log($"UNEXPECTED: {acc2.owner}")
+} catch (e: ValueError) {
+    IO.Console.log($"Caught as ValueError: {e.message}")
+}
+
+// 4. Inline catch fallback on unit +method precondition
+fallbackSpeed: float32 = motor.setSpeed(150.0) catch -1.0
+IO.Console.log($"fallbackSpeed={fallbackSpeed}")
+
+motor.kill()

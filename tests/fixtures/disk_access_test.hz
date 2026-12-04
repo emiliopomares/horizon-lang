@@ -1,0 +1,14 @@
+from Horizon.System import IO
+from DiskAccess import ListFiles
+
+unit Main {
+    behavior {
+        IO.Console.Log("=== Horizon DiskAccess Sandboxing Demo ===", color=IO.Console.Colors.Green)
+        
+        files: string = ListFiles()
+        IO.Console.Log("Files listed by DiskAccess plugin:")
+        IO.Console.Log(files, color=IO.Console.Colors.Cyan)
+    }
+}
+
+main: Main = new Main()

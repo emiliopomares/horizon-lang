@@ -1,0 +1,34 @@
+from Horizon.System.IO import Console
+from Horizon.UI2D import FrameBufferCanvas, Palettes
+from Horizon.UI2D.Palettes import Palette, ColorRGB, ega, nes
+
+// 1. Namespace import: Palettes.c64(), Palettes.pico8(), etc.
+p64: Palette = Palettes.c64()
+Console.log($"P64={p64}")
+Console.log($"P64_SIZE={p64.size()}")
+Console.log($"P64_0={p64[0]} hex={p64[0].toHex()}")
+Console.log($"P64_WRAP18={p64[18%].toHex()} eq2={p64[2].toHex()}")
+Console.log($"P64_WRAPNEG={p64[-1%].toHex()} eq15={p64[15].toHex()}")
+
+// 2. Direct function import: ega(), nes()
+pEga: Palette = ega()
+pNes: Palette = nes()
+Console.log($"EGA_BROWN={pEga[6].toHex()}")
+Console.log($"NES_SIZE={pNes.size()}")
+
+// 3. Other palettes
+Console.log($"CGA={Palettes.cga().size()} GB={Palettes.gameboy().size()} AMSTRAD={Palettes.amstrad().size()} SWEETIE={Palettes.sweetie16().size()}")
+
+// 4. Iteration over pal.colors
+count: int32 = 0
+for c in Palettes.gameboy().colors {
+    count = count + 1
+}
+Console.log($"GB_ITER={count}")
+
+// 5. Compatible with FrameBufferCanvas.setPixel(x, y, pal[idx%])
+canvas: FrameBufferCanvas = new FrameBufferCanvas(32, 8)
+for x: int32 in 0..32 {
+    canvas.setPixel(x, 0, p64[x%])
+}
+Console.log("CANVAS_OK=true")

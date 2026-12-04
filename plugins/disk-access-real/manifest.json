@@ -1,0 +1,26 @@
+{
+  "name": "disk-access-real",
+  "namespace": "disk_access",
+  "horizonModule": "Horizon.DiskAccess",
+  "aliases": ["DiskAccess"],
+  "loadByDefault": true,
+  "library": "libdisk_access_real.so",
+  "hostBridge": "host.cjs",
+  "symbols": {
+    "ListFiles": {
+      "kind": "function",
+      "signature": "() -> string",
+      "params": [],
+      "result": ["i32"]
+    }
+  },
+  "callMappings": {
+    "DiskAccess.ListFiles": "disk_access.ListFiles"
+  },
+  "cpp": {
+    "header": "plugins/disk-access-real/disk_access.hpp",
+    "includePaths": [],
+    "linkFlags": "-L{projectRoot}/plugins/disk-access-real -ldisk_access_real -Wl,-rpath,{projectRoot}/plugins/disk-access-real",
+    "types": {}
+  }
+}

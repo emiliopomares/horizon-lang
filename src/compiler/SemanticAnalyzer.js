@@ -4,151 +4,585 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+const BUILTIN_EXCEPTION_TYPES = [
+    'Exception', 'RuntimeException', 'ValueError', 'ValidationError', 'ParseError',
+    'NetworkException', 'PermissionException', 'RpcTimeoutException',
+    'BrokerUnavailableException', 'TargetOfflineException',
+    'NullReferenceException', 'ArithmeticException', 'KilledException'
+];
+
+const NUMERIC_TYPES = new Set([
+    'int8', 'int16', 'int32', 'int64',
+    'uint8', 'uint16', 'uint32', 'uint64',
+    'float32', 'float64', 'int', 'float'
+]);
+
+const NUMERIC_LIST_METHODS = new Set([
+    'sum', 'product', 'min', 'max', 'argmin', 'argmax',
+    'mean', 'median', 'quantile', 'variance', 'std',
+    'cumsum', 'dot', 'norm', 'normalized',
+    'scale', 'addScalar', 'clamp', 'abs'
+]);
+
+const FUNCTIONAL_LIST_METHODS = new Set(['filter', 'map']);
+
+const LIST_BUILTIN_METHODS = new Set([
+    'length', 'size', 'append', 'push', 'pop', 'clear', 'empty',
+    'push_back', 'reserve', 'resize', 'clone', 'contains', 'indexOf',
+    ...NUMERIC_LIST_METHODS,
+    ...FUNCTIONAL_LIST_METHODS
+]);
+
+const STRING_BUILTIN_METHODS = new Map([
+    ['parseInt8', 'int8'], ['parseInt16', 'int16'], ['parseInt32', 'int32'], ['parseInt64', 'int64'],
+    ['parseUint8', 'uint8'], ['parseUint16', 'uint16'], ['parseUint32', 'uint32'], ['parseUint64', 'uint64'],
+    ['parseFloat32', 'float32'], ['parseFloat64', 'float64'],
+    ['parseBool', 'bool'],
+    ['trim', 'string'], ['toLower', 'string'], ['toUpper', 'string'],
+]);
+
 class SemanticAnalyzer {
     constructor() {
+        this.functions = new Map();
         this.units = new Map();
+        this.classes = new Map();
         this.interfaces = new Map();
         this.structs = new Map();
         this.fileScopes = new Map();
         this.sources = new Map();
+        this.currentReturnType = null;
+        this.hzFileNamespaces = new Map();
+        this.hzFileNamespacesByFile = new Map();
+    }
+
+    _splitTopLevel(str, sepChar = ',') {
+        const parts = [];
+        let cur = '';
+        let depth = 0;
+        for (let i = 0; i < str.length; i++) {
+            const ch = str[i];
+            if (ch === '<' || ch === '[' || ch === '{' || ch === '(') depth++;
+            else if (ch === '>' || ch === ']' || ch === '}' || ch === ')') depth--;
+            if (ch === sepChar && depth === 0) {
+                parts.push(cur.trim());
+                cur = '';
+            } else {
+                cur += ch;
+            }
+        }
+        if (cur.trim().length > 0) parts.push(cur.trim());
+        return parts;
+    }
+
+    _stripGenericArgs(typeStr) {
+        if (!typeStr || typeof typeStr !== 'string') return typeStr;
+        const idx = typeStr.indexOf('<');
+        if (idx === -1) return typeStr.trim();
+        return typeStr.slice(0, idx).trim();
+    }
+
+    _extractGenericArgs(typeStr) {
+        if (!typeStr || typeof typeStr !== 'string') return [];
+        const open = typeStr.indexOf('<');
+        const close = typeStr.lastIndexOf('>');
+        if (open === -1 || close === -1 || close <= open) return [];
+        return this._splitTopLevel(typeStr.slice(open + 1, close), ',');
+    }
+
+    _substituteGenerics(typeStr, genericParams = [], genericArgs = []) {
+        if (!typeStr || typeof typeStr !== 'string' || genericParams.length === 0 || genericArgs.length === 0) {
+            return typeStr;
+        }
+        let result = typeStr;
+        for (let i = 0; i < Math.min(genericParams.length, genericArgs.length); i++) {
+            const param = genericParams[i];
+            const arg = genericArgs[i];
+            const re = new RegExp(`\\b${param}\\b`, 'g');
+            result = result.replace(re, arg);
+        }
+        return result;
     }
 
     getSymbolType(name, lexicalScope) {
         let curr = lexicalScope;
         while (curr) {
             if (curr.types && curr.types.has(name)) return curr.types.get(name);
-            if (curr.symbols && curr.symbols.has(name)) {
-                return 'auto';
-            }
+            if (curr.symbols && curr.symbols.has(name)) return 'auto';
             curr = curr.parent;
         }
         return null;
     }
 
-    findUnitMember(unitName, memberName) {
-        const unitEntry = this.units.get(unitName);
-        if (!unitEntry) return null;
-        const unitDecl = unitEntry.node;
-        const prop = unitDecl.body.find(e => e.name === memberName);
-        if (prop) return prop;
-        if (unitDecl.baseTypes) {
-            for (const base of unitDecl.baseTypes) {
-                const baseProp = this.findUnitMember(base, memberName);
+    findUnitOrClassMember(typeName, memberName) {
+        const baseName = this._stripGenericArgs(typeName);
+        const genericArgs = this._extractGenericArgs(typeName);
+        const entry = this.units.get(baseName) || this.classes.get(baseName);
+        if (!entry) return null;
+        const decl = entry.node || entry;
+        const prop = decl.body.find(e => e.name === memberName);
+        if (prop) {
+            const subType = this._substituteGenerics(prop.varType || prop.returnType, decl.genericParams || [], genericArgs);
+            return { ...prop, resolvedType: subType };
+        }
+        if (decl.baseTypes) {
+            for (const base of decl.baseTypes) {
+                const baseProp = this.findUnitOrClassMember(base, memberName);
                 if (baseProp) return baseProp;
             }
         }
         return null;
     }
 
+    _findDefaultPort(unitType, kind) {
+        if (!unitType || typeof unitType !== 'string') return null;
+        if (unitType.startsWith('inlet ') || unitType.startsWith('outlet ')) return null;
+        const base = this._stripGenericArgs(unitType);
+        const preferredName = kind === 'outlet' ? 'output' : 'input';
+        const prefix = kind === 'outlet' ? 'outlet ' : 'inlet ';
+        const declKind = kind === 'outlet' ? 'OutletDeclaration' : 'InletDeclaration';
+
+        if (this.units.has(base)) {
+            const ports = [];
+            const collectPorts = (uName, visited = new Set()) => {
+                if (visited.has(uName)) return;
+                visited.add(uName);
+                const entry = this.units.get(uName);
+                const decl = entry?.node || entry;
+                if (!decl) return;
+                for (const m of decl.body || []) {
+                    const isMatch = m.type === declKind ||
+                        (m.type === 'VariableDeclaration' && typeof m.varType === 'string' && m.varType.startsWith(prefix));
+                    if (isMatch && m.name) {
+                        ports.push(m.name);
+                    }
+                }
+                for (const b of decl.baseTypes || []) {
+                    const bName = this._stripGenericArgs(b);
+                    if (this.units.has(bName)) collectPorts(bName, visited);
+                }
+            };
+            collectPorts(base);
+            if (ports.includes(preferredName)) return preferredName;
+            if (ports.length === 1) return ports[0];
+            return null;
+        }
+
+        const lookupName = base.includes('.') ? base.split('.').pop() : base;
+        let targetMod = null;
+        if (base.includes('.')) {
+            const modName = base.split('.').slice(0, -1).join('.');
+            targetMod = ModuleRegistry.getModule(modName);
+        }
+        const modsToCheck = targetMod ? [targetMod] : ModuleRegistry.allModules();
+        for (const systemMod of modsToCheck) {
+            const sym = systemMod.symbols?.[base] || systemMod.symbols?.[lookupName];
+            if (!sym || sym.type !== 'Unit') continue;
+            const portMap = kind === 'outlet' ? sym.outlets : sym.inlets;
+            if (!portMap) continue;
+            const keys = Object.keys(portMap);
+            if (keys.includes(preferredName)) return preferredName;
+            if (keys.length === 1) return keys[0];
+        }
+        return null;
+    }
+
+    _getHzNamespaceFile(alias, ctx) {
+        if (!alias) return null;
+        if (ctx?.lexicalScope) {
+            const symType = this.getSymbolType(alias, ctx.lexicalScope);
+            if (symType && symType !== 'auto' && symType !== 'HzModuleNamespace') {
+                return null;
+            }
+        }
+        const byFile = ctx?.sourceFile ? this.hzFileNamespacesByFile.get(ctx.sourceFile) : null;
+        if (byFile && byFile.has(alias)) {
+            return byFile.get(alias);
+        }
+        const fileScope = ctx?.sourceFile ? this.fileScopes.get(ctx.sourceFile) : null;
+        if ((!fileScope || fileScope.has(alias)) && this.hzFileNamespaces.has(alias)) {
+            return this.hzFileNamespaces.get(alias);
+        }
+        return null;
+    }
+
+    _findHzNamespaceSymbol(filePath, memberName) {
+        if (!memberName) return null;
+        const baseMember = this._stripGenericArgs(memberName);
+        const matchesFile = (decl) => !filePath || !decl?._sourceFile || decl._sourceFile === filePath;
+        const fn = this.functions.get(baseMember);
+        if (fn && matchesFile(fn)) return { kind: 'function', decl: fn };
+        const cls = this.classes.get(baseMember);
+        if (cls && matchesFile(cls)) return { kind: 'class', decl: cls };
+        const unitEntry = this.units.get(baseMember);
+        if (unitEntry && matchesFile(unitEntry.node || unitEntry)) {
+            return { kind: 'unit', decl: unitEntry.node || unitEntry };
+        }
+        const st = this.structs.get(baseMember);
+        if (st && matchesFile(st)) return { kind: 'struct', decl: st };
+        return null;
+    }
+
+    _resolveElementMember(elemType, memberName, ctx) {
+        if (!elemType || typeof elemType !== 'string') return null;
+        const base = this._stripGenericArgs(elemType);
+        const genericArgs = this._extractGenericArgs(elemType);
+
+        if (this.structs.has(base)) {
+            const structDecl = this.structs.get(base);
+            const props = structDecl.members || structDecl.properties || [];
+            const prop = props.find(m => m.name === memberName);
+            if (prop) {
+                const returnType = this._substituteGenerics(
+                    prop.varType || prop.type || 'auto',
+                    structDecl.genericParams || [],
+                    genericArgs
+                );
+                return { exists: true, isMethod: false, returnType };
+            }
+            return null;
+        }
+
+        if (this.units.has(base) || this.classes.has(base)) {
+            const m = this.findUnitOrClassMember(elemType, memberName);
+            if (m) {
+                if (m.type === 'MethodDeclaration') {
+                    const entry = this.units.get(base) || this.classes.get(base);
+                    const decl = entry?.node || entry;
+                    const gParams = decl?.genericParams || [];
+                    const params = (m.parameters || []).map(p => ({
+                        ...p,
+                        varType: this._substituteGenerics(p.varType, gParams, genericArgs)
+                    }));
+                    const rt = m.resolvedType || m.returnType || 'void';
+                    const returnType = m.isAsync && !rt.startsWith('Future<') ? `Future<${rt}>` : rt;
+                    return { exists: true, isMethod: true, returnType, params };
+                }
+                return {
+                    exists: true,
+                    isMethod: false,
+                    returnType: m.resolvedType || m.varType || 'auto'
+                };
+            }
+            if (this.units.has(base)) {
+                if (memberName === 'uuid') return { exists: true, isMethod: false, returnType: 'string' };
+                if (memberName === 'kill' || memberName === 'waitUntilKilled') {
+                    return { exists: true, isMethod: true, returnType: 'void', params: [] };
+                }
+                if (memberName === 'getType') {
+                    return { exists: true, isMethod: true, returnType: 'string', params: [] };
+                }
+            } else if (memberName === 'getType') {
+                return { exists: true, isMethod: true, returnType: 'string', params: [] };
+            }
+            return null;
+        }
+
+        const lookupName = base.includes('.') ? base.split('.').pop() : base;
+        let targetMod = null;
+        if (base.includes('.')) {
+            const modName = base.split('.').slice(0, -1).join('.');
+            targetMod = ModuleRegistry.getModule(modName);
+        }
+        const modsToCheck = targetMod ? [targetMod] : ModuleRegistry.allModules();
+        const snake = memberName.replace(/([A-Z])/g, '_$1').toLowerCase();
+        const camel = memberName.replace(/_([a-z])/g, g => g[1].toUpperCase());
+
+        for (const systemMod of modsToCheck) {
+            const sym = systemMod.symbols?.[base] || systemMod.symbols?.[lookupName];
+            if (!sym || (sym.type !== 'Struct' && sym.type !== 'Unit' && sym.type !== 'Class')) continue;
+
+            const prop = sym.properties?.[memberName] || sym.properties?.[snake] || sym.properties?.[camel];
+            if (prop) {
+                return { exists: true, isMethod: false, returnType: prop.type || 'auto' };
+            }
+
+            const outlet = sym.outlets?.[memberName] || sym.outlets?.[snake] || sym.outlets?.[camel];
+            if (outlet) {
+                return { exists: true, isMethod: false, returnType: outlet.type || 'auto' };
+            }
+
+            const inlet = sym.inlets?.[memberName] || sym.inlets?.[snake] || sym.inlets?.[camel];
+            if (inlet) {
+                return { exists: true, isMethod: false, returnType: inlet.type || 'auto' };
+            }
+
+            const method = sym.methods?.[memberName] || sym.methods?.[snake] || sym.methods?.[camel];
+            if (method) {
+                let returnType = 'void';
+                if (method.returnType) {
+                    returnType = method.returnType;
+                } else if (method.signature && method.signature.includes('->')) {
+                    const idx = method.signature.lastIndexOf('->');
+                    returnType = method.signature.slice(idx + 2).trim();
+                }
+                return {
+                    exists: true,
+                    isMethod: true,
+                    returnType,
+                    params: method.parameters
+                };
+            }
+        }
+
+        return null;
+    }
+
+    _trySliceBroadcastMember(memberNode, ctx) {
+        if (!memberNode || memberNode.type !== 'MemberAccess') return null;
+        if (LIST_BUILTIN_METHODS.has(memberNode.member)) return null;
+
+        const isSliceObj = memberNode.object?.type === 'SliceExpression' ||
+            (memberNode.object?.type === 'FunctionCall' && memberNode.object._sliceBroadcast === true);
+        if (!isSliceObj) return null;
+
+        const objType = this.resolveType(memberNode.object, ctx);
+        if (!objType || typeof objType !== 'string' || !objType.startsWith('[') || !objType.endsWith(']')) {
+            return null;
+        }
+
+        const elemType = objType.slice(1, -1).trim();
+        if (!elemType) return null;
+
+        const info = this._resolveElementMember(elemType, memberNode.member, ctx);
+        if (!info) return null;
+
+        memberNode._sliceBroadcast = true;
+        memberNode._sliceElemType = elemType;
+        memberNode._sliceMemberInfo = info;
+        return { elemType, info };
+    }
+
+    _resolveListMethodReturnType(elemType, methodName, callNode, ctx) {
+        if (methodName === 'filter') {
+            return `[${elemType}]`;
+        }
+        if (methodName === 'map') {
+            const rawArg = (callNode?.args || callNode?.arguments)?.[0];
+            const arg = rawArg?.value ?? rawArg;
+            if (arg?.type === 'LambdaExpression' && arg.returnType) {
+                return `[${arg.returnType}]`;
+            }
+            if (arg?.type === 'Identifier') {
+                const fn = this.functions.get(arg.name);
+                if (fn) {
+                    return `[${fn.returnType || 'auto'}]`;
+                }
+            }
+            return elemType ? `[${elemType}]` : 'auto';
+        }
+        if (methodName === 'sum' || methodName === 'product' || methodName === 'min' || methodName === 'max') {
+            return elemType;
+        }
+        if (methodName === 'argmin' || methodName === 'argmax') {
+            return 'int32';
+        }
+        if (
+            methodName === 'mean' || methodName === 'median' || methodName === 'quantile' ||
+            methodName === 'variance' || methodName === 'std' || methodName === 'dot' || methodName === 'norm'
+        ) {
+            return 'float64';
+        }
+        if (methodName === 'normalized') {
+            return '[float64]';
+        }
+        if (
+            methodName === 'cumsum' || methodName === 'scale' || methodName === 'addScalar' ||
+            methodName === 'clamp' || methodName === 'abs'
+        ) {
+            return `[${elemType}]`;
+        }
+        return null;
+    }
 
     isValidType(typeStr, ctx) {
         if (!typeStr) return false;
         if (typeof typeStr !== 'string') return true;
-        
+
         const str = typeStr.trim();
         if (str === 'auto' || str === 'void') return true;
-        
-        // 1. Primitive and system mapped types
+
         const primitives = [
             'int8', 'int16', 'int32', 'int64', 'int',
             'uint8', 'uint16', 'uint32', 'uint64',
             'float32', 'float64', 'float', 'complex32', 'complex64',
             'quat32', 'quat64', 'string', 'String', 'bool', 'Bool', 'char',
-            'Exception', 'ValueError', 'RuntimeException', 'ArithmeticException', 'NullReferenceException',
-            'BaseUnit', 'Type', 'Camera', 'Window', 'Model', 'Resize', 'Saturation', 'Crop', 'Transform',
-            'UI.Window'
+            'BaseUnit', 'Type', 'State'
         ];
-        if (primitives.includes(str)) return true;
-        
-        // 2. Future types
+        if (primitives.includes(str) || BUILTIN_EXCEPTION_TYPES.includes(str)) return true;
+
         if (str.startsWith('Future<') && str.endsWith('>')) {
-            const inner = str.slice(7, -1);
-            return this.isValidType(inner, ctx);
+            return this.isValidType(str.slice(7, -1), ctx);
         }
-        
-        // 3. List types: [T]
+
         if (str.startsWith('[') && str.endsWith(']')) {
-            const inner = str.slice(1, -1);
-            return this.isValidType(inner, ctx);
+            return this.isValidType(str.slice(1, -1), ctx);
         }
-        
-        // 4. Dict types: {K, V}
+
         if (str.startsWith('{') && str.endsWith('}')) {
             const inner = str.slice(1, -1);
-            const parts = inner.split(',');
+            let parts = this._splitTopLevel(inner, ':');
+            if (parts.length !== 2) parts = this._splitTopLevel(inner, ',');
             if (parts.length === 2) {
                 return this.isValidType(parts[0], ctx) && this.isValidType(parts[1], ctx);
             }
             return false;
         }
 
-        // 5. Remote / Dataflow types
-        if (str.startsWith('inlet ')) {
-            return this.isValidType(str.slice(6), ctx);
-        }
-        if (str.startsWith('outlet ')) {
-            return this.isValidType(str.slice(7), ctx);
-        }
-        
-        // 6. Function types
-        if (str.startsWith('function')) {
-            return true;
-        }
-        
-        // 7. Generic types: Name<T>
+        if (str.startsWith('inlet ')) return this.isValidType(str.slice(6), ctx);
+        if (str.startsWith('outlet ')) return this.isValidType(str.slice(7), ctx);
+        if (str.startsWith('function')) return true;
+
         if (str.includes('<') && str.endsWith('>')) {
-            const base = str.substring(0, str.indexOf('<')).trim();
+            const base = this._stripGenericArgs(str);
             if (!this.isValidType(base, ctx)) return false;
-            const paramsStr = str.substring(str.indexOf('<') + 1, str.length - 1);
-            const params = paramsStr.split(',').map(p => p.trim());
+            const params = this._extractGenericArgs(str);
             return params.every(p => this.isValidType(p, ctx));
         }
 
-        // 8. Custom types
         if (this.units.has(str)) return true;
+        if (this.classes.has(str)) return true;
         if (this.structs.has(str)) return true;
         if (this.interfaces.has(str)) return true;
-        
-        // 9. System types
+
+        const fileScope = ctx?.sourceFile ? this.fileScopes.get(ctx.sourceFile) : null;
         for (const mod of ModuleRegistry.allModules()) {
-            if (mod.symbols[str] && (mod.symbols[str].type === 'Struct' || mod.symbols[str].type === 'Unit')) return true;
-            if (mod.name === str || (mod.aliases && mod.aliases.includes(str))) return true;
+            const sym = mod.symbols[str];
+            if (sym && (sym.type === 'Struct' || sym.type === 'Unit' || sym.type === 'Class')) {
+                if (!fileScope || fileScope.has(str) || fileScope.has(mod.name) || (mod.aliases && mod.aliases.some(a => fileScope.has(a)))) {
+                    return true;
+                }
+            }
+            if (mod.name === str || (mod.aliases && mod.aliases.includes(str))) {
+                if (!fileScope || fileScope.has(str) || fileScope.has(mod.name)) {
+                    return true;
+                }
+            }
         }
 
         if (str.includes('.')) {
             const parts = str.split('.');
             const modName = parts.slice(0, -1).join('.');
             const memberName = parts[parts.length - 1];
+            const nsFile = this._getHzNamespaceFile(modName, ctx);
+            if (nsFile) {
+                const sym = this._findHzNamespaceSymbol(nsFile, memberName);
+                if (sym && (sym.kind === 'Struct' || sym.kind === 'struct' || sym.kind === 'class' || sym.kind === 'unit')) {
+                    return true;
+                }
+            }
             const mod = ModuleRegistry.getModule(modName);
             if (mod && mod.symbols[memberName]) {
                 const symType = mod.symbols[memberName].type;
-                if (symType === 'Struct' || symType === 'Unit') return true;
+                if (symType === 'Struct' || symType === 'Unit' || symType === 'Class') {
+                    if (!fileScope || fileScope.has(modName) || fileScope.has(mod.name) || fileScope.has(memberName)) {
+                        return true;
+                    }
+                }
             }
         }
-        
-        // 10. Generic type parameters
+
+        if (ctx?.genericParams && ctx.genericParams.includes(str)) {
+            return true;
+        }
         if (ctx?.unitName) {
-            const unit = this.units.get(ctx.unitName);
-            if (unit && unit.node.genericParams && unit.node.genericParams.includes(str)) {
+            const entry = this.units.get(ctx.unitName) || this.classes.get(ctx.unitName);
+            const decl = entry?.node || entry;
+            if (decl && decl.genericParams && decl.genericParams.includes(str)) {
                 return true;
             }
         }
-        
+
         return false;
+    }
+
+    _suggestImportHint(name) {
+        if (!name || typeof name !== 'string') return '';
+        const clean = this._stripGenericArgs(name.replace(/^\[|\]$/g, ''));
+        for (const mod of ModuleRegistry.allModules()) {
+            if (mod.symbols && mod.symbols[clean]) {
+                return `. Did you forget 'from ${mod.name} import ${clean}'?`;
+            }
+            if (mod.aliases && mod.aliases.includes(clean)) {
+                const parent = mod.name.includes('.') ? mod.name.slice(0, mod.name.lastIndexOf('.')) : null;
+                return parent
+                    ? `. Did you forget 'from ${parent} import ${clean}'?`
+                    : `. Did you forget 'import ${clean}'?`;
+            }
+        }
+        return '';
     }
 
     resolveType(node, ctx) {
         if (!node) return null;
         if (node.type === 'IntegerLiteral') return 'int32';
         if (node.type === 'FloatLiteral') return 'float32';
-        if (node.type === 'StringLiteral') return 'string';
+        if (node.type === 'StringLiteral' || node.type === 'InterpolatedStringLiteral') return 'string';
+        if (node.type === 'CharacterLiteral') return 'char';
         if (node.type === 'BooleanLiteral') return 'bool';
+        if (node.type === 'VoidLiteral') return 'void';
+        if (node.type === 'NullLiteral') return 'null';
+        if (node.type === 'AggregateLiteral') return node._coercedType || 'auto';
+        if (node.type === 'DictLiteral' && node._coercedType) return node._coercedType;
+        if (node.type === 'ListAllocExpression') return `[${node.elementType}]`;
+        if (node.type === 'ListLiteral' && node.elements?.length > 0) {
+            const elemT = this.resolveType(node.elements[0], ctx);
+            if (elemT) return `[${elemT}]`;
+        }
+        if (node.type === 'SliceExpression') return this.resolveType(node.object, ctx);
+        if (node.type === 'CatchFallbackExpression') {
+            return this.resolveType(node.fallbackExpr, ctx) || this.resolveType(node.tryExpr, ctx);
+        }
+        if (node.type === 'IndexAccess') {
+            const objType = this.resolveType(node.object, ctx);
+            if (objType && objType.startsWith('[') && objType.endsWith(']')) {
+                return objType.slice(1, -1);
+            }
+            if (objType && objType.startsWith('{') && objType.endsWith('}')) {
+                const inner = objType.slice(1, -1);
+                let parts = this._splitTopLevel(inner, ':');
+                if (parts.length !== 2) parts = this._splitTopLevel(inner, ',');
+                if (parts.length === 2) return parts[1];
+            }
+            if (objType && objType !== 'string' && objType !== 'String' && objType !== 'Matrix') {
+                let lookupType = objType;
+                let base = this._stripGenericArgs(lookupType);
+                if (base.includes('.')) {
+                    const nsPrefix = base.split('.')[0];
+                    if (this._getHzNamespaceFile(nsPrefix, ctx)) {
+                        lookupType = lookupType.slice(nsPrefix.length + 1);
+                        base = this._stripGenericArgs(lookupType);
+                    }
+                }
+                if (this.classes.has(base) || this.units.has(base)) {
+                    const getMember = this.findUnitOrClassMember(lookupType, 'get');
+                    if (getMember && getMember.type === 'MethodDeclaration') {
+                        node._customIndexMethod = 'get';
+                        const sizeMember = this.findUnitOrClassMember(lookupType, 'size');
+                        if (sizeMember && sizeMember.type === 'MethodDeclaration') {
+                            node._customSizeMethod = 'size';
+                        } else {
+                            const lenMember = this.findUnitOrClassMember(lookupType, 'length');
+                            if (lenMember && lenMember.type === 'MethodDeclaration') {
+                                node._customSizeMethod = 'length';
+                            }
+                        }
+                        const rt = getMember.resolvedType || getMember.returnType || 'auto';
+                        const retType = getMember.isAsync && !rt.startsWith('Future<') ? `Future<${rt}>` : rt;
+                        node._customIndexReturnType = retType;
+                        return retType;
+                    }
+                }
+            }
+            return null;
+        }
         if (node.type === 'Identifier') {
             if (node.name === 'this') return ctx.unitName;
             const t = this.getSymbolType(node.name, ctx.lexicalScope);
             if (t && t !== 'auto') return t;
             if (this.units.has(node.name)) return node.name;
+            if (this.classes.has(node.name)) return node.name;
             if (this.structs.has(node.name)) return node.name;
+            if (this.functions.has(node.name)) return 'function';
             if (ModuleRegistry.getModule(node.name)) {
                 return ModuleRegistry.getModule(node.name).name;
             }
@@ -156,72 +590,185 @@ class SemanticAnalyzer {
             return null;
         }
         if (node.type === 'MemberAccess') {
+            if (node._sliceBroadcast) {
+                return node._sliceMemberInfo?.isMethod ? 'function' : `[${node._sliceMemberInfo?.returnType || 'auto'}]`;
+            }
+            if (node.object?.type === 'Identifier') {
+                const nsFile = this._getHzNamespaceFile(node.object.name, ctx);
+                if (nsFile) {
+                    node._isHzNamespaceAccess = true;
+                    const sym = this._findHzNamespaceSymbol(nsFile, node.member);
+                    if (sym) {
+                        return sym.kind === 'function' ? 'function' : node.member;
+                    }
+                    return null;
+                }
+            }
             const objType = this.resolveType(node.object, ctx);
             if (!objType) return null;
+
+            if ((objType === 'string' || objType === 'String') && STRING_BUILTIN_METHODS.has(node.member)) {
+                return 'function';
+            }
+
+            if (objType.startsWith('[') && objType.endsWith(']')) {
+                if (node.member === 'length') return 'int32';
+                if (LIST_BUILTIN_METHODS.has(node.member)) return 'function';
+            }
+
+            if (objType.startsWith('inlet ')) {
+                if (
+                    node.member === 'next' ||
+                    node.member === 'pending' ||
+                    node.member === 'close' ||
+                    node.member === 'isOpen' ||
+                    node.member === 'onUpdate'
+                ) {
+                    return 'function';
+                }
+            }
+            if (objType.startsWith('outlet ') && node.member === 'onUpdate') {
+                return 'function';
+            }
 
             const mod = ModuleRegistry.getModule(objType);
             if (mod) {
                 const sym = mod.symbols[node.member];
                 if (sym) {
-                    if (sym.type) return sym.type;
-                    if (sym.kind === 'function') return 'function';
+                    if (sym.type === 'Namespace') return node.member;
+                    if (sym.type && sym.type !== 'function') return sym.type;
+                    if (sym.kind === 'function' || sym.type === 'function') return 'function';
                     return 'auto';
                 }
                 const nestedPath = `${mod.name}.${node.member}`;
-                if (ModuleRegistry.getModule(nestedPath)) {
-                    return nestedPath;
+                if (ModuleRegistry.getModule(nestedPath)) return nestedPath;
+            }
+
+            const baseObjType = this._stripGenericArgs(objType);
+            const genericArgs = this._extractGenericArgs(objType);
+
+            if (this.structs.has(baseObjType)) {
+                const structDecl = this.structs.get(baseObjType);
+                const props = structDecl.members || structDecl.properties || [];
+                const prop = props.find(m => m.name === node.member);
+                if (prop) {
+                    return this._substituteGenerics(prop.varType || prop.type, structDecl.genericParams || [], genericArgs);
                 }
             }
 
-            if (this.structs.has(objType)) {
-                const structDecl = this.structs.get(objType);
-                const props = structDecl.members || structDecl.properties || [];
-                const prop = props.find(m => m.name === node.member);
-                if (prop) return prop.varType || prop.type;
-            }
-
-            if (this.units.has(objType)) {
-                const prop = this.findUnitMember(objType, node.member);
+            if (this.units.has(baseObjType) || this.classes.has(baseObjType)) {
+                const prop = this.findUnitOrClassMember(objType, node.member);
                 if (prop) {
                     if (prop.type === 'VariableDeclaration' || prop.type === 'InletDeclaration' || prop.type === 'OutletDeclaration') {
-                        return prop.varType || prop.type;
+                        return prop.resolvedType || prop.varType || prop.type;
                     }
                     if (prop.type === 'MethodDeclaration') return 'function';
                 }
+                if (this.units.has(baseObjType) && node.member === 'uuid') return 'string';
             }
 
+            if (baseObjType === 'State') {
+                if (node.member === 'name' || node.member === 'path') return 'string';
+                if (node.member === 'parent') return 'State';
+                if (node.member === 'children' || node.member === 'siblings') return '[State]';
+                if (node.member === 'isEmpty') return 'function';
+            }
+
+            if (BUILTIN_EXCEPTION_TYPES.includes(baseObjType)) {
+                if (node.member === 'message') return 'string';
+                if (node.member === 'get_message' || node.member === 'getMessage' || node.member === 'toString') return 'function';
+            }
+
+            const lookupName = baseObjType.includes('.') ? baseObjType.split('.').pop() : baseObjType;
             for (const systemMod of ModuleRegistry.allModules()) {
-                const sym = systemMod.symbols[objType];
-                if (sym && sym.type === 'Struct') {
+                const sym = systemMod.symbols?.[baseObjType] || systemMod.symbols?.[lookupName];
+                if (sym && (sym.type === 'Struct' || sym.type === 'Unit' || sym.type === 'Class' || sym.type === 'Namespace')) {
                     if (sym.properties && sym.properties[node.member]) {
                         return sym.properties[node.member].type;
                     }
+                    if (sym.outlets && sym.outlets[node.member]) {
+                        return sym.outlets[node.member].type;
+                    }
+                    if (sym.inlets && sym.inlets[node.member]) {
+                        return `inlet ${sym.inlets[node.member].type}`;
+                    }
                     if (sym.methods && sym.methods[node.member]) {
-                        return sym.methods[node.member].returnType || 'void';
+                        const m = sym.methods[node.member];
+                        if (m.returnType) return m.returnType;
+                        if (m.signature && m.signature.includes('->')) {
+                            const idx = m.signature.lastIndexOf('->');
+                            return m.signature.slice(idx + 2).trim();
+                        }
+                        return 'void';
                     }
                 }
             }
         }
+        if (node.type === 'RequestExpression') {
+            const objType = this.resolveType(node.object, ctx);
+            if (objType) {
+                const base = this._stripGenericArgs(objType);
+                if (this.units.has(base)) {
+                    const m = this.findUnitOrClassMember(objType, node.method);
+                    if (m && m.type === 'MethodDeclaration') {
+                        const rt = m.resolvedType || m.returnType || 'void';
+                        return rt.startsWith('Future<') ? rt : `Future<${rt}>`;
+                    }
+                }
+            }
+            for (const [, unitEntry] of this.units) {
+                const m = unitEntry.node.body.find(e => e.type === 'MethodDeclaration' && e.name === node.method);
+                if (m) {
+                    const rt = m.returnType || 'void';
+                    return rt.startsWith('Future<') ? rt : `Future<${rt}>`;
+                }
+            }
+            return 'Future<auto>';
+        }
         if (node.type === 'FunctionCall') {
+            if (node._sliceBroadcast) {
+                return node._sliceReturnType === 'void' ? 'void' : `[${node._sliceReturnType}]`;
+            }
             const calleeStr = this.getCalleeString(node.callee);
-            if (calleeStr === 'IO.ReadKey') return 'Future<char>';
+            if (calleeStr === 'IO.ReadKey' || calleeStr === 'IO.readKey') return 'Future<char>';
             if (calleeStr === 'Async.delay') return 'Future<void>';
-            if (calleeStr === 'Time.GetTimestamp') return 'uint64';
-            if (calleeStr === 'Log') return 'void';
-            if (calleeStr === 'Eigs') return 'EigsResult';
-
-            const calleeType = this.resolveType(node.callee, ctx);
-            if (calleeType && calleeType !== 'function') return calleeType;
+            if (calleeStr === 'Time.GetTimestamp' || calleeStr === 'Time.getTimestamp') return 'uint64';
+            if (calleeStr === 'Log' || calleeStr === 'IO.Console.Log' || calleeStr === 'IO.Console.log') return 'void';
+            if (calleeStr === 'Eigs' || calleeStr === 'eigs') return 'EigsResult';
+            if (calleeStr === 'Find' || calleeStr === 'Runtime.Find' || calleeStr === 'Runtime.find') return 'BaseUnit';
+            if (calleeStr === 'Random.Uniform' || calleeStr === 'Random.uniform') {
+                const hasFloat = (node.args || []).some(a => {
+                    const t = this.resolveType(a.value ?? a, ctx);
+                    return t === 'float32' || t === 'float64' || t === 'float';
+                });
+                return hasFloat ? 'float32' : 'int32';
+            }
+            if (calleeStr === 'Random.uniformInt') return 'int32';
 
             if (node.callee.type === 'Identifier') {
-                if (this.structs.has(node.callee.name)) return node.callee.name;
+                const fnName = node.callee.name;
+                const baseFn = this._stripGenericArgs(fnName);
+                if (this.structs.has(baseFn)) return fnName;
+                if (this.functions.has(baseFn)) {
+                    const fnDecl = this.functions.get(baseFn);
+                    const rt = fnDecl.returnType || 'void';
+                    return fnDecl.isAsync && !rt.startsWith('Future<') ? `Future<${rt}>` : rt;
+                }
+                if (ctx?.unitName) {
+                    const m = this.findUnitOrClassMember(ctx.unitName, fnName);
+                    if (m && m.type === 'MethodDeclaration') {
+                        const rt = m.resolvedType || m.returnType || 'void';
+                        return m.isAsync && !rt.startsWith('Future<') ? `Future<${rt}>` : rt;
+                    }
+                }
                 for (const systemMod of ModuleRegistry.allModules()) {
-                    const sym = systemMod.symbols[node.callee.name];
+                    const sym = systemMod.symbols[fnName];
                     if (sym) {
-                        if (sym.type === 'Struct') return node.callee.name;
-                        if (sym.kind === 'function') {
+                        if (sym.type === 'Struct') return fnName;
+                        if (sym.kind === 'function' || sym.type === 'function') {
                             if (sym.signature && sym.signature.includes('->')) {
-                                return sym.signature.split('->')[1].trim();
+                                const idx = sym.signature.lastIndexOf('->');
+                                return sym.signature.slice(idx + 2).trim();
                             }
                             return 'auto';
                         }
@@ -229,19 +776,76 @@ class SemanticAnalyzer {
                 }
             }
             if (node.callee.type === 'MemberAccess') {
+                if (node.callee.object?.type === 'Identifier') {
+                    const nsFile = this._getHzNamespaceFile(node.callee.object.name, ctx);
+                    if (nsFile) {
+                        node.callee._isHzNamespaceAccess = true;
+                        const sym = this._findHzNamespaceSymbol(nsFile, node.callee.member);
+                        if (sym?.kind === 'function') {
+                            const rt = sym.decl.returnType || 'void';
+                            return sym.decl.isAsync && !rt.startsWith('Future<') ? `Future<${rt}>` : rt;
+                        }
+                        if (sym) return node.callee.member;
+                        return null;
+                    }
+                }
                 const objType = this.resolveType(node.callee.object, ctx);
                 if (objType) {
+                    if ((objType === 'string' || objType === 'String') && STRING_BUILTIN_METHODS.has(node.callee.member)) {
+                        node._isStringMethod = true;
+                        return STRING_BUILTIN_METHODS.get(node.callee.member);
+                    }
+                    if (objType.startsWith('[') && objType.endsWith(']')) {
+                        const elemType = objType.slice(1, -1).trim();
+                        const listRet = this._resolveListMethodReturnType(elemType, node.callee.member, node, ctx);
+                        if (listRet) return listRet;
+                    }
+                    if (objType.startsWith('inlet ')) {
+                        const innerType = objType.slice(6).trim();
+                        if (node.callee.member === 'next') return `Future<${innerType}>`;
+                        if (node.callee.member === 'pending') return 'int32';
+                        if (node.callee.member === 'close') return 'void';
+                        if (node.callee.member === 'isOpen') return 'bool';
+                    }
+                    const base = this._stripGenericArgs(objType);
+                    if (BUILTIN_EXCEPTION_TYPES.includes(base)) {
+                        if (node.callee.member === 'toString' || node.callee.member === 'get_message' || node.callee.member === 'getMessage') {
+                            return 'string';
+                        }
+                    }
+                    if (this.units.has(base) || this.classes.has(base)) {
+                        const m = this.findUnitOrClassMember(objType, node.callee.member);
+                        if (m && m.type === 'MethodDeclaration') {
+                            const rt = m.resolvedType || m.returnType || 'void';
+                            return m.isAsync && !rt.startsWith('Future<') ? `Future<${rt}>` : rt;
+                        }
+                    }
                     const mod = ModuleRegistry.getModule(objType);
                     if (mod) {
                         const sym = mod.symbols[node.callee.member];
-                        if (sym && sym.kind === 'function') {
+                        if (sym && (sym.kind === 'function' || sym.type === 'function')) {
                             if (sym.signature && sym.signature.includes('->')) {
-                                return sym.signature.split('->')[1].trim();
+                                const idx = sym.signature.lastIndexOf('->');
+                                return sym.signature.slice(idx + 2).trim();
+                            }
+                        }
+                    }
+                    const baseName = base.includes('.') ? base.split('.').pop() : base;
+                    for (const systemMod of ModuleRegistry.allModules()) {
+                        const sym = systemMod.symbols?.[base] || systemMod.symbols?.[baseName];
+                        const m = sym?.methods?.[node.callee.member];
+                        if (m) {
+                            if (m.returnType) return m.returnType;
+                            if (m.signature && m.signature.includes('->')) {
+                                const idx = m.signature.lastIndexOf('->');
+                                return m.signature.slice(idx + 2).trim();
                             }
                         }
                     }
                 }
             }
+            const calleeType = this.resolveType(node.callee, ctx);
+            if (calleeType && calleeType !== 'function') return calleeType;
             return null;
         }
         if (node.type === 'NewExpression') {
@@ -257,6 +861,269 @@ class SemanticAnalyzer {
         return null;
     }
 
+    _reorderNamedArgs(args, parameters, node, ctx) {
+        if (!args || !parameters) return args;
+        const hasNamed = args.some(a => a && a.name != null);
+        const needsDefaults = args.length < parameters.length && parameters.some(p => p.defaultValue != null);
+        if (!hasNamed && !needsDefaults) return args;
+
+        const ordered = new Array(parameters.length).fill(undefined);
+        let seenNamed = false;
+        for (let i = 0; i < args.length; i++) {
+            const arg = args[i];
+            if (arg && arg.name != null) {
+                seenNamed = true;
+                const pIdx = parameters.findIndex(p => p.name === arg.name);
+                if (pIdx === -1) {
+                    this.error(`Unknown named argument '${arg.name}'`, node, ctx);
+                }
+                if (ordered[pIdx] !== undefined) {
+                    this.error(`Duplicate argument for parameter '${arg.name}'`, node, ctx);
+                }
+                ordered[pIdx] = { name: null, value: arg.value };
+            } else {
+                if (seenNamed) {
+                    this.error(`Positional arguments cannot follow named arguments`, node, ctx);
+                }
+                if (i >= parameters.length) {
+                    this.error(`Too many arguments: expected at most ${parameters.length}, got ${args.length}`, node, ctx);
+                }
+                ordered[i] = arg;
+            }
+        }
+
+        for (let i = 0; i < parameters.length; i++) {
+            if (ordered[i] === undefined) {
+                if (parameters[i].defaultValue != null) {
+                    ordered[i] = { name: null, value: parameters[i].defaultValue };
+                } else {
+                    this.error(`Missing required argument for parameter '${parameters[i].name}'`, node, ctx);
+                }
+            }
+        }
+        return ordered;
+    }
+
+    isTypeCompatible(expectedType, actualType) {
+        if (!expectedType || !actualType || expectedType === 'auto' || actualType === 'auto') {
+            return true;
+        }
+        const stripHzNs = (t) => {
+            const base = this._stripGenericArgs(t);
+            if (base.includes('.')) {
+                const prefix = base.split('.')[0];
+                if (this.hzFileNamespaces.has(prefix)) {
+                    return t.slice(prefix.length + 1);
+                }
+            }
+            return t;
+        };
+        const exp = stripHzNs(expectedType.trim());
+        const act = stripHzNs(actualType.trim());
+        if (exp === act || act === 'null') return true;
+
+        const norm = (t) => {
+            if (t === 'String') return 'string';
+            if (t === 'Bool') return 'bool';
+            if (t === 'int') return 'int32';
+            if (t === 'float') return 'float32';
+            return t;
+        };
+        const nExp = norm(exp);
+        const nAct = norm(act);
+        if (nExp === nAct) return true;
+
+        const intTypes = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64']);
+        const floatTypes = new Set(['float32', 'float64']);
+
+        if (intTypes.has(nAct) && (intTypes.has(nExp) || floatTypes.has(nExp))) {
+            return true;
+        }
+        if (floatTypes.has(nAct) && floatTypes.has(nExp)) {
+            return true;
+        }
+
+        if (exp.startsWith('[') && exp.endsWith(']') && act.startsWith('[') && act.endsWith(']')) {
+            return this.isTypeCompatible(exp.slice(1, -1), act.slice(1, -1));
+        }
+
+        if (exp.startsWith('{') && exp.endsWith('}') && act.startsWith('{') && act.endsWith('}')) {
+            let expParts = this._splitTopLevel(exp.slice(1, -1), ':');
+            if (expParts.length !== 2) expParts = this._splitTopLevel(exp.slice(1, -1), ',');
+            let actParts = this._splitTopLevel(act.slice(1, -1), ':');
+            if (actParts.length !== 2) actParts = this._splitTopLevel(act.slice(1, -1), ',');
+            if (expParts.length === 2 && actParts.length === 2) {
+                return this.isTypeCompatible(expParts[0], actParts[0]) && this.isTypeCompatible(expParts[1], actParts[1]);
+            }
+        }
+
+        const expBase = this._stripGenericArgs(exp);
+        const actBase = this._stripGenericArgs(act);
+        if (expBase === actBase) return true;
+
+        const isSubtype = (subName, targetName, visited = new Set()) => {
+            if (visited.has(subName)) return false;
+            visited.add(subName);
+            const entry = this.classes.get(subName) || this.units.get(subName);
+            const decl = entry?.node || entry;
+            if (!decl || !decl.baseTypes) return false;
+            for (const base of decl.baseTypes) {
+                const baseName = this._stripGenericArgs(base);
+                if (baseName === targetName) return true;
+                if (isSubtype(baseName, targetName, visited)) return true;
+            }
+            return false;
+        };
+        if (isSubtype(actBase, expBase)) return true;
+        if (expBase === 'BaseUnit' && this.units.has(actBase)) return true;
+
+        return false;
+    }
+
+    /**
+     * Resolve fields of a composite target type (struct, class, or stdlib Struct) in declaration order.
+     */
+    _getCompositeFields(typeName) {
+        if (!typeName || typeof typeName !== 'string') return null;
+        const baseName = this._stripGenericArgs(typeName);
+        const genericArgs = this._extractGenericArgs(typeName);
+
+        if (this.structs.has(baseName)) {
+            const structDecl = this.structs.get(baseName);
+            const gParams = structDecl.genericParams || [];
+            const members = structDecl.members || structDecl.properties || [];
+            const fields = members.map(m => ({
+                name: m.name,
+                type: this._substituteGenerics(m.varType || m.type || 'auto', gParams, genericArgs),
+                hasDefault: (m.value !== null && m.value !== undefined) || (m.defaultValue !== null && m.defaultValue !== undefined)
+            }));
+            return { kind: 'struct', fields };
+        }
+
+        if (this.classes.has(baseName)) {
+            const fields = [];
+            const collectClassFields = (clsName, gArgs) => {
+                const entry = this.classes.get(clsName);
+                const decl = entry?.node || entry;
+                if (!decl) return;
+                const gParams = decl.genericParams || [];
+                for (const base of decl.baseTypes || []) {
+                    const baseClsName = this._stripGenericArgs(base);
+                    const subBase = this._substituteGenerics(base, gParams, gArgs);
+                    if (this.classes.has(baseClsName)) {
+                        collectClassFields(baseClsName, this._extractGenericArgs(subBase));
+                    }
+                }
+                for (const el of decl.body || []) {
+                    if (el.type === 'VariableDeclaration') {
+                        fields.push({
+                            name: el.name,
+                            type: this._substituteGenerics(el.varType || 'auto', gParams, gArgs),
+                            hasDefault: el.value !== null && el.value !== undefined
+                        });
+                    }
+                }
+            };
+            collectClassFields(baseName, genericArgs);
+            return { kind: 'class', fields };
+        }
+
+        const lookupName = baseName.includes('.') ? baseName.split('.').pop() : baseName;
+        for (const systemMod of ModuleRegistry.allModules()) {
+            const sym = systemMod.symbols?.[baseName] || systemMod.symbols?.[lookupName];
+            if (sym && sym.type === 'Struct' && sym.properties) {
+                const fields = Object.entries(sym.properties).map(([name, prop]) => ({
+                    name,
+                    type: prop.type || 'auto',
+                    hasDefault: prop.defaultValue !== null && prop.defaultValue !== undefined
+                }));
+                return { kind: 'struct', fields };
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Target-typed recursive coercion for AggregateLiteral and DictLiteral into a struct or class.
+     */
+    _coerceAggregate(expr, targetType, scope) {
+        if (!expr || (expr.type !== 'AggregateLiteral' && expr.type !== 'DictLiteral')) {
+            return false;
+        }
+        const comp = this._getCompositeFields(targetType);
+        if (!comp) return false;
+        if (expr._coercedType === targetType) return true;
+
+        let items;
+        if (expr.type === 'AggregateLiteral') {
+            items = expr.items || [];
+        } else {
+            const pairs = expr.pairs || [];
+            if (pairs.length === 0) {
+                items = [];
+            } else {
+                items = pairs.map(entry => {
+                    if (!entry.key || entry.key.type !== 'Identifier') {
+                        this.error(`Composite literal field name for '${targetType}' must be an identifier`, entry.key || expr, scope);
+                    }
+                    return { kind: 'named', name: entry.key.name, value: entry.value };
+                });
+            }
+        }
+
+        const fieldByName = new Map(comp.fields.map(f => [f.name, f]));
+        let posIdx = 0;
+        const assigned = new Map();
+
+        for (const item of items) {
+            if (item.kind === 'positional') {
+                while (posIdx < comp.fields.length && assigned.has(comp.fields[posIdx].name)) {
+                    posIdx++;
+                }
+                if (posIdx >= comp.fields.length) {
+                    this.error(`Too many initializers for '${targetType}'`, item.value || expr, scope);
+                }
+                const field = comp.fields[posIdx++];
+                assigned.set(field.name, item.value);
+            } else if (item.kind === 'named') {
+                if (!fieldByName.has(item.name)) {
+                    this.error(`Unknown field '${item.name}' in '${targetType}'`, item.value || expr, scope);
+                }
+                if (assigned.has(item.name)) {
+                    this.error(`Duplicate field '${item.name}' in '${targetType}'`, item.value || expr, scope);
+                }
+                assigned.set(item.name, item.value);
+            } else if (item.kind === 'colon') {
+                this.error(`Composite literal field name for '${targetType}' must be an identifier`, item.key || expr, scope);
+            }
+        }
+
+        for (const field of comp.fields) {
+            if (!assigned.has(field.name)) continue;
+            const valExpr = assigned.get(field.name);
+            if ((valExpr.type === 'AggregateLiteral' || valExpr.type === 'DictLiteral') && this._getCompositeFields(field.type)) {
+                this._coerceAggregate(valExpr, field.type, scope);
+            } else {
+                const valType = this.checkNode(valExpr, scope) || this.resolveType(valExpr, scope);
+                if (valType && !this.isTypeCompatible(field.type, valType)) {
+                    this.error(
+                        `Type mismatch for field '${field.name}' in '${targetType}': cannot assign '${valType}' to '${field.type}'`,
+                        valExpr,
+                        scope
+                    );
+                }
+            }
+        }
+
+        expr._coercedType = targetType;
+        expr._coercedKind = comp.kind;
+        expr._coercedFields = comp.fields
+            .filter(f => assigned.has(f.name))
+            .map(f => ({ name: f.name, type: f.type, value: assigned.get(f.name) }));
+        return true;
+    }
+
     error(msg, node, ctx) {
         const file = ctx?.sourceFile || node?._sourceFile;
         throw new SemanticError(msg, node?.line, node?.column, file, this.sources.get(file));
@@ -269,27 +1136,61 @@ class SemanticAnalyzer {
         // Pass 0: Build Global File Scopes
         this.buildFileScopes(ast.statements);
 
-        // Pass 0.5: Collect interfaces and structs
+        // Pass 0.5: Register functions, interfaces, structs, classes, and units (names first for forward refs)
         for (const stmt of ast.statements) {
-            if (stmt.type === 'InterfaceDeclaration') {
+            if (stmt.type === 'FunctionDeclaration') {
+                this.functions.set(stmt.name, stmt);
+            } else if (stmt.type === 'InterfaceDeclaration') {
                 this.interfaces.set(stmt.name, stmt);
             } else if (stmt.type === 'StructDeclaration') {
                 this.structs.set(stmt.name, stmt);
+            } else if (stmt.type === 'ClassDeclaration') {
+                this.classes.set(stmt.name, stmt);
+            } else if (stmt.type === 'UnitDeclaration') {
+                this.units.set(stmt.name, { threads: new Map(), node: stmt });
             }
         }
 
-        // Pass 1: Build State Trees & Check Units
+        // Pass 1a: Check structs, functions, classes, and units
         for (const stmt of ast.statements) {
-            if (stmt.type === 'UnitDeclaration') {
+            if (stmt.type === 'StructDeclaration') {
+                this.analyzeStruct(stmt);
+            } else if (stmt.type === 'FunctionDeclaration') {
+                this.analyzeFunction(stmt);
+            } else if (stmt.type === 'ClassDeclaration') {
+                this.analyzeClass(stmt);
+                this.checkInheritance(stmt);
+            } else if (stmt.type === 'UnitDeclaration') {
                 this.analyzeUnit(stmt);
                 this.checkInheritance(stmt);
             }
         }
 
-        // Pass 2: Check global statements outside units (e.g. `r:RunMe = new RunMe()`)
+        // Pass 1b: Fixed-point transitive async deduction over functions & methods
+        this._propagateAsync(ast.statements);
+
+        // Pass 2: Check top-level statements outside declarations
+        const rootTypes = new Map();
+        const checkedFiles = new Map();
         for (const stmt of ast.statements) {
-            if (stmt.type !== 'UnitDeclaration' && stmt.type !== 'ImportDeclaration' && stmt.type !== 'InterfaceDeclaration') {
-                const rootLexicalScope = { symbols: this.fileScopes.get(stmt._sourceFile) || new Set(), types: new Map(), parent: null };
+            if (
+                stmt.type !== 'UnitDeclaration' &&
+                stmt.type !== 'ClassDeclaration' &&
+                stmt.type !== 'StructDeclaration' &&
+                stmt.type !== 'FunctionDeclaration' &&
+                stmt.type !== 'ImportDeclaration' &&
+                stmt.type !== 'InterfaceDeclaration' &&
+                stmt.type !== 'ModuleDeclaration'
+            ) {
+                let rootLexicalScope = checkedFiles.get(stmt._sourceFile);
+                if (!rootLexicalScope) {
+                    rootLexicalScope = {
+                        symbols: new Set(this.fileScopes.get(stmt._sourceFile) || []),
+                        types: rootTypes,
+                        parent: null
+                    };
+                    checkedFiles.set(stmt._sourceFile, rootLexicalScope);
+                }
                 this.checkNode(stmt, {
                     unitName: null,
                     threads: null,
@@ -300,56 +1201,258 @@ class SemanticAnalyzer {
                 });
             }
         }
+
+        if (ast.catchClauses && ast.catchClauses.length > 0) {
+            const defaultFile = ast._sourceFile ??
+                (checkedFiles.size > 0 ? Array.from(checkedFiles.keys())[checkedFiles.size - 1] : this.fileScopes.keys().next().value);
+            for (const c of ast.catchClauses) {
+                const catchSourceFile = c._sourceFile ?? defaultFile;
+                let rootLexicalScope = checkedFiles.get(catchSourceFile);
+                if (!rootLexicalScope) {
+                    rootLexicalScope = {
+                        symbols: new Set(this.fileScopes.get(catchSourceFile) || []),
+                        types: rootTypes,
+                        parent: null
+                    };
+                    checkedFiles.set(catchSourceFile, rootLexicalScope);
+                }
+                this.checkCatchClauses([c], {
+                    unitName: null,
+                    threads: null,
+                    currentThread: null,
+                    currentScope: null,
+                    lexicalScope: rootLexicalScope,
+                    sourceFile: catchSourceFile
+                });
+            }
+        }
     }
 
-    checkInheritance(unit) {
-        if (!unit.baseTypes || unit.baseTypes.length === 0) return;
+    _propagateAsync(statements) {
+        let changed = true;
+        while (changed) {
+            changed = false;
+            const checkCallsAsync = (node, ownerName) => {
+                if (!node || typeof node !== 'object') return false;
+                if (node.type === 'AwaitExpression' || node.type === 'AwaitParallelExpression') return true;
+                if (node.type === 'ReturnStatement' && node.argument && node.argument.type === 'FunctionCall') {
+                    const callee = node.argument.callee;
+                    if (callee.type === 'Identifier' && this.functions.get(callee.name)?.isAsync) return true;
+                    if (callee.type === 'Identifier' && ownerName) {
+                        const m = this.findUnitOrClassMember(ownerName, callee.name);
+                        if (m && m.isAsync) return true;
+                    }
+                    if (callee.type === 'MemberAccess' && callee.object.type === 'Identifier' && callee.object.name === 'this' && ownerName) {
+                        const m = this.findUnitOrClassMember(ownerName, callee.member);
+                        if (m && m.isAsync) return true;
+                    }
+                }
+                for (const key of Object.keys(node)) {
+                    if (key === '_sourceFile') continue;
+                    const val = node[key];
+                    if (Array.isArray(val)) {
+                        if (val.some(item => checkCallsAsync(item, ownerName))) return true;
+                    } else if (val && typeof val === 'object' && val.type && val.type !== 'LambdaExpression') {
+                        if (checkCallsAsync(val, ownerName)) return true;
+                    }
+                }
+                return false;
+            };
 
-        // Collect method signatures from all base types (parent unit + interfaces)
-        const inheritedMethods = new Map(); // methodName -> { from, params, returnType }
-        let parentUnitCount = 0;
+            for (const stmt of statements) {
+                if (stmt.type === 'FunctionDeclaration' && !stmt.isAsync) {
+                    if (checkCallsAsync(stmt.body, null)) {
+                        stmt.isAsync = true;
+                        changed = true;
+                    }
+                } else if (stmt.type === 'UnitDeclaration' || stmt.type === 'ClassDeclaration') {
+                    for (const el of stmt.body) {
+                        if (el.type === 'MethodDeclaration' && !el.isAsync) {
+                            if (checkCallsAsync(el.body, stmt.name)) {
+                                el.isAsync = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-        for (const baseName of unit.baseTypes) {
+    analyzeStruct(structDecl) {
+        const ctx = {
+            unitName: null,
+            genericParams: structDecl.genericParams || [],
+            lexicalScope: {
+                symbols: new Set(this.fileScopes.get(structDecl._sourceFile) || []),
+                types: new Map(),
+                parent: null
+            },
+            sourceFile: structDecl._sourceFile
+        };
+        const seen = new Set();
+        for (const m of structDecl.members || []) {
+            if (seen.has(m.name)) {
+                this.error(`Duplicate field '${m.name}' in struct '${structDecl.name}'`, m, ctx);
+            }
+            seen.add(m.name);
+            if (m.varType && !this.isValidType(m.varType, ctx)) {
+                this.error(`Type '${m.varType}' is not defined`, m, ctx);
+            }
+            if (m.value) {
+                if (!(m.varType && m.varType !== 'auto' && this._coerceAggregate(m.value, m.varType, ctx))) {
+                    this.checkNode(m.value, ctx);
+                }
+            }
+        }
+    }
+
+    analyzeFunction(fnDecl) {
+        const fileSymbolSet = this.fileScopes.get(fnDecl._sourceFile) || new Set();
+        const rootScope = { symbols: fileSymbolSet, types: new Map(), parent: null };
+        const fnScope = { symbols: new Set(), types: new Map(), parent: rootScope };
+        const ctx = {
+            unitName: null,
+            genericParams: fnDecl.genericParams || [],
+            lexicalScope: fnScope,
+            currentMethod: fnDecl,
+            sourceFile: fnDecl._sourceFile
+        };
+
+        for (const p of fnDecl.parameters || []) {
+            if (p.varType && p.varType !== 'auto' && !this.isValidType(p.varType, ctx)) {
+                this.error(`Type '${p.varType}' is not defined`, p, ctx);
+            }
+            if (p.defaultValue) {
+                if (!(p.varType && p.varType !== 'auto' && this._coerceAggregate(p.defaultValue, p.varType, ctx))) {
+                    this.checkNode(p.defaultValue, ctx);
+                }
+            }
+            fnScope.symbols.add(p.name);
+            fnScope.types.set(p.name, p.varType || 'auto');
+        }
+        if (fnDecl.returnType && fnDecl.returnType !== 'void' && fnDecl.returnType !== 'auto') {
+            if (!this.isValidType(fnDecl.returnType, ctx)) {
+                this.error(`Type '${fnDecl.returnType}' is not defined`, fnDecl, ctx);
+            }
+        }
+        this._checkPreconditionGuard(fnDecl, ctx);
+        const prevReturnType = this.currentReturnType;
+        this.currentReturnType = fnDecl.returnType || 'void';
+        try {
+            this.checkNodeBlock(fnDecl.body, ctx);
+            this.checkCatchClauses(fnDecl.catchClauses, ctx);
+        } finally {
+            this.currentReturnType = prevReturnType;
+        }
+    }
+
+    analyzeClass(classDecl) {
+        const fileSymbolSet = this.fileScopes.get(classDecl._sourceFile) || new Set();
+        const classSymbols = new Set(['this', 'super']);
+        const classTypes = new Map([['this', classDecl.name]]);
+
+        for (const p of classDecl.genericParams || []) {
+            classSymbols.add(p);
+            classTypes.set(p, 'auto');
+        }
+
+        // Include inherited fields/methods in lexical scope
+        this._populateInheritedScope(classDecl, classSymbols, classTypes);
+
+        const ownSeen = new Set();
+        for (const node of classDecl.body) {
+            if (node.type === 'BehaviorDeclaration') {
+                this.error(`Passive class '${classDecl.name}' cannot contain a 'behavior' block; use 'unit' instead.`, node, { sourceFile: classDecl._sourceFile });
+            }
+            if (node.type === 'MethodDeclaration' && node.visibility === 'remote') {
+                this.error(`Passive class '${classDecl.name}' cannot expose '+' remote methods; use 'unit' instead.`, node, { sourceFile: classDecl._sourceFile });
+            }
+            if (node.type === 'VariableDeclaration' || node.type === 'MethodDeclaration') {
+                if (ownSeen.has(node.name)) {
+                    this.error(`Redeclaration of symbol '${node.name}' in class '${classDecl.name}'`, node, { sourceFile: classDecl._sourceFile });
+                }
+                ownSeen.add(node.name);
+                classSymbols.add(node.name);
+                classTypes.set(node.name, node.type === 'MethodDeclaration' ? 'function' : (node.varType || 'auto'));
+            }
+        }
+
+        const rootScope = { symbols: fileSymbolSet, types: new Map(), parent: null };
+        const classScope = { symbols: classSymbols, types: classTypes, parent: rootScope };
+        const checkCtx = {
+            unitName: classDecl.name,
+            isClass: true,
+            genericParams: classDecl.genericParams || [],
+            threads: null,
+            currentThread: null,
+            currentScope: null,
+            lexicalScope: classScope,
+            sourceFile: classDecl._sourceFile
+        };
+
+        for (const node of classDecl.body) {
+            this.checkNode(node, checkCtx);
+        }
+    }
+
+    _populateInheritedScope(decl, symbolSet, typesMap) {
+        for (const base of decl.baseTypes || []) {
+            const baseName = this._stripGenericArgs(base);
+            const parentEntry = this.units.get(baseName) || this.classes.get(baseName);
+            const parentDecl = parentEntry?.node || parentEntry;
+            if (parentDecl) {
+                this._populateInheritedScope(parentDecl, symbolSet, typesMap);
+                for (const m of parentDecl.body || []) {
+                    if (m.type === 'VariableDeclaration' || m.type === 'InletDeclaration' || m.type === 'OutletDeclaration') {
+                        symbolSet.add(m.name);
+                        typesMap.set(m.name, m.varType || 'auto');
+                    } else if (m.type === 'MethodDeclaration') {
+                        symbolSet.add(m.name);
+                        typesMap.set(m.name, 'function');
+                    }
+                }
+            }
+        }
+    }
+
+    checkInheritance(decl) {
+        if (!decl.baseTypes || decl.baseTypes.length === 0) return;
+
+        const inheritedMethods = new Map();
+        let parentCount = 0;
+
+        for (const baseNameRaw of decl.baseTypes) {
+            const baseName = this._stripGenericArgs(baseNameRaw);
             if (this.interfaces.has(baseName)) {
                 const iface = this.interfaces.get(baseName);
                 for (const m of iface.methods) {
-                    inheritedMethods.set(m.name, { from: baseName, params: m.parameters, returnType: m.returnType });
+                    inheritedMethods.set(m.name, { from: baseName, params: m.parameters, returnType: m.returnType, isInterface: true });
                 }
             } else {
-                // It's a parent unit
-                parentUnitCount++;
-                if (parentUnitCount > 1) {
-                    console.warn(`[horizon] Warning: Unit '${unit.name}' inherits from multiple units. Only single-parent inheritance is supported.`);
+                parentCount++;
+                if (parentCount > 1) {
+                    console.warn(`[horizon] Warning: '${decl.name}' inherits from multiple base units/classes. Only single inheritance is supported.`);
                 }
-                // Collect parent unit methods for override checking
-                const parentUnit = this.findUnit(baseName);
-                if (parentUnit) {
-                    const parentMethods = parentUnit.body.filter(e => e.type === 'MethodDeclaration');
-                    for (const m of parentMethods) {
-                        inheritedMethods.set(m.name, { from: baseName, params: m.parameters, returnType: m.returnType });
+                const parentEntry = this.units.get(baseName) || this.classes.get(baseName);
+                const parentDecl = parentEntry?.node || parentEntry;
+                if (parentDecl) {
+                    for (const m of parentDecl.body.filter(e => e.type === 'MethodDeclaration')) {
+                        inheritedMethods.set(m.name, { from: baseName, params: m.parameters, returnType: m.returnType, isInterface: false });
                     }
                 }
             }
         }
 
-        // Check unit's methods against inherited signatures
-        const unitMethods = unit.body.filter(e => e.type === 'MethodDeclaration');
-        for (const m of unitMethods) {
-            if (inheritedMethods.has(m.name)) {
-                if (!m.isOverride) {
-                    console.warn(`[horizon] Warning: Method '${m.name}' in unit '${unit.name}' overrides '${inheritedMethods.get(m.name).from}.${m.name}' but is missing the 'override' keyword.`);
-                }
+        const ownMethods = new Map(decl.body.filter(e => e.type === 'MethodDeclaration').map(m => [m.name, m]));
+        for (const [mName, m] of ownMethods) {
+            if (inheritedMethods.has(mName) && !m.isOverride) {
+                m.isOverride = true; // Auto-promote so C++ override is consistent while keeping compatibility
             }
         }
     }
 
-    findUnit(name) {
-        // Search for unit declaration in registered units
-        return this.units.get(name)?.node || null;
-    }
-
     buildFileScopes(statements) {
-        // Collect all declared units per file
         for (const stmt of statements) {
             if (!this.fileScopes.has(stmt._sourceFile)) {
                 this.fileScopes.set(stmt._sourceFile, new Set());
@@ -360,32 +1463,37 @@ class SemanticAnalyzer {
             fileScope.add('Async');
             fileScope.add('Math');
             fileScope.add('Time');
+            fileScope.add('Random');
+            fileScope.add('Runtime');
             fileScope.add('Log');
             fileScope.add('__horizon_request');
-            
-            if (stmt.type === 'UnitDeclaration') {
-                fileScope.add(stmt.name);
+            fileScope.add('State');
+            for (const exc of BUILTIN_EXCEPTION_TYPES) {
+                fileScope.add(exc);
             }
-            if (stmt.type === 'InterfaceDeclaration') {
-                fileScope.add(stmt.name);
-            }
-            if (stmt.type === 'StructDeclaration') {
+
+            if (
+                stmt.type === 'UnitDeclaration' ||
+                stmt.type === 'ClassDeclaration' ||
+                stmt.type === 'InterfaceDeclaration' ||
+                stmt.type === 'StructDeclaration' ||
+                stmt.type === 'FunctionDeclaration' ||
+                (stmt.type === 'VariableDeclaration' && stmt.constant)
+            ) {
                 fileScope.add(stmt.name);
             }
         }
 
-        // Collect all imports
         for (const stmt of statements) {
             if (stmt.type === 'ImportDeclaration') {
                 const fileScope = this.fileScopes.get(stmt._sourceFile);
-                const moduleName = stmt.resolvedModuleName || stmt.moduleName || "";
+                const moduleName = stmt.resolvedModuleName || stmt.moduleName || '';
 
-                // Validate that the module exists
                 const isRegistered = ModuleRegistry.getModule(moduleName);
                 const isHorizonSystem = moduleName.startsWith('Horizon.');
 
-                let isLocalFile = false;
-                if (stmt._sourceFile) {
+                let isLocalFile = Boolean(stmt._hzLoadedFile || (stmt._hzNamespaceImports && stmt._hzNamespaceImports.length > 0));
+                if (!isLocalFile && stmt._sourceFile) {
                     const baseDir = path.dirname(stmt._sourceFile);
                     const importPath = path.join(baseDir, moduleName);
                     if (fs.existsSync(importPath) || fs.existsSync(importPath + '.hz') || fs.existsSync(path.join(importPath, 'mod.hz'))) {
@@ -406,21 +1514,34 @@ class SemanticAnalyzer {
                     this.error(`Module '${moduleName}' not found. Ensure the plugin is loaded or the file exists.`, stmt);
                 }
 
+                if (stmt._hzNamespaceImports && stmt._hzNamespaceImports.length > 0) {
+                    if (!this.hzFileNamespacesByFile.has(stmt._sourceFile)) {
+                        this.hzFileNamespacesByFile.set(stmt._sourceFile, new Map());
+                    }
+                    const fileNsMap = this.hzFileNamespacesByFile.get(stmt._sourceFile);
+                    for (const nsImp of stmt._hzNamespaceImports) {
+                        const alias = nsImp.alias || nsImp.name;
+                        this.hzFileNamespaces.set(alias, nsImp.filePath);
+                        fileNsMap.set(alias, nsImp.filePath);
+                        fileScope.add(alias);
+                    }
+                }
+
                 if (stmt.imports) {
-                    // from XYZ import A, B
                     for (const imp of stmt.imports) {
                         fileScope.add(imp.alias || imp.name);
                     }
                 } else if (stmt.resolvedModuleName) {
-                    if (stmt.imports) {
-                        for (const imp of stmt.imports) {
-                            fileScope.add(imp.alias || imp.name);
+                    const alias = stmt.resolvedModuleName.includes('.')
+                        ? stmt.resolvedModuleName.split('.').pop()
+                        : stmt.resolvedModuleName;
+                    fileScope.add(alias);
+                    if (stmt._hzLoadedFile) {
+                        if (!this.hzFileNamespacesByFile.has(stmt._sourceFile)) {
+                            this.hzFileNamespacesByFile.set(stmt._sourceFile, new Map());
                         }
-                    } else if (stmt.resolvedModuleName.includes('.')) {
-                        const parts = stmt.resolvedModuleName.split('.');
-                        fileScope.add(parts[parts.length - 1]);
-                    } else {
-                        fileScope.add(stmt.resolvedModuleName);
+                        this.hzFileNamespaces.set(alias, stmt._hzLoadedFile);
+                        this.hzFileNamespacesByFile.get(stmt._sourceFile).set(alias, stmt._hzLoadedFile);
                     }
                 }
             }
@@ -441,7 +1562,7 @@ class SemanticAnalyzer {
                             children: new Map()
                         };
                         threads.set(stmt.name, rootScope);
-                        if (stmt.isExclusive) {
+                        if (stmt.isExclusive || stmt.body.some(s => s.type === 'NamedBlockDeclaration')) {
                             this.buildScopeTree(stmt.body, rootScope);
                         }
                     }
@@ -463,14 +1584,14 @@ class SemanticAnalyzer {
         }
 
         this.units.set(unit.name, { threads, node: unit });
-        // Build lexical scope for Unit
         const fileSymbolSet = this.fileScopes.get(unit._sourceFile) || new Set();
-        
-        const unitSymbolSet = new Set();
-        const unitTypesMap = new Map();
-        // Add `this` ONLY to the unit scope, not the file scope!
-        unitSymbolSet.add('this');
-        unitTypesMap.set('this', unit.name);
+
+        const unitSymbolSet = new Set(['this', 'super', 'uuid', 'kill']);
+        const unitTypesMap = new Map([
+            ['this', unit.name],
+            ['uuid', 'string'],
+            ['kill', 'function']
+        ]);
 
         if (unit.genericParams) {
             for (const p of unit.genericParams) {
@@ -479,11 +1600,15 @@ class SemanticAnalyzer {
             }
         }
 
+        this._populateInheritedScope(unit, unitSymbolSet, unitTypesMap);
+
+        const ownSeen = new Set();
         for (const node of unit.body) {
             if (node.type === 'VariableDeclaration' || node.type === 'InletDeclaration' || node.type === 'OutletDeclaration' || node.type === 'MethodDeclaration') {
-                if (unitSymbolSet.has(node.name)) {
+                if (ownSeen.has(node.name)) {
                     this.error(`Redeclaration of symbol '${node.name}' in unit '${unit.name}'`, node, { sourceFile: unit._sourceFile });
                 }
+                ownSeen.add(node.name);
                 unitSymbolSet.add(node.name);
                 if (node.type === 'MethodDeclaration') {
                     unitTypesMap.set(node.name, 'function');
@@ -498,7 +1623,8 @@ class SemanticAnalyzer {
 
         const checkCtx = {
             unitName: unit.name,
-            threads: threads,
+            genericParams: unit.genericParams || [],
+            threads,
             currentThread: null,
             currentScope: null,
             lexicalScope: unitLexicalScope,
@@ -526,17 +1652,35 @@ class SemanticAnalyzer {
         }
     }
 
+    checkCatchClauses(catchClauses, ctx) {
+        if (!catchClauses || catchClauses.length === 0) return;
+        for (const c of catchClauses) {
+            if (c.errorType && !this.isValidType(c.errorType, ctx)) {
+                this.error(`Exception type '${c.errorType}' is not defined`, c, ctx);
+            }
+            const varName = c.paramName || c.varName;
+            const catchScope = {
+                symbols: new Set(varName ? [varName] : []),
+                types: new Map(varName ? [[varName, c.errorType || 'Exception']] : []),
+                parent: ctx.lexicalScope
+            };
+            this.checkNodeBlock(c.body, { ...ctx, lexicalScope: catchScope });
+        }
+    }
+
     checkNode(node, ctx) {
-        if (!node) return;
+        if (!node) return null;
 
         if (node.type === 'BehaviorDeclaration') {
             if (node.behaviorType === 'parallel') {
                 for (const stmt of node.body) {
                     if (stmt.type === 'NamedBlockDeclaration') {
-                        // Thread scope
                         const threadLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
-                        const nextCtx = { ...ctx, currentThread: stmt.name, currentScope: ctx.threads.get(stmt.name), lexicalScope: threadLexicalScope };
+                        const threadScope = ctx.threads.get(stmt.name);
+                        const nextCtx = { ...ctx, currentThread: stmt.name, currentScope: threadScope, lexicalScope: threadLexicalScope };
+                        this._checkStateTransitions(stmt.transitions, threadScope, threadScope, nextCtx);
                         this.checkNodeBlock(stmt.body, nextCtx);
+                        this.checkCatchClauses(stmt.catchClauses, nextCtx);
                     } else {
                         this.checkNode(stmt, ctx);
                     }
@@ -544,24 +1688,59 @@ class SemanticAnalyzer {
             } else {
                 const hasNamedBlocks = node.body.some(s => s.type === 'NamedBlockDeclaration');
                 if (hasNamedBlocks) {
-                    const nextCtx = { ...ctx, currentThread: ctx.unitName, currentScope: ctx.threads.get(ctx.unitName) };
+                    const rootScope = ctx.threads.get(ctx.unitName);
+                    const nextCtx = { ...ctx, currentThread: ctx.unitName, currentScope: rootScope };
+                    this._checkStateTransitions(node.transitions, rootScope, rootScope, nextCtx);
                     this.checkNodeBlock(node.body, nextCtx);
                 } else {
-                    this.checkNodeBlock(node.body, ctx);
+                    const behScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
+                    this.checkNodeBlock(node.body, { ...ctx, lexicalScope: behScope });
                 }
             }
+            this.checkCatchClauses(node.catchClauses, ctx);
         } else if (node.type === 'NamedBlockDeclaration') {
             const stateLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
-            const nextCtx = { ...ctx, currentScope: ctx.currentScope.children.get(node.name), lexicalScope: stateLexicalScope };
+            const childScope = ctx.currentScope ? ctx.currentScope.children.get(node.name) : null;
+            const nextCtx = { ...ctx, currentScope: childScope, lexicalScope: stateLexicalScope };
+            this._checkStateTransitions(node.transitions, childScope, ctx.currentScope, nextCtx);
             this.checkNodeBlock(node.body, nextCtx);
+            this.checkCatchClauses(node.catchClauses, nextCtx);
+        } else if (node.type === 'StateHookDeclaration') {
+            this._checkStateHook(node, ctx);
+        } else if (node.type === 'EntryDeclaration' || node.type === 'ExitDeclaration') {
+            const hookScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
+            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: hookScope });
         } else if (node.type === 'GotoStatement') {
             this.resolveGoto(node, ctx);
+        } else if (node.type === 'GuardGotoStatement') {
+            this.checkNode(node.condition, ctx);
+            this.resolveGoto(node, ctx);
+        } else if (node.type === 'DoStatement') {
+            if (node._fromMidBlockCatch) {
+                this.checkNodeBlock(node.body, ctx);
+            } else {
+                const doScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
+                this.checkNodeBlock(node.body, { ...ctx, lexicalScope: doScope });
+            }
+            this.checkCatchClauses(node.catchClauses, ctx);
+        } else if (node.type === 'DeferStatement') {
+            const deferScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
+            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: deferScope });
+        } else if (node.type === 'ThrowStatement') {
+            this.checkNode(node.argument, ctx);
+        } else if (node.type === 'SuperCallStatement') {
+            for (const arg of node.args || []) {
+                this.checkNode(arg.value ?? arg, ctx);
+            }
         } else if (node.type === 'MethodDeclaration' || node.type === 'ConstructorDeclaration') {
             const methodLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
             for (const p of node.parameters || []) {
-                if (p.varType && p.varType !== 'auto') {
-                    if (!this.isValidType(p.varType, ctx)) {
-                        this.error(`Type '${p.varType}' is not defined`, p, ctx);
+                if (p.varType && p.varType !== 'auto' && !this.isValidType(p.varType, ctx)) {
+                    this.error(`Type '${p.varType}' is not defined`, p, ctx);
+                }
+                if (p.defaultValue) {
+                    if (!(p.varType && p.varType !== 'auto' && this._coerceAggregate(p.defaultValue, p.varType, ctx))) {
+                        this.checkNode(p.defaultValue, ctx);
                     }
                 }
                 methodLexicalScope.symbols.add(p.name);
@@ -573,29 +1752,116 @@ class SemanticAnalyzer {
                 }
             }
             const nextCtx = { ...ctx, lexicalScope: methodLexicalScope, currentMethod: node };
-            this.checkNodeBlock(node.body, nextCtx);
+            this._checkPreconditionGuard(node, nextCtx);
+            const prevReturnType = this.currentReturnType;
+            this.currentReturnType = node.returnType || 'void';
+            try {
+                this.checkNodeBlock(node.body, nextCtx);
+                this.checkCatchClauses(node.catchClauses, nextCtx);
+            } finally {
+                this.currentReturnType = prevReturnType;
+            }
+        } else if (node.type === 'ReturnStatement') {
+            if (node.argument) {
+                if (this.currentReturnType && this.currentReturnType !== 'void' && this.currentReturnType !== 'auto' &&
+                    this._coerceAggregate(node.argument, this.currentReturnType, ctx)) {
+                    return this.currentReturnType;
+                }
+                const valType = this.checkNode(node.argument, ctx);
+                if (this.currentReturnType && this.currentReturnType !== 'void' && this.currentReturnType !== 'auto' &&
+                    valType && valType !== 'auto' && valType !== 'null' && valType !== this.currentReturnType) {
+                    const basicTypes = ['int32', 'float32', 'string', 'bool'];
+                    if (basicTypes.includes(this.currentReturnType) && basicTypes.includes(valType) &&
+                        !this.isTypeCompatible(this.currentReturnType, valType)) {
+                        this.error(`Return type mismatch: cannot return '${valType}' from function returning '${this.currentReturnType}'`, node, ctx);
+                    }
+                }
+                return valType;
+            }
+            return 'void';
         } else if (node.type === 'LoopStatement') {
             const loopLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
-            const nextCtx = { ...ctx, lexicalScope: loopLexicalScope };
-            this.checkNodeBlock(node.body, nextCtx);
+            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: loopLexicalScope });
         } else if (node.type === 'WhileStatement') {
             this.checkNode(node.test, ctx);
             const blockLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
             this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
+        } else if (node.type === 'ForStatement') {
+            const forScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
+            const forCtx = { ...ctx, lexicalScope: forScope };
+            if (node.init) this.checkNode(node.init, forCtx);
+            if (node.test) this.checkNode(node.test, forCtx);
+            if (node.update) this.checkNode(node.update, forCtx);
+            this.checkNodeBlock(node.body, forCtx);
+            if (node.isParallelRequested) {
+                const loopVar = node.init?.name || node.init?.target?.name || null;
+                node.isDataIndependent = this.analyzeForIndependence(node, forCtx, loopVar);
+            }
+        } else if (node.type === 'ForRangeStatement') {
+            this.checkNode(node.start, ctx);
+            this.checkNode(node.end, ctx);
+            if (node.varType && !this.isValidType(node.varType, ctx)) {
+                this.error(`Type '${node.varType}' is not defined`, node, ctx);
+            }
+            const forScope = {
+                symbols: new Set([node.id]),
+                types: new Map([[node.id, node.varType || 'int32']]),
+                parent: ctx.lexicalScope
+            };
+            const forCtx = { ...ctx, lexicalScope: forScope };
+            this.checkNodeBlock(node.body, forCtx);
+            if (node.isParallel) {
+                node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
+            }
         } else if (node.type === 'ForInStatement') {
-            this.checkNode(node.iterable, ctx);
-            const forInLexicalScope = { symbols: new Set([node.id]), types: new Map([[node.id, 'auto']]), parent: ctx.lexicalScope };
-            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: forInLexicalScope });
+            const iterType = this.checkNode(node.iterable, ctx) || this.resolveType(node.iterable, ctx);
+            let elemType = node.varType || 'auto';
+            if ((!node.varType || node.varType === 'auto') && iterType && iterType.startsWith('[') && iterType.endsWith(']')) {
+                elemType = iterType.slice(1, -1);
+            }
+            if (node.varType && node.varType !== 'auto' && !this.isValidType(node.varType, ctx)) {
+                this.error(`Type '${node.varType}' is not defined`, node, ctx);
+            }
+            const forInLexicalScope = { symbols: new Set([node.id]), types: new Map([[node.id, elemType]]), parent: ctx.lexicalScope };
+            const forCtx = { ...ctx, lexicalScope: forInLexicalScope };
+            this.checkNodeBlock(node.body, forCtx);
+            if (node.isParallel) {
+                node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
+            }
         } else if (node.type === 'InletDeclaration' || node.type === 'OutletDeclaration') {
-            if (node.varType && node.varType !== 'auto') {
-                if (!this.isValidType(node.varType, ctx)) {
-                    this.error(`Type '${node.varType}' is not defined`, node, ctx);
+            if (node.varType && node.varType !== 'auto' && !this.isValidType(node.varType, ctx)) {
+                this.error(`Type '${node.varType}' is not defined`, node, ctx);
+            }
+            if (node.value) {
+                if (!(node.varType && node.varType !== 'auto' && this._coerceAggregate(node.value, node.varType, ctx))) {
+                    this.checkNode(node.value, ctx);
                 }
             }
-            if (node.value) this.checkNode(node.value, ctx);
+        } else if (node.type === 'ConnectionChain') {
+            for (const c of node.connections) this.checkNode(c, ctx);
         } else if (node.type === 'ConnectionStatement') {
-            this.checkNode(node.left, ctx);
-            this.checkNode(node.right, ctx);
+            const leftType = this.checkNode(node.left, ctx) || this.resolveType(node.left, ctx);
+            const rightType = this.checkNode(node.right, ctx) || this.resolveType(node.right, ctx);
+            if (node.operator === '<-') {
+                const leftPort = this._findDefaultPort(leftType, 'inlet');
+                if (leftPort) node._resolvedLeftPort = leftPort;
+                const rightPort = this._findDefaultPort(rightType, 'outlet');
+                if (rightPort) node._resolvedRightPort = rightPort;
+            } else {
+                const leftPort = this._findDefaultPort(leftType, 'outlet');
+                if (leftPort) node._resolvedLeftPort = leftPort;
+                const rightPort = this._findDefaultPort(rightType, 'inlet');
+                if (rightPort) node._resolvedRightPort = rightPort;
+            }
+        } else if (node.type === 'NotifyStatement') {
+            this.checkNode(node.object, ctx);
+            for (const arg of node.args || []) this.checkNode(arg.value ?? arg, ctx);
+        } else if (node.type === 'BroadcastStatement') {
+            for (const arg of node.args || []) this.checkNode(arg.value ?? arg, ctx);
+        } else if (node.type === 'RequestExpression' || node.type === 'RequestStatement') {
+            this.checkNode(node.object, ctx);
+            for (const arg of node.args || []) this.checkNode(arg.value ?? arg, ctx);
+            return this.resolveType(node, ctx);
         } else if (node.type === 'OnUpdateStatement') {
             this.checkNode(node.object, ctx);
             const symbols = new Set(ctx.lexicalScope.symbols);
@@ -604,7 +1870,7 @@ class SemanticAnalyzer {
                 symbols.add(node.parameter.name);
                 types.set(node.parameter.name, node.parameter.varType || 'auto');
             }
-            const blockLexicalScope = { symbols: symbols, types: types, parent: ctx.lexicalScope };
+            const blockLexicalScope = { symbols, types, parent: ctx.lexicalScope };
             this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
         } else if (node.type === 'IfStatement') {
             this.checkNode(node.test, ctx);
@@ -617,101 +1883,206 @@ class SemanticAnalyzer {
         } else if (node.type === 'VariableDeclaration') {
             if (node.varType && node.varType !== 'auto') {
                 if (!this.isValidType(node.varType, ctx)) {
-                    this.error(`Type '${node.varType}' is not defined`, node, ctx);
+                    this.error(`Type '${node.varType}' is not defined${this._suggestImportHint(node.varType)}`, node, ctx);
                 }
             }
 
-            // Only check for redeclaration if we are NOT at the unit level (already checked in analyzeUnit)
-            if (ctx.unitName && ctx.lexicalScope.parent && ctx.lexicalScope.parent.parent === null) {
-                // We are in a method/behavior block
-            }
-
-            // If we are in a block (not directly in the unit body pass), check for redeclaration in the SAME scope
             if (ctx.lexicalScope.symbols.has(node.name)) {
-                const isUnitScope = ctx.unitName && ctx.lexicalScope.parent && ctx.lexicalScope.parent.parent === null;
-                if (!isUnitScope) {
+                const isUnitOrClassScope = ctx.unitName && ctx.lexicalScope.parent && ctx.lexicalScope.parent.parent === null;
+                const isTopLevelConst = !ctx.unitName && ctx.lexicalScope.parent === null && node.constant;
+                if (!isUnitOrClassScope && !isTopLevelConst) {
                     this.error(`Redeclaration of symbol '${node.name}'`, node, ctx);
                 }
             }
             let valueType = null;
-            if (node.value) valueType = this.checkNode(node.value, ctx);
-            
-            // Basic type check if not auto
-            if (node.varType !== 'auto' && valueType && node.varType !== valueType) {
-                const basicTypes = ['int32', 'float32', 'string', 'bool'];
-                if (basicTypes.includes(node.varType) && basicTypes.includes(valueType)) {
-                     this.error(`Type mismatch: cannot assign '${valueType}' to '${node.varType}'`, node, ctx);
+            if (node.value) {
+                if (node.varType && node.varType !== 'auto' && this._coerceAggregate(node.value, node.varType, ctx)) {
+                    valueType = node.varType;
+                } else {
+                    valueType = this.checkNode(node.value, ctx);
                 }
             }
-            
+
+            if (node.varType !== 'auto' && valueType && node.varType !== valueType && valueType !== 'null') {
+                const isIntToFloatWidening =
+                    valueType === 'int32' && (node.varType === 'float32' || node.varType === 'float64' || node.varType === 'float' || node.varType === 'int64' || node.varType === 'uint32' || node.varType === 'uint64');
+                const isFloatAlias =
+                    (valueType === 'float32' && (node.varType === 'float' || node.varType === 'float64')) ||
+                    (valueType === 'int32' && node.varType === 'int');
+                const basicTypes = ['int32', 'float32', 'string', 'bool'];
+                if (!isIntToFloatWidening && !isFloatAlias && basicTypes.includes(node.varType) && basicTypes.includes(valueType)) {
+                    this.error(`Type mismatch: cannot assign '${valueType}' to '${node.varType}'`, node, ctx);
+                }
+            }
+
             ctx.lexicalScope.symbols.add(node.name);
             if (!ctx.lexicalScope.types) ctx.lexicalScope.types = new Map();
             ctx.lexicalScope.types.set(node.name, node.varType === 'auto' ? (valueType || 'auto') : node.varType);
+            if (node.constant) {
+                if (!ctx.lexicalScope.consts) ctx.lexicalScope.consts = new Set();
+                ctx.lexicalScope.consts.add(node.name);
+            }
         } else if (node.type === 'DestructuringDeclaration') {
             if (node.value) this.checkNode(node.value, ctx);
-            for (const name of node.names) {
+            for (let i = 0; i < node.names.length; i++) {
+                const name = node.names[i];
+                const t = (node.types && node.types[i]) || 'auto';
+                if (t !== 'auto' && !this.isValidType(t, ctx)) {
+                    this.error(`Type '${t}' is not defined`, node, ctx);
+                }
                 ctx.lexicalScope.symbols.add(name);
                 if (!ctx.lexicalScope.types) ctx.lexicalScope.types = new Map();
-                ctx.lexicalScope.types.set(name, 'auto');
+                ctx.lexicalScope.types.set(name, t);
             }
         } else if (node.type === 'Assignment') {
-            if (node.value) this.checkNode(node.value, ctx);
+            let targetType = null;
             if (node.target.type === 'Identifier') {
                 if (!this.isSymbolDefined(node.target.name, ctx.lexicalScope)) {
                     this.error(`Symbol '${node.target.name}' is not defined`, node, ctx);
                 }
+                let sc = ctx.lexicalScope;
+                while (sc) {
+                    if (sc.symbols && sc.symbols.has(node.target.name)) {
+                        if (sc.consts && sc.consts.has(node.target.name)) {
+                            this.error(`Cannot reassign constant '${node.target.name}'`, node, ctx);
+                        }
+                        break;
+                    }
+                    sc = sc.parent;
+                }
+                targetType = this.resolveType(node.target, ctx);
             } else {
-                this.checkNode(node.target, ctx);
+                targetType = this.checkNode(node.target, ctx) || this.resolveType(node.target, ctx);
+            }
+            if (node.value) {
+                if (!(targetType && targetType !== 'auto' && this._coerceAggregate(node.value, targetType, ctx))) {
+                    const valueType = this.checkNode(node.value, ctx);
+                    if (targetType && targetType !== 'auto' && valueType && valueType !== 'auto' && valueType !== 'null' && targetType !== valueType) {
+                        const basicTypes = ['int32', 'float32', 'string', 'bool'];
+                        if (basicTypes.includes(targetType) && basicTypes.includes(valueType) &&
+                            !this.isTypeCompatible(targetType, valueType)) {
+                            this.error(`Type mismatch: cannot assign '${valueType}' to '${targetType}'`, node, ctx);
+                        }
+                    }
+                }
             }
         } else if (node.type === 'Identifier') {
             if (!this.isSymbolDefined(node.name, ctx.lexicalScope)) {
-                this.error(`Symbol '${node.name}' is not defined`, node, ctx);
+                this.error(`Symbol '${node.name}' is not defined${this._suggestImportHint(node.name)}`, node, ctx);
             }
             return this.resolveType(node, ctx);
-        } else if (node.type === "IndexAccess") {
+        } else if (node.type === 'IndexAccess') {
             this.checkNode(node.object, ctx);
             this.checkNode(node.index, ctx);
-        } else if (node.type === "UpdateExpression") {
+            return this.resolveType(node, ctx);
+        } else if (node.type === 'SliceExpression') {
+            this.checkNode(node.object, ctx);
+            if (node.start) this.checkNode(node.start, ctx);
+            if (node.stop) this.checkNode(node.stop, ctx);
+            if (node.step) this.checkNode(node.step, ctx);
+            return this.resolveType(node, ctx);
+        } else if (node.type === 'ListAllocExpression') {
+            if (!this.isValidType(node.elementType, ctx)) {
+                this.error(`Type '${node.elementType}' is not defined`, node, ctx);
+            }
+            this.checkNode(node.size, ctx);
+            return `[${node.elementType}]`;
+        } else if (node.type === 'ListLiteral') {
+            let elemT = 'auto';
+            for (const el of node.elements || []) {
+                const t = this.checkNode(el, ctx);
+                if (elemT === 'auto' && t) elemT = t;
+            }
+            return `[${elemT}]`;
+        } else if (node.type === 'DictLiteral') {
+            if (node._coercedType) return node._coercedType;
+            let kT = 'auto', vT = 'auto';
+            for (const pair of node.pairs || []) {
+                const kt = this.checkNode(pair.key, ctx);
+                const vt = this.checkNode(pair.value, ctx);
+                if (kT === 'auto' && kt) kT = kt;
+                if (vT === 'auto' && vt) vT = vt;
+            }
+            return `{${kT}: ${vT}}`;
+        } else if (node.type === 'AggregateLiteral') {
+            if (node._coercedType) return node._coercedType;
+            this.error(`Cannot infer target type for composite literal '{ ... }'; add a type annotation`, node, ctx);
+        } else if (node.type === 'UpdateExpression') {
             this.checkNode(node.argument, ctx);
         } else if (node.type === 'MemberAccess') {
             const objType = this.checkNode(node.object, ctx);
+            if (node.object?.type === 'Identifier') {
+                const nsFile = this._getHzNamespaceFile(node.object.name, ctx);
+                if (nsFile) {
+                    node._isHzNamespaceAccess = true;
+                    const sym = this._findHzNamespaceSymbol(nsFile, node.member);
+                    if (!sym) {
+                        this.error(`Symbol '${node.member}' does not exist in module '${node.object.name}'`, node, ctx);
+                    }
+                    return sym.kind === 'function' ? 'function' : node.member;
+                }
+            }
             if (objType && typeof objType === 'string' && objType.startsWith('Future<')) {
                 if (node.member === 'get') {
-                    this.error(`Cannot call '.get()' on a Future. Use the '.=' operator for synchronous wait or 'await' for asynchronous wait.`, node, ctx);
+                    this.error(`Cannot call '.get()' on a Future. Use the '.=' operator instead.`, node, ctx);
                 }
             }
 
             const resolvedObjType = this.resolveType(node.object, ctx);
             if (resolvedObjType) {
+                if ((resolvedObjType === 'string' || resolvedObjType === 'String') && STRING_BUILTIN_METHODS.has(node.member)) {
+                    node._isStringMethod = true;
+                    return 'function';
+                }
+                if (resolvedObjType.startsWith('[') && resolvedObjType.endsWith(']')) {
+                    const elemType = resolvedObjType.slice(1, -1).trim();
+                    if (NUMERIC_LIST_METHODS.has(node.member)) {
+                        if (elemType !== 'auto' && !NUMERIC_TYPES.has(elemType)) {
+                            this.error(`Numeric method '${node.member}' requires a numeric list, got '${resolvedObjType}'`, node, ctx);
+                        }
+                        return 'function';
+                    }
+                    if (FUNCTIONAL_LIST_METHODS.has(node.member)) {
+                        return 'function';
+                    }
+                    if (LIST_BUILTIN_METHODS.has(node.member)) {
+                        return node.member === 'length' ? 'int32' : 'function';
+                    }
+                }
                 let memberExists = false;
-                
-                // 1. Is it a system module?
+                const baseObjType = this._stripGenericArgs(resolvedObjType);
+
                 const mod = ModuleRegistry.getModule(resolvedObjType);
                 if (mod) {
-                    if (mod.symbols[node.member] !== undefined || (mod.namespacePrefixes && mod.namespacePrefixes.includes(`${mod.name}.${node.member}`))) {
+                    if (
+                        mod.symbols[node.member] !== undefined ||
+                        (mod.namespacePrefixes && mod.namespacePrefixes.includes(`${mod.name}.${node.member}`)) ||
+                        Object.keys(mod.symbols).some(k => k.startsWith(`${node.member}.`))
+                    ) {
                         memberExists = true;
                     }
-                }
-                
-                // 2. Is it a user struct?
-                else if (this.structs.has(resolvedObjType)) {
-                    const structDecl = this.structs.get(resolvedObjType);
+                } else if (this.structs.has(baseObjType)) {
+                    const structDecl = this.structs.get(baseObjType);
                     const props = structDecl.members || structDecl.properties || [];
-                    if (props.some(m => m.name === node.member)) {
+                    if (props.some(m => m.name === node.member)) memberExists = true;
+                } else if (this.units.has(baseObjType)) {
+                    if (this.findUnitOrClassMember(resolvedObjType, node.member) || node.member === 'kill' || node.member === 'waitUntilKilled' || node.member === 'uuid' || node.member === 'getType') {
                         memberExists = true;
                     }
-                }
-                
-                // 3. Is it a user unit?
-                else if (this.units.has(resolvedObjType)) {
-                    if (this.findUnitMember(resolvedObjType, node.member) || node.member === 'kill') {
+                } else if (this.classes.has(baseObjType)) {
+                    if (this.findUnitOrClassMember(resolvedObjType, node.member) || node.member === 'getType') {
                         memberExists = true;
                     }
-                }
-                
-                // 4. Is it a system struct or unit?
-                else {
-                    let typeName = resolvedObjType;
+                } else if (baseObjType === 'State') {
+                    if (['name', 'path', 'parent', 'children', 'siblings', 'isEmpty'].includes(node.member)) {
+                        memberExists = true;
+                    }
+                } else if (BUILTIN_EXCEPTION_TYPES.includes(baseObjType)) {
+                    if (node.member === 'message' || node.member === 'get_message' || node.member === 'getMessage' || node.member === 'toString') {
+                        memberExists = true;
+                    }
+                } else {
+                    let typeName = baseObjType;
                     let targetMod = null;
                     if (typeName.includes('.')) {
                         const parts = typeName.split('.');
@@ -721,18 +2092,17 @@ class SemanticAnalyzer {
                     }
 
                     const modsToCheck = targetMod ? [targetMod] : ModuleRegistry.allModules();
-
                     for (const systemMod of modsToCheck) {
                         const sym = systemMod.symbols[typeName];
-                        if (sym && (sym.type === 'Struct' || sym.type === 'Unit')) {
-                            const snake = node.member.replace(/([A-Z])/g, "_$1").toLowerCase();
-                            const camel = node.member.replace(/_([a-z])/g, (g) => g[1].toUpperCase());
-                            
-                            const hasProp = (sym.properties && (sym.properties[node.member] !== undefined || sym.properties[snake] !== undefined || sym.properties[camel] !== undefined));
-                            const hasMethod = (sym.methods && (sym.methods[node.member] !== undefined || sym.methods[snake] !== undefined || sym.methods[camel] !== undefined));
-                            const hasInlet = (sym.inlets && (sym.inlets[node.member] !== undefined || sym.inlets[snake] !== undefined || sym.inlets[camel] !== undefined));
-                            const hasOutlet = (sym.outlets && (sym.outlets[node.member] !== undefined || sym.outlets[snake] !== undefined || sym.outlets[camel] !== undefined));
-                            
+                        if (sym && (sym.type === 'Struct' || sym.type === 'Unit' || sym.type === 'Class' || sym.type === 'Namespace')) {
+                            const snake = node.member.replace(/([A-Z])/g, '_$1').toLowerCase();
+                            const camel = node.member.replace(/_([a-z])/g, g => g[1].toUpperCase());
+
+                            const hasProp = sym.properties && (sym.properties[node.member] !== undefined || sym.properties[snake] !== undefined || sym.properties[camel] !== undefined);
+                            const hasMethod = sym.methods && (sym.methods[node.member] !== undefined || sym.methods[snake] !== undefined || sym.methods[camel] !== undefined);
+                            const hasInlet = sym.inlets && (sym.inlets[node.member] !== undefined || sym.inlets[snake] !== undefined || sym.inlets[camel] !== undefined);
+                            const hasOutlet = sym.outlets && (sym.outlets[node.member] !== undefined || sym.outlets[snake] !== undefined || sym.outlets[camel] !== undefined);
+
                             if (hasProp || hasMethod || hasInlet || hasOutlet) {
                                 memberExists = true;
                             }
@@ -740,10 +2110,16 @@ class SemanticAnalyzer {
                         }
                     }
                 }
-                
-                if (!memberExists && resolvedObjType !== 'auto') {
-                    const builtins = ['length', 'append', 'remove', 'removeAt', 'contains', 'toString', 'getType'];
-                    if (resolvedObjType.startsWith('inlet ') || resolvedObjType.startsWith('outlet ')) {
+
+                if (!memberExists && resolvedObjType !== 'auto' && resolvedObjType !== 'BaseUnit') {
+                    const sliceBroadcast = this._trySliceBroadcastMember(node, ctx);
+                    if (sliceBroadcast) {
+                        return sliceBroadcast.info.isMethod ? 'function' : `[${sliceBroadcast.info.returnType}]`;
+                    }
+                    const builtins = ['length', 'append', 'remove', 'removeAt', 'contains', 'toString', 'getType', 'slice', 'sort', 'get', 'size'];
+                    if (resolvedObjType.startsWith('inlet ')) {
+                        builtins.push('onUpdate', 'next', 'pending', 'close', 'isOpen');
+                    } else if (resolvedObjType.startsWith('outlet ')) {
                         builtins.push('onUpdate');
                     }
                     if (!builtins.includes(node.member)) {
@@ -758,57 +2134,219 @@ class SemanticAnalyzer {
             return 'float32';
         } else if (node.type === 'StringLiteral') {
             return 'string';
+        } else if (node.type === 'CharacterLiteral') {
+            return 'char';
         } else if (node.type === 'BooleanLiteral') {
             return 'bool';
+        } else if (node.type === 'NullLiteral') {
+            return 'null';
+        } else if (node.type === 'VoidLiteral') {
+            return 'void';
         } else if (node.type === 'FunctionCall') {
-            const calleeType = this.checkNode(node.callee, ctx);
-            for (const arg of node.args) {
-                this.checkNode(arg.value, ctx);
+            this.checkNode(node.callee, ctx);
+
+            if (node.callee.type === 'MemberAccess' && node.callee._isStringMethod) {
+                node._isStringMethod = true;
             }
-            
-            // Special cases for system calls
+
+            if (node.callee.type === 'MemberAccess' && node.callee._sliceBroadcast) {
+                node._sliceBroadcast = true;
+                node._sliceElemType = node.callee._sliceElemType;
+                node._sliceReturnType = node.callee._sliceMemberInfo?.returnType || 'void';
+            }
+
+            // Reorder named arguments / inject defaults for user functions, structs, classes & units
+            let targetParams = null;
             const calleeStr = this.getCalleeString(node.callee);
-            if (calleeStr === 'IO.ReadKey') return 'Future<char>';
-            if (calleeStr === 'Async.delay') return 'Future<void>';
-            if (calleeStr === 'Time.GetTimestamp') return 'uint64';
-            if (calleeStr === 'Log') return 'void';
-            
+            if (node._sliceBroadcast) {
+                targetParams = node.callee._sliceMemberInfo?.params || null;
+            } else if (calleeStr === 'Random.Uniform' || calleeStr === 'Random.uniform' || calleeStr === 'Random.uniformInt') {
+                targetParams = [
+                    { name: 'from', varType: 'float32', defaultValue: null },
+                    { name: 'to', varType: 'float32', defaultValue: null }
+                ];
+            } else if (node.callee.type === 'Identifier') {
+                const base = this._stripGenericArgs(node.callee.name);
+                if (this.functions.has(base)) {
+                    targetParams = this.functions.get(base).parameters;
+                } else if (this.structs.has(base)) {
+                    const structDecl = this.structs.get(base);
+                    const gParams = structDecl.genericParams || [];
+                    const gArgs = this._extractGenericArgs(node.callee.name);
+                    targetParams = (structDecl.members || []).map(m => ({
+                        name: m.name,
+                        varType: this._substituteGenerics(m.varType, gParams, gArgs),
+                        defaultValue: m.value
+                    }));
+                } else if (ctx?.unitName) {
+                    const m = this.findUnitOrClassMember(ctx.unitName, base);
+                    if (m && m.type === 'MethodDeclaration') targetParams = m.parameters;
+                }
+            } else if (node.callee.type === 'MemberAccess') {
+                if (node.callee._isHzNamespaceAccess) {
+                    const nsFile = this._getHzNamespaceFile(node.callee.object.name, ctx);
+                    const sym = this._findHzNamespaceSymbol(nsFile, node.callee.member);
+                    if (sym?.kind === 'function') {
+                        targetParams = sym.decl.parameters;
+                    } else if (sym?.kind === 'struct') {
+                        const structDecl = sym.decl;
+                        const gParams = structDecl.genericParams || [];
+                        const gArgs = this._extractGenericArgs(node.callee.member);
+                        targetParams = (structDecl.members || []).map(m => ({
+                            name: m.name,
+                            varType: this._substituteGenerics(m.varType, gParams, gArgs),
+                            defaultValue: m.value
+                        }));
+                    } else if (sym && (sym.kind === 'class' || sym.kind === 'unit')) {
+                        const ctor = (sym.decl.body || []).find(e => e.type === 'ConstructorDeclaration');
+                        if (ctor) targetParams = ctor.parameters;
+                    }
+                } else {
+                    const objType = this.resolveType(node.callee.object, ctx);
+                    if (objType) {
+                        const base = this._stripGenericArgs(objType);
+                        if (this.units.has(base) || this.classes.has(base)) {
+                            const m = this.findUnitOrClassMember(objType, node.callee.member);
+                            if (m && m.type === 'MethodDeclaration') {
+                                const entry = this.units.get(base) || this.classes.get(base);
+                                const decl = entry?.node || entry;
+                                const gParams = decl?.genericParams || [];
+                                const gArgs = this._extractGenericArgs(objType);
+                                targetParams = (m.parameters || []).map(p => ({
+                                    ...p,
+                                    varType: this._substituteGenerics(p.varType, gParams, gArgs)
+                                }));
+                            }
+                        } else {
+                            for (const mod of ModuleRegistry.allModules()) {
+                                const sym = mod.symbols?.[base];
+                                if (sym?.methods?.[node.callee.member]?.parameters) {
+                                    targetParams = sym.methods[node.callee.member].parameters;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (targetParams) {
+                node.args = this._reorderNamedArgs(node.args || [], targetParams, node, ctx);
+            }
+
+            for (let i = 0; i < (node.args || []).length; i++) {
+                const arg = node.args[i];
+                const argExpr = arg.value ?? arg;
+                const paramType = targetParams?.[i]?.varType;
+                if (paramType && paramType !== 'auto' && this._coerceAggregate(argExpr, paramType, ctx)) {
+                    continue;
+                }
+                const argType = this.checkNode(argExpr, ctx);
+                if (node.callee?._isHzNamespaceAccess && paramType && paramType !== 'auto' && argType && !this.isTypeCompatible(paramType, argType)) {
+                    this.error(
+                        `Type mismatch for argument '${targetParams[i].name}' in '${node.callee.object.name}.${node.callee.member}': expected '${paramType}', got '${argType}'`,
+                        argExpr,
+                        ctx
+                    );
+                }
+            }
+
             return this.resolveType(node, ctx);
         } else if (node.type === 'NewExpression') {
-            this.checkNode(node.callee, ctx);
-            for (const arg of node.args) {
-                this.checkNode(arg.value, ctx);
+            const rawName = typeof node.callee === 'string' ? node.callee : (node.callee.name || '');
+            const base = this._stripGenericArgs(rawName);
+
+            if (this.units.has(base) && this.units.get(base).node.isSingleton) {
+                this.error(`Cannot instantiate singleton unit '${base}' with 'new'; access '${base}' directly.`, node, ctx);
             }
+
+            let targetParams = null;
+            const entry = this.units.get(base) || this.classes.get(base);
+            const decl = entry?.node || entry;
+            if (decl) {
+                const ctor = decl.body.find(e => e.type === 'ConstructorDeclaration');
+                if (ctor) {
+                    const gParams = decl.genericParams || [];
+                    const gArgs = this._extractGenericArgs(rawName);
+                    targetParams = (ctor.parameters || []).map(p => ({
+                        ...p,
+                        varType: this._substituteGenerics(p.varType, gParams, gArgs)
+                    }));
+                }
+            } else {
+                for (const mod of ModuleRegistry.allModules()) {
+                    const sym = mod.symbols?.[base];
+                    if (sym?.constructorParams) {
+                        targetParams = sym.constructorParams;
+                        break;
+                    }
+                }
+            }
+
+            if (targetParams) {
+                node.args = this._reorderNamedArgs(node.args || [], targetParams, node, ctx);
+            }
+
+            for (let i = 0; i < (node.args || []).length; i++) {
+                const arg = node.args[i];
+                const argExpr = arg.value ?? arg;
+                const paramType = targetParams?.[i]?.varType;
+                if (paramType && paramType !== 'auto' && this._coerceAggregate(argExpr, paramType, ctx)) {
+                    continue;
+                }
+                this.checkNode(argExpr, ctx);
+            }
+
             return this.resolveType(node, ctx);
         } else if (node.type === 'AwaitExpression') {
             this.checkNode(node.expression, ctx);
             if (ctx.currentMethod) ctx.currentMethod.isAsync = true;
             return this.resolveType(node, ctx);
+        } else if (node.type === 'AwaitParallelExpression') {
+            for (const e of node.expressions || []) this.checkNode(e, ctx);
+            if (ctx.currentMethod) ctx.currentMethod.isAsync = true;
+            return 'void';
+        } else if (node.type === 'AsyncJoinExpression' || node.type === 'AsyncRaceExpression') {
+            for (const op of node.operands || []) this.checkNode(op, ctx);
+            if (ctx.currentMethod) ctx.currentMethod.isAsync = true;
+            return null;
+        } else if (node.type === 'CatchFallbackExpression') {
+            const tryT = this.checkNode(node.tryExpr, ctx);
+            const fbT = this.checkNode(node.fallbackExpr, ctx);
+            return fbT || tryT;
         } else if (node.type === 'BreakStatement' || node.type === 'ContinueStatement') {
-            // Nothing to check for now
+            return null;
         } else if (node.type === 'UnaryExpression') {
-            this.checkNode(node.argument, ctx);
+            this.checkNode(node.operand, ctx);
         } else if (node.type === 'BinaryExpression') {
             this.checkNode(node.left, ctx);
             this.checkNode(node.right, ctx);
         } else if (node.type === 'LambdaExpression') {
             const symbols = new Set(ctx.lexicalScope.symbols);
             const types = new Map();
-            for (const p of node.parameters) {
+            for (const p of node.parameters || []) {
                 symbols.add(p.name);
                 types.set(p.name, p.varType || 'auto');
             }
-            const blockLexicalScope = { symbols: symbols, types: types, parent: ctx.lexicalScope };
-            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
+            const blockLexicalScope = { symbols, types, parent: ctx.lexicalScope };
+            const prevReturnType = this.currentReturnType;
+            this.currentReturnType = node.returnType || null;
+            try {
+                this.checkNodeBlock(node.body, { ...ctx, currentMethod: null, lexicalScope: blockLexicalScope });
+            } finally {
+                this.currentReturnType = prevReturnType;
+            }
         } else if (node.type === 'InterpolatedStringLiteral') {
             for (const part of node.parts) {
                 if (part.type === 'expression') this.checkNode(part.value, ctx);
             }
+            return 'string';
         }
+        return null;
     }
 
     checkNodeBlock(body, ctx) {
-        for (const stmt of body) {
+        for (const stmt of body || []) {
             this.checkNode(stmt, ctx);
         }
     }
@@ -827,7 +2365,7 @@ class SemanticAnalyzer {
 
         if (!ctx.currentThread) {
             const threadName = parts[0];
-            const threadScope = ctx.threads.get(threadName);
+            const threadScope = ctx.threads?.get(threadName);
             if (!threadScope) {
                 this.error(`Goto target '${node.target}' invalid: Thread '${threadName}' not found in unit '${ctx.unitName}'`, node, ctx);
             }
@@ -843,7 +2381,7 @@ class SemanticAnalyzer {
             if (scope === threadScope) {
                 this.error(`Goto target '${node.target}' invalid: Cannot goto a thread, must specify a state.`, node, ctx);
             }
-            
+
             node.resolvedThreadName = threadName;
             node.resolvedStateName = this.getFlatStateName(scope);
             return;
@@ -866,7 +2404,7 @@ class SemanticAnalyzer {
         }
 
         if (!current.parent) {
-             this.error(`Goto target '${node.target}' invalid: Cannot goto the root of thread '${ctx.currentThread}', must specify a state.`, node, ctx);
+            this.error(`Goto target '${node.target}' invalid: Cannot goto the root of thread '${ctx.currentThread}', must specify a state.`, node, ctx);
         }
 
         node.resolvedThreadName = ctx.currentThread;
@@ -874,54 +2412,321 @@ class SemanticAnalyzer {
     }
 
     getFlatStateName(scope) {
-        const path = [];
+        const pathParts = [];
         let curr = scope;
         while (curr) {
-            path.push(curr.name);
+            pathParts.push(curr.name);
             curr = curr.parent;
         }
-        return path.reverse().join('_');
+        return pathParts.reverse().join('_');
     }
 
-    analyzeForIndependence(forNode, forCtx) {
-        const mutatedSymbols = new Set();
-        
-        const collectMutations = (node) => {
-            if (!node) return;
+    _exprUsesIdent(node, identName) {
+        if (!node || typeof node !== 'object' || !identName) return false;
+        if (node.type === 'Identifier') return node.name === identName;
+        for (const key of Object.keys(node)) {
+            if (key === '_sourceFile') continue;
+            const val = node[key];
+            if (Array.isArray(val)) {
+                if (val.some(v => this._exprUsesIdent(v, identName))) return true;
+            } else if (val && typeof val === 'object' && val.type) {
+                if (this._exprUsesIdent(val, identName)) return true;
+            }
+        }
+        return false;
+    }
+
+    _exprKey(node) {
+        if (!node) return '';
+        switch (node.type) {
+            case 'Identifier': return node.name;
+            case 'IntegerLiteral':
+            case 'FloatLiteral': return String(node.value);
+            case 'BinaryExpression': return `(${this._exprKey(node.left)} ${node.operator} ${this._exprKey(node.right)})`;
+            case 'UnaryExpression': return `(${node.operator}${this._exprKey(node.operand)})`;
+            case 'MemberAccess': return `${this._exprKey(node.object)}.${node.member}`;
+            case 'IndexAccess': return `${this._exprKey(node.object)}[${this._exprKey(node.index)}]`;
+            default: return `<${node.type}>`;
+        }
+    }
+
+    _rootIdentName(node) {
+        if (!node) return null;
+        if (node.type === 'Identifier') return node.name;
+        if (node.type === 'MemberAccess') return this._rootIdentName(node.object);
+        if (node.type === 'IndexAccess') return this._rootIdentName(node.object);
+        return null;
+    }
+
+    analyzeForIndependence(forNode, forCtx, loopVarName = null) {
+        const loopLocalVars = new Set(forCtx.lexicalScope.symbols);
+        if (loopVarName) loopLocalVars.add(loopVarName);
+
+        // Collect variables declared anywhere inside the parallel for body (including nested loops)
+        const collectLocals = (node) => {
+            if (!node || typeof node !== 'object') return;
+            if (node.type === 'VariableDeclaration' && node.name) {
+                loopLocalVars.add(node.name);
+            } else if ((node.type === 'ForRangeStatement' || node.type === 'ForInStatement') && node.id) {
+                loopLocalVars.add(node.id);
+            } else if (node.type === 'DestructuringDeclaration' && Array.isArray(node.names)) {
+                for (const n of node.names) loopLocalVars.add(n);
+            }
+            if (node.type === 'LambdaExpression') return;
+            for (const key of Object.keys(node)) {
+                if (key === '_sourceFile') continue;
+                const val = node[key];
+                if (Array.isArray(val)) val.forEach(collectLocals);
+                else if (val && typeof val === 'object' && val.type) collectLocals(val);
+            }
+        };
+        (forNode.body || []).forEach(collectLocals);
+
+        const arrayWrites = new Map(); // arrName -> [{ key, indexExpr, node }]
+        const arrayReads = new Map();  // arrName -> [{ key, indexExpr, node }]
+        const mutatingMethods = new Set(['append', 'remove', 'removeAt', 'sort']);
+
+        const recordWrite = (arrName, indexExpr, node) => {
+            if (!arrayWrites.has(arrName)) arrayWrites.set(arrName, []);
+            arrayWrites.get(arrName).push({ key: this._exprKey(indexExpr), indexExpr, node });
+        };
+
+        const recordRead = (arrName, indexExpr, node) => {
+            if (!arrayReads.has(arrName)) arrayReads.set(arrName, []);
+            arrayReads.get(arrName).push({ key: this._exprKey(indexExpr), indexExpr, node });
+        };
+
+        const walk = (node, isWriteTarget = false) => {
+            if (!node || typeof node !== 'object') return;
+            if (node.type === 'LambdaExpression') return;
+
             if (node.type === 'Assignment') {
                 if (node.target.type === 'Identifier') {
-                    mutatedSymbols.add(node.target.name);
+                    if (!loopLocalVars.has(node.target.name)) {
+                        this.error(
+                            `Cannot mutate outer variable '${node.target.name}' inside 'parallel for' (data race). Use a pre-allocated list indexed by '${loopVarName || 'i'}' or a sequential 'for' loop.`,
+                            node,
+                            forCtx
+                        );
+                    }
+                } else if (node.target.type === 'IndexAccess') {
+                    const arrName = this._rootIdentName(node.target.object);
+                    if (arrName && !loopLocalVars.has(arrName)) {
+                        if (loopVarName && !this._exprUsesIdent(node.target.index, loopVarName)) {
+                            this.error(
+                                `Loop-invariant write to outer array '${arrName}[${this._exprKey(node.target.index)}]' inside 'parallel for': index does not depend on loop variable '${loopVarName}' (data race).`,
+                                node,
+                                forCtx
+                            );
+                        }
+                        recordWrite(arrName, node.target.index, node);
+                        if (node.operator && node.operator !== '=' && node.operator !== '.=') {
+                            recordRead(arrName, node.target.index, node);
+                        }
+                    }
+                    walk(node.target.index, false);
+                } else {
+                    walk(node.target, true);
                 }
-            } else if (node.type === 'UpdateExpression') {
+                walk(node.value, false);
+                return;
+            }
+
+            if (node.type === 'UpdateExpression') {
                 if (node.argument.type === 'Identifier') {
-                    mutatedSymbols.add(node.argument.name);
+                    if (!loopLocalVars.has(node.argument.name)) {
+                        this.error(
+                            `Cannot mutate outer variable '${node.argument.name}' inside 'parallel for' (data race). Use a sequential 'for' loop instead.`,
+                            node,
+                            forCtx
+                        );
+                    }
+                } else if (node.argument.type === 'IndexAccess') {
+                    const arrName = this._rootIdentName(node.argument.object);
+                    if (arrName && !loopLocalVars.has(arrName)) {
+                        if (loopVarName && !this._exprUsesIdent(node.argument.index, loopVarName)) {
+                            this.error(
+                                `Loop-invariant update to outer array '${arrName}[${this._exprKey(node.argument.index)}]' inside 'parallel for': index does not depend on loop variable '${loopVarName}' (data race).`,
+                                node,
+                                forCtx
+                            );
+                        }
+                        recordWrite(arrName, node.argument.index, node);
+                        recordRead(arrName, node.argument.index, node);
+                    }
+                    walk(node.argument.index, false);
+                }
+                return;
+            }
+
+            if (node.type === 'FunctionCall' && node.callee?.type === 'MemberAccess') {
+                if (mutatingMethods.has(node.callee.member)) {
+                    const rootName = this._rootIdentName(node.callee.object);
+                    if (rootName && !loopLocalVars.has(rootName)) {
+                        this.error(
+                            `Cannot call mutating method '.${node.callee.member}()' on outer collection '${rootName}' inside 'parallel for' (data race). Pre-allocate with [T].alloc(n) and assign by index instead.`,
+                            node,
+                            forCtx
+                        );
+                    }
                 }
             }
-            
-            // Recurse
-            for (const key in node) {
-                const val = node[key];
-                if (Array.isArray(val)) {
-                    val.forEach(collectMutations);
-                } else if (val && typeof val === 'object' && val.type) {
-                    collectMutations(val);
+
+            if (node.type === 'IndexAccess' && !isWriteTarget) {
+                const arrName = this._rootIdentName(node.object);
+                if (arrName && !loopLocalVars.has(arrName)) {
+                    recordRead(arrName, node.index, node);
                 }
+                walk(node.object, false);
+                walk(node.index, false);
+                return;
+            }
+
+            for (const key of Object.keys(node)) {
+                if (key === '_sourceFile') continue;
+                const val = node[key];
+                if (Array.isArray(val)) val.forEach(item => walk(item, false));
+                else if (val && typeof val === 'object' && val.type) walk(val, false);
             }
         };
 
-        forNode.body.forEach(collectMutations);
-        
-        // The loop iterator variable (if any) is typically in the forCtx.lexicalScope.
-        for (const sym of mutatedSymbols) {
-            if (!forCtx.lexicalScope.symbols.has(sym)) {
-                return false; 
+        (forNode.body || []).forEach(stmt => walk(stmt, false));
+
+        // Check loop-carried dependencies on every written outer array
+        for (const [arrName, writes] of arrayWrites.entries()) {
+            const firstKey = writes[0].key;
+            for (let k = 1; k < writes.length; k++) {
+                if (writes[k].key !== firstKey) {
+                    this.error(
+                        `Loop-carried write conflict on outer array '${arrName}' inside 'parallel for': written at conflicting indices '${firstKey}' and '${writes[k].key}'. Use a sequential 'for' loop instead.`,
+                        writes[k].node,
+                        forCtx
+                    );
+                }
+            }
+            const reads = arrayReads.get(arrName) || [];
+            for (const r of reads) {
+                if (r.key !== firstKey) {
+                    this.error(
+                        `Loop-carried data dependency on outer array '${arrName}' inside 'parallel for': written at index '${firstKey}' and read at different index '${r.key}'. Use a sequential 'for' loop instead.`,
+                        r.node,
+                        forCtx
+                    );
+                }
             }
         }
-        
+
         return true;
     }
 
+    _checkPreconditionGuard(node, ctx) {
+        if (!node.guard) return;
+        const containsAwait = (n) => {
+            if (!n || typeof n !== 'object') return false;
+            if (n.type === 'AwaitExpression' || n.type === 'AwaitParallelExpression' ||
+                n.type === 'AsyncJoinExpression' || n.type === 'AsyncRaceExpression') return true;
+            for (const key of Object.keys(n)) {
+                if (key === '_sourceFile') continue;
+                const val = n[key];
+                if (Array.isArray(val) && val.some(containsAwait)) return true;
+                if (val && typeof val === 'object' && val.type && containsAwait(val)) return true;
+            }
+            return false;
+        };
+        if (containsAwait(node.guard)) {
+            this.error(`Precondition guard '[...]' cannot contain async '.=' expressions`, node.guard, ctx);
+        }
+        const guardType = this.checkNode(node.guard, ctx) || this.resolveType(node.guard, ctx);
+        const boolOps = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||']);
+        if (node.guard.type === 'BinaryExpression' && !boolOps.has(node.guard.operator)) {
+            this.error(`Precondition guard '[...]' must be a boolean expression, got operator '${node.guard.operator}'`, node.guard, ctx);
+        } else if (guardType && guardType !== 'auto' && guardType !== 'unknown' && guardType !== 'bool' && guardType !== 'Bool') {
+            this.error(`Precondition guard '[...]' must evaluate to 'bool', got '${guardType}'`, node.guard, ctx);
+        }
+        node.canThrow = true;
+    }
+
+    _resolveStateScope(targetPath, ownScope, parentScope) {
+        if (!ownScope && !parentScope) return null;
+        const parts = targetPath.split('.');
+        const walkFrom = (startScope) => {
+            let cur = startScope;
+            for (const p of parts) {
+                if (!cur) return null;
+                if (p === 'parent') {
+                    cur = cur.parent;
+                } else if (cur.children && cur.children.has(p)) {
+                    cur = cur.children.get(p);
+                } else {
+                    return null;
+                }
+            }
+            return cur;
+        };
+        if (parts[0] === 'parent') {
+            return walkFrom(ownScope || parentScope);
+        }
+        // Try child of ownScope, then sibling in parentScope, then walk up ancestors
+        let found = ownScope ? walkFrom(ownScope) : null;
+        if (found) return found;
+        let anc = parentScope;
+        while (anc) {
+            found = walkFrom(anc);
+            if (found) return found;
+            anc = anc.parent;
+        }
+        return null;
+    }
+
+    _checkStateTransitions(transitions, ownScope, parentScope, ctx) {
+        if (!transitions || transitions.length === 0) return;
+        for (const tr of transitions) {
+            this.checkNode(tr.condition, ctx);
+            const targetScope = this._resolveStateScope(tr.target, ownScope, parentScope);
+            if (!targetScope || !targetScope.node) {
+                this.error(`Transition target '${tr.target}' not found in behavior scope`, tr, ctx);
+                continue;
+            }
+            tr.resolvedStateName = this.getFlatStateName(targetScope);
+        }
+    }
+
+    _checkStateHook(node, ctx) {
+        if (node.hookName !== 'onEnter' && node.hookName !== 'onExit' && node.hookName !== 'afterUpdate') {
+            this.error(`Unknown state hook '.${node.hookName}()'; expected '.onEnter()', '.onExit()', or '.afterUpdate()'`, node, ctx);
+            return;
+        }
+        if (node.paramType && node.paramType !== 'State' && !this.isValidType(node.paramType, ctx)) {
+            this.error(`Type '${node.paramType}' is not defined`, node, ctx);
+        }
+        const targetScope = this._resolveStateScope(node.statePath, ctx.currentScope, ctx.currentScope?.parent);
+        if (!targetScope || !targetScope.node) {
+            this.error(`State '${node.statePath}' not found for '.${node.hookName}()' hook`, node, ctx);
+            return;
+        }
+        node.resolvedStateName = this.getFlatStateName(targetScope);
+        if (!targetScope.node.onEnterHooks) targetScope.node.onEnterHooks = [];
+        if (!targetScope.node.onExitHooks) targetScope.node.onExitHooks = [];
+        if (!targetScope.node.afterUpdateHooks) targetScope.node.afterUpdateHooks = [];
+        if (node.hookName === 'onEnter') {
+            targetScope.node.onEnterHooks.push(node);
+        } else if (node.hookName === 'onExit') {
+            targetScope.node.onExitHooks.push(node);
+        } else {
+            targetScope.node.afterUpdateHooks.push(node);
+        }
+        const hookSymbols = new Set();
+        const hookTypes = new Map();
+        if (node.paramName) {
+            hookSymbols.add(node.paramName);
+            hookTypes.set(node.paramName, node.paramType || 'State');
+        }
+        const hookScope = { symbols: hookSymbols, types: hookTypes, parent: ctx.lexicalScope };
+        this.checkNodeBlock(node.body, { ...ctx, lexicalScope: hookScope });
+    }
+
     getCalleeString(node) {
+        if (!node) return null;
         if (node.type === 'Identifier') return node.name;
         if (node.type === 'MemberAccess') {
             const obj = this.getCalleeString(node.object);

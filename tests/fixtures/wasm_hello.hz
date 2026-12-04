@@ -1,0 +1,9 @@
+// Simple Horizon program for WASM compilation testing
+from Horizon.System import IO
+
+a:int32 = 42
+b:int32 = 8
+c:int32 = a + b
+
+IO.Console.Log("Hello from Horizon WASM!", color=IO.Console.Colors.Red)
+IO.Console.Log(c)

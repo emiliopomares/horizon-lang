@@ -1,0 +1,9 @@
+from Horizon.Math.Linalg import Matrix, Vector, EigsResult, Eigs
+
+unit InvalidMemberTest {
+    behavior {
+        let size: int32 = 4
+        let m: Matrix = Matrix(size, size)
+        m.idiosincrize()
+    }
+}

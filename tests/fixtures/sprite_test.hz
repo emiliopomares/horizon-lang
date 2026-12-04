@@ -1,72 +1,198 @@
 #meta = {appid = "com.axioma.sprite_test"}
-from Horizon.UI import Window
+from Horizon.UI import Window, StackLayout
 from Horizon.UI2D import Sprite
-from Horizon.Math.Linalg import Vector2
 from Horizon.Image import Image, Load
-from Horizon.System import IO
-from Horizon.System import Async
+from Horizon.Math import Math
+from Horizon.System import IO, Async, Random
+
+const NUM_BALLS: int32 = 28
+const BALL_SCALE: float32 = 0.06
+const BALL_RADIUS: float32 = 15.24
+
+struct BallSnapshot {
+    x: float32 = 0.0
+    y: float32 = 0.0
+    vx: float32 = 0.0
+    vy: float32 = 0.0
+    tick: int32 = 0
+}
+
+struct CollisionImpulse {
+    dx: float32 = 0.0
+    dy: float32 = 0.0
+    dvx: float32 = 0.0
+    dvy: float32 = 0.0
+    seq: int32 = 0
+}
 
 unit TennisBall {
     sprite: Sprite = new Sprite()
-    velX: float32 = 6.0
-    velY: float32 = 4.5
+    stateOut: outlet BallSnapshot = BallSnapshot()
+    impulseIn: inlet CollisionImpulse
+    velX: float32 = 4.0
+    velY: float32 = 3.0
     posX: float32 = 150.0
     posY: float32 = 150.0
-    
-    behavior {
-        IO.Console.Log("Initializing TennisBall behavior...")
+    spin: float32 = 0.05
+    lastAppliedSeq: int32 = 0
+    tick: int32 = 0
+
+    +getTick(): int32 { return this.tick }
+    +getSpeedSq(): float32 { return this.velX * this.velX + this.velY * this.velY }
+
+    constructor(x: float32, y: float32, vx: float32, vy: float32, spin: float32) {
+        this.posX = x
+        this.posY = y
+        this.velX = vx
+        this.velY = vy
+        this.spin = spin
         img: Image = Load("tests/fixtures/resources/sprites/tennis-ball.png")
         this.sprite.setImage(img)
-        this.sprite.setScale(0.15, 0.15) // Scale ball to a nice visual size (~76x76 pixels)
+        this.sprite.setScale(BALL_SCALE, BALL_SCALE)
         this.sprite.setPosition(this.posX, this.posY)
-        
+        this.stateOut = BallSnapshot(this.posX, this.posY, this.velX, this.velY, 0)
+    }
+
+    behavior {
         goto animate
-        
+
         animate: {
-            IO.Console.Log($"[hz-debug] posX: {this.posX}, posY: {this.posY}, velX: {this.velX}, velY: {this.velY}")
-            // Physics / movement logic
+            imp: CollisionImpulse = this.impulseIn
+            if (imp.seq > this.lastAppliedSeq) {
+                this.posX = this.posX + imp.dx
+                this.posY = this.posY + imp.dy
+                this.velX = this.velX + imp.dvx
+                this.velY = this.velY + imp.dvy
+                this.lastAppliedSeq = imp.seq
+            }
+
             this.posX = this.posX + this.velX
             this.posY = this.posY + this.velY
-            
-            // Border collision detection (window size is 640x480)
-            // Center is (posX, posY), sprite radius is ~38 pixels
-            if (this.posX < 38.0 || this.posX > 602.0) {
+
+            if (this.posX < BALL_RADIUS) {
+                this.posX = BALL_RADIUS
                 this.velX = -this.velX
-                IO.Console.Log("Bounce Horizontal!")
             }
-            if (this.posY < 38.0 || this.posY > 442.0) {
+            if (this.posX > 800.0 - BALL_RADIUS) {
+                this.posX = 800.0 - BALL_RADIUS
+                this.velX = -this.velX
+            }
+            if (this.posY < BALL_RADIUS) {
+                this.posY = BALL_RADIUS
                 this.velY = -this.velY
-                IO.Console.Log("Bounce Vertical!")
             }
-            
+            if (this.posY > 600.0 - BALL_RADIUS) {
+                this.posY = 600.0 - BALL_RADIUS
+                this.velY = -this.velY
+            }
+
             this.sprite.setPosition(this.posX, this.posY)
-            
-            // Add subtle continuous rotation as the ball rolls/flies!
-            this.sprite.setRotation(this.sprite.rotation + 0.05)
-            
-            await Async.delay(0.016) // ~60 FPS
+            this.sprite.setRotation(this.sprite.rotation + this.spin)
+
+            this.tick = this.tick + 1
+            this.stateOut = BallSnapshot(this.posX, this.posY, this.velX, this.velY, this.tick)
+
+            .= Async.delay(0.016)
             goto parent.animate
         }
     }
 }
 
-unit Main {
-    win: Window = new Window("Horizon 2D Sprite Bouncer")
-    ball: TennisBall = new TennisBall()
-    
+unit PhysicsCoordinator {
+    ballIns: [inlet BallSnapshot] = [inlet BallSnapshot].alloc(NUM_BALLS)
+    impulseOuts: [outlet CollisionImpulse] = [outlet CollisionImpulse].alloc(NUM_BALLS)
+    seqCounter: int32 = 1
+    collisionCount: int32 = 0
+
+    +getCollisionCount(): int32 {
+        return this.collisionCount
+    }
+
     behavior {
-        IO.Console.Log("Opening window and adding Sprite...")
-        this.win.root = this.ball.sprite
+        snaps: [BallSnapshot] = [BallSnapshot].alloc(NUM_BALLS)
+        minDist: float32 = BALL_RADIUS * 2.0
+        minDistSq: float32 = minDist * minDist
+
+        goto step
+
+        step: {
+            for i: int32 in 0..NUM_BALLS {
+                snaps[i] = this.ballIns[i]
+            }
+
+            for i: int32 in 0..NUM_BALLS {
+                for j: int32 in (i + 1)..NUM_BALLS {
+                    dx: float32 = snaps[j].x - snaps[i].x
+                    dy: float32 = snaps[j].y - snaps[i].y
+                    distSq: float32 = dx * dx + dy * dy
+                    if (distSq > 0.0001 && distSq < minDistSq) {
+                        dist: float32 = Math.sqrt(distSq)
+                        nx: float32 = dx / dist
+                        ny: float32 = dy / dist
+                        vn: float32 = (snaps[i].vx - snaps[j].vx) * nx + (snaps[i].vy - snaps[j].vy) * ny
+                        if (vn > 0.0) {
+                            pen: float32 = (minDist - dist) * 0.5
+                            seq: int32 = this.seqCounter
+                            this.seqCounter = this.seqCounter + 1
+                            this.collisionCount = this.collisionCount + 1
+                            this.impulseOuts[i] = CollisionImpulse(-nx * pen, -ny * pen, -vn * nx, -vn * ny, seq)
+                            this.impulseOuts[j] = CollisionImpulse(nx * pen, ny * pen, vn * nx, vn * ny, seq)
+                        }
+                    }
+                }
+            }
+
+            .= Async.delay(0.016)
+            goto parent.step
+        }
+    }
+}
+
+unit Main {
+    win: Window = new Window("Horizon 2D Multi-Ball Physics (Option B Actor Coordinator)")
+    root: StackLayout = new StackLayout()
+    balls: [TennisBall] = [TennisBall].alloc(NUM_BALLS)
+    coord: PhysicsCoordinator = new PhysicsCoordinator()
+
+    constructor() {
+        this.win.root = this.root
+        for i: int32 in 0..NUM_BALLS {
+            col: int32 = i % 7
+            row: int32 = i / 7
+            x: float32 = 80.0 + col * 100.0
+            y: float32 = 90.0 + row * 120.0
+            vx: float32 = Random.uniform(-5.0, 5.0)
+            vy: float32 = Random.uniform(-5.0, 5.0)
+            if (vx > -1.5 && vx < 1.5) { vx = 3.5 }
+            if (vy > -1.5 && vy < 1.5) { vy = -3.5 }
+            sp: float32 = Random.uniform(-0.1, 0.1)
+            this.balls[i] = new TennisBall(x, y, vx, vy, sp)
+            this.balls[i].stateOut -> this.coord.ballIns[i]
+            this.coord.impulseOuts[i] -> this.balls[i].impulseIn
+            this.root.add(this.balls[i].sprite)
+        }
+        IO.Console.log($"Spawned {NUM_BALLS} equal-size TennisBall actors (scale={BALL_SCALE}) + PhysicsCoordinator on K event loops")
     }
 
     dispose() {
-        this.ball.kill()
+        stalled: int32 = 0
+        for i: int32 in 0..NUM_BALLS {
+            if (this.balls[i].getTick() < 10 || this.balls[i].getSpeedSq() < 0.25) {
+                stalled = stalled + 1
+                IO.Console.log($"  [diag] ball {i}: tick={this.balls[i].getTick()}, speedSq={this.balls[i].getSpeedSq()}")
+            }
+        }
+        IO.Console.log($"Total pairwise ball collisions resolved: {this.coord.getCollisionCount()}, stalled={stalled}")
+        this.coord.kill()
+        for i: int32 in 0..NUM_BALLS {
+            this.balls[i].kill()
+        }
     }
 }
 
 main: Main = new Main()
-IO.Console.Log("Running Sprite Bouncer animation demo for 8 seconds...")
-.= Async.delay(8.0)
-IO.Console.Log("Disposing Main, which will kill the TennisBall and allow graceful exit...")
+IO.Console.log($"Running {NUM_BALLS}-ball Option B collision demo for 4 seconds...")
+.= Async.delay(4.0)
+IO.Console.log("Disposing Main and shutting down actors...")
 main.dispose()
-IO.Console.Log("Finished Sprite Bouncer animation successfully!")
+IO.Console.log("Finished 28-ball Option B Sprite Bouncer successfully!")

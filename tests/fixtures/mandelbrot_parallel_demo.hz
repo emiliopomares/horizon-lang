@@ -1,0 +1,75 @@
+#meta = { appid = "com.horizon.mandelbrot" }
+
+from Horizon.UI import Window
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System import IO, Async
+from Horizon.System.Time import getTimestamp
+
+const WIDTH: int32 = 800
+const HEIGHT: int32 = 600
+const MAX_ITER: int32 = 500
+
+fn computeMandelbrotIter(cx: float64, cy: float64): int32 {
+    zx: float64 = 0.0
+    zy: float64 = 0.0
+    iter: int32 = 0
+    while (zx * zx + zy * zy <= 4.0 && iter < MAX_ITER) {
+        xt: float64 = zx * zx - zy * zy + cx
+        zy = 2.0 * zx * zy + cy
+        zx = xt
+        iter += 1
+    }
+    return iter
+}
+
+fn renderRow(canvas: FrameBufferCanvas, y: int32) {
+    cy: float64 = -1.2 + (2.4 * y) / HEIGHT
+    for x: int32 in 0..WIDTH {
+        cx: float64 = -2.2 + (3.2 * x) / WIDTH
+        iter: int32 = computeMandelbrotIter(cx, cy)
+        if (iter == MAX_ITER) {
+            canvas.setPixel(x, y, 0, 0, 0)
+        } else {
+            r: int32 = (iter * 9) % 256
+            g: int32 = (iter * 15) % 256
+            b: int32 = (iter * 23 + 40) % 256
+            canvas.setPixel(x, y, r, g, b)
+        }
+    }
+}
+
+win: Window = new Window("Horizon Mandelbrot: for vs parallel for (SMP)")
+canvas: FrameBufferCanvas = new FrameBufferCanvas(WIDTH, HEIGHT)
+win.root = canvas
+
+IO.Console.log($"=== Mandelbrot Benchmark ({WIDTH}x{HEIGHT}, maxIter={MAX_ITER}) ===", color=IO.Console.Colors.Cyan)
+
+// 1. Sequential for loop (single core)
+t0: uint64 = getTimestamp()
+for y: int32 in 0..HEIGHT {
+    renderRow(canvas, y)
+}
+t1: uint64 = getTimestamp()
+seqMs: uint64 = t1 - t0
+IO.Console.log($"Sequential 'for' elapsed: {seqMs} ms", color=IO.Console.Colors.Orange)
+
+.= Async.delay(0.8)
+canvas.clear("#0f141c")
+.= Async.delay(0.3)
+
+// 2. Parallel for loop (leverages all CPU cores via SMP)
+t2: uint64 = getTimestamp()
+parallel for y: int32 in 0..HEIGHT {
+    renderRow(canvas, y)
+}
+t3: uint64 = getTimestamp()
+parMs: uint64 = t3 - t2
+IO.Console.log($"Parallel 'parallel for' elapsed: {parMs} ms", color=IO.Console.Colors.Green)
+
+if (parMs > 0) {
+    speedup: float64 = (1.0 * seqMs) / parMs
+    IO.Console.log($"SMP Speedup: {speedup}x faster!", color=IO.Console.Colors.Cyan)
+}
+
+IO.Console.log("Keeping window open briefly to view the Mandelbrot set...")
+.= Async.delay(2.0)

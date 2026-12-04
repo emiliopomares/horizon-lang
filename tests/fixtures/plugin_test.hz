@@ -1,0 +1,20 @@
+from Horizon.Hardware import DeviceInfo
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit Main {
+    behavior {
+        IO.Console.Log("Testing Native C++ Extension...")
+
+        uptime: int32 = DeviceInfo.get_uptime()
+        temp: float32 = DeviceInfo.get_cpu_temp()
+
+        IO.Console.Log("Device Uptime (sec):")
+        IO.Console.Log(uptime)
+
+        IO.Console.Log("Device CPU Temperature (C):")
+        IO.Console.Log(temp)
+    }
+}
+
+main: Main = new Main()

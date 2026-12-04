@@ -1,0 +1,41 @@
+// Segment-by-segment horizontal line drawing animation
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.UI import Window
+from Horizon.UI2D import FrameBufferCanvas
+
+unit Main {
+    win: Window = new Window("Line Drawing Animation")
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+
+    // Unit fields to persist drawing state across asynchronous yields
+    x: float32 = 100.0
+    segment_len: float32 = 5.0
+    target_x: float32 = 700.0
+    y: float32 = 300.0
+
+    behavior {
+        IO.Console.Log("Starting piece-by-piece line drawing animation...")
+        this.win.root = this.canvas
+        
+        this.canvas.clear("#0a0e14")
+        
+        loop {
+            if (this.x < this.target_x) {
+                let next_x: float32 = this.x + this.segment_len
+                // Draw a segment with a vibrant cyan neon color
+                this.canvas.drawLine(this.x, this.y, next_x, this.y, "#00ffcc", 3.0)
+                this.x = next_x
+                
+                await Async.delay(0.016) // 16ms delay
+            } else {
+                IO.Console.Log("Animation finished! Resetting in 2 seconds...")
+                await Async.delay(2.0)
+                this.canvas.clear("#0a0e14")
+                this.x = 100.0
+            }
+        }
+    }
+}
+
+main: Main = new Main()

@@ -1,0 +1,263 @@
+// Horizon.Sound.Nodes — Pure Horizon Graph-Wireable Audio DSP Units
+// Every node exposes typed [float32] audio block inlets/outlets so full audio
+// topologies can be wired declaratively with `->`:
+//   synth -> reducer -> formant -> lowpass -> clipper -> mixer.in0
+//   kick  -> mixer.in1
+//   snare -> mixer.in2
+//   mixer -> audioOut
+
+from Horizon.Sound.Synth.FM import FMSynth
+from Horizon.Sound.Synth.Drums import KickDrum, SnareDrum
+from Horizon.Sound.Filters import BiquadFilter, FormantFilter, SampleRateReducer, SoftClipper
+
+unit PolyFMNode {
+    output: outlet [float32]
+    voices: [FMSynth] = []
+    voiceCount: int32 = 8
+    gain: float32 = 0.42
+
+    constructor(sampleRate: float32 = 44100.0, numVoices: int32 = 8) {
+        this.voiceCount = numVoices
+        for v: int32 in 0..numVoices {
+            s: FMSynth = new FMSynth(sampleRate, 2.0, 4.0)
+            s.setFeedback(0.42)
+            s.setSubMix(0.38)
+            s.setEnvelope(0.015, 0.002)
+            this.voices.append(s)
+        }
+    }
+
+    setVoiceParams(index: int32, ratio: float32, modIndex: float32) {
+        this.voices[index].setRatio(ratio)
+        this.voices[index].setModIndex(modIndex)
+    }
+
+    noteOn(index: int32, freq: float32) {
+        this.voices[index].noteOn(freq)
+    }
+
+    noteOff(index: int32) {
+        this.voices[index].noteOff()
+    }
+
+    renderBlock(numSamples: int32) {
+        buf: [float32] = []
+        for i: int32 in 0..numSamples {
+            sum: float32 = 0.0
+            for v: int32 in 0..this.voiceCount {
+                sum = sum + this.voices[v].nextSample()
+            }
+            buf.append(sum * this.gain)
+        }
+        this.output = buf
+    }
+}
+
+unit ReducerNode {
+    input: inlet [float32]
+    output: outlet [float32]
+    dsp: SampleRateReducer
+
+    constructor(factor: float32 = 1.0) {
+        this.dsp = new SampleRateReducer(factor)
+        this.input.onUpdate = (blk: [float32]) {
+            out: [float32] = []
+            n: int32 = blk.length
+            for i: int32 in 0..n {
+                out.append(this.dsp.process(blk[i]))
+            }
+            this.output = out
+        }
+    }
+
+    setFactor(factor: float32) {
+        this.dsp.setFactor(factor)
+    }
+}
+
+unit FormantNode {
+    input: inlet [float32]
+    output: outlet [float32]
+    dsp: FormantFilter
+    dryMix: float32 = 0.45
+    wetMix: float32 = 0.75
+
+    constructor(dryMix: float32 = 0.45, wetMix: float32 = 0.75) {
+        this.dsp = new FormantFilter()
+        this.dryMix = dryMix
+        this.wetMix = wetMix
+        this.input.onUpdate = (blk: [float32]) {
+            out: [float32] = []
+            n: int32 = blk.length
+            for i: int32 in 0..n {
+                x: float32 = blk[i]
+                v: float32 = this.dsp.process(x)
+                out.append(x * this.dryMix + v * this.wetMix)
+            }
+            this.output = out
+        }
+    }
+
+    setVowel(morph: float32, resonance: float32, sampleRate: float32) {
+        this.dsp.setVowel(morph, resonance, sampleRate)
+    }
+}
+
+unit LowPassNode {
+    input: inlet [float32]
+    output: outlet [float32]
+    dsp: BiquadFilter
+
+    constructor() {
+        this.dsp = new BiquadFilter()
+        this.input.onUpdate = (blk: [float32]) {
+            out: [float32] = []
+            n: int32 = blk.length
+            for i: int32 in 0..n {
+                out.append(this.dsp.process(blk[i]))
+            }
+            this.output = out
+        }
+    }
+
+    setCutoff(cutoffHz: float32, q: float32, sampleRate: float32) {
+        this.dsp.setLowPass(cutoffHz, q, sampleRate)
+    }
+}
+
+unit ClipperNode {
+    input: inlet [float32]
+    output: outlet [float32]
+    dsp: SoftClipper
+    gain: float32 = 0.65
+
+    constructor(drive: float32 = 2.4, gain: float32 = 0.65) {
+        this.dsp = new SoftClipper(drive)
+        this.gain = gain
+        this.input.onUpdate = (blk: [float32]) {
+            out: [float32] = []
+            n: int32 = blk.length
+            for i: int32 in 0..n {
+                out.append(this.dsp.process(blk[i]) * this.gain)
+            }
+            this.output = out
+        }
+    }
+
+    setDrive(drive: float32) {
+        this.dsp.setDrive(drive)
+    }
+}
+
+unit KickNode {
+    output: outlet [float32]
+    dsp: KickDrum
+
+    constructor(sampleRate: float32 = 44100.0) {
+        this.dsp = new KickDrum(sampleRate)
+    }
+
+    trigger() {
+        this.dsp.trigger()
+    }
+
+    renderBlock(numSamples: int32) {
+        buf: [float32] = []
+        for i: int32 in 0..numSamples {
+            buf.append(this.dsp.nextSample())
+        }
+        this.output = buf
+    }
+}
+
+unit SnareNode {
+    output: outlet [float32]
+    dsp: SnareDrum
+
+    constructor(sampleRate: float32 = 44100.0) {
+        this.dsp = new SnareDrum(sampleRate)
+    }
+
+    trigger() {
+        this.dsp.trigger()
+    }
+
+    renderBlock(numSamples: int32) {
+        buf: [float32] = []
+        for i: int32 in 0..numSamples {
+            buf.append(this.dsp.nextSample())
+        }
+        this.output = buf
+    }
+}
+
+// 3-channel audio block mixer:
+// Updates from in1 / in2 latch their latest blocks; each block on in0 triggers the mixed output.
+unit AudioMixer {
+    in0: inlet [float32]
+    in1: inlet [float32]
+    in2: inlet [float32]
+    output: outlet [float32]
+    gain0: float32 = 1.0
+    gain1: float32 = 0.75
+    gain2: float32 = 0.70
+    buf1: [float32] = []
+    buf2: [float32] = []
+
+    constructor(gain0: float32 = 1.0, gain1: float32 = 0.75, gain2: float32 = 0.70) {
+        this.gain0 = gain0
+        this.gain1 = gain1
+        this.gain2 = gain2
+
+        this.in1.onUpdate = (b: [float32]) {
+            this.buf1 = b
+        }
+        this.in2.onUpdate = (b: [float32]) {
+            this.buf2 = b
+        }
+        this.in0.onUpdate = (b0: [float32]) {
+            n: int32 = b0.length
+            n1: int32 = this.buf1.length
+            n2: int32 = this.buf2.length
+            out: [float32] = []
+            for i: int32 in 0..n {
+                s: float32 = b0[i] * this.gain0
+                if (i < n1) { s = s + this.buf1[i] * this.gain1 }
+                if (i < n2) { s = s + this.buf2[i] * this.gain2 }
+                if (s > 0.95) { s = 0.95 }
+                if (s < -0.95) { s = -0.95 }
+                out.append(s)
+            }
+            this.output = out
+        }
+    }
+}
+
+// Tap node for oscilloscopes / level meters: passes audio straight through while storing a downsampled snapshot
+unit ScopeTapNode {
+    input: inlet [float32]
+    output: outlet [float32]
+    points: [float32] = []
+
+    constructor() {
+        for i: int32 in 0..128 {
+            this.points.append(0.0)
+        }
+        this.input.onUpdate = (blk: [float32]) {
+            n: int32 = blk.length
+            step: int32 = n / 128
+            if (step < 1) { step = 1 }
+            for i: int32 in 0..128 {
+                idx: int32 = i * step
+                if (idx < n) {
+                    this.points[i] = blk[idx]
+                }
+            }
+            this.output = blk
+        }
+    }
+
+    getPoint(i: int32): float32 {
+        return this.points[i%]
+    }
+}

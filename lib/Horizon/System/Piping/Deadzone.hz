@@ -1,0 +1,33 @@
+// Horizon.System.Piping.Deadzone — Smooth analog deadzone filter node
+// Outputs 0.0 inside [-threshold, +threshold] and rescales outside smoothly to [-1.0, 1.0].
+
+unit Deadzone {
+    input: inlet float32
+    output: outlet float32
+    threshold: float32 = 0.08
+
+    constructor(threshold: float32 = 0.08) {
+        this.threshold = threshold
+        this.input.onUpdate = (val: float32) {
+            av: float32 = val
+            if (av < 0.0) { av = -av }
+            if (av < this.threshold) {
+                this.output = 0.0
+            } else {
+                denom: float32 = 1.0 - this.threshold
+                if (denom < 0.001) { denom = 0.001 }
+                scaled: float32 = (av - this.threshold) / denom
+                if (scaled > 1.0) { scaled = 1.0 }
+                if (val < 0.0) {
+                    this.output = -scaled
+                } else {
+                    this.output = scaled
+                }
+            }
+        }
+    }
+
+    setThreshold(t: float32) {
+        this.threshold = t
+    }
+}

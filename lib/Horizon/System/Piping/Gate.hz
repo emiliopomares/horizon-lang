@@ -1,0 +1,32 @@
+unit Gate<T> {
+    input: inlet T
+    output: outlet T
+
+    opened: bool = true
+
+    constructor(initialOpen: bool = true) {
+        this.opened = initialOpen
+
+        this.input.onUpdate = (v: T) {
+            if (this.opened) {
+                this.output = v
+            }
+        }
+    }
+
+    open() {
+        this.opened = true
+    }
+
+    close() {
+        this.opened = false
+    }
+
+    toggle() {
+        this.opened = !this.opened
+    }
+
+    isOpen(): bool {
+        return this.opened
+    }
+}

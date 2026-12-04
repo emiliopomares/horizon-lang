@@ -14,9 +14,16 @@ export const MathModule = {
         'Horizon.Math',
     ],
     symbols: {
-        'pi':  { kind: 'constant', type: 'float64', cppName: 'pi' },
-        'e':   { kind: 'constant', type: 'float64', cppName: 'e' },
-        'exp': { kind: 'function', signature: '(x: float64) -> float64', cppName: 'exp' },
+        'pi':   { kind: 'constant', type: 'float64', cppName: 'pi' },
+        'PI':   { kind: 'constant', type: 'float64', cppName: 'pi' },
+        'e':    { kind: 'constant', type: 'float64', cppName: 'e' },
+        'E':    { kind: 'constant', type: 'float64', cppName: 'e' },
+        'exp':  { kind: 'function', signature: '(x: float64) -> float64', cppName: 'exp' },
+        'sin':  { kind: 'function', signature: '(x: float64) -> float64', cppName: 'sin' },
+        'cos':  { kind: 'function', signature: '(x: float64) -> float64', cppName: 'cos' },
+        'sqrt': { kind: 'function', signature: '(x: float64) -> float64', cppName: 'sqrt' },
+        'abs':  { kind: 'function', signature: '(x: float64) -> float64', cppName: 'abs' },
+        'pow':  { kind: 'function', signature: '(x: float64, y: float64) -> float64', cppName: 'pow' },
     },
 };
 
@@ -79,6 +86,11 @@ export const LinalgModule = {
             }
         },
         'Eigs': {
+            kind: 'function',
+            signature: '(m: Matrix) -> EigsResult',
+            cppName: 'Eigs',
+        },
+        'eigs': {
             kind: 'function',
             signature: '(m: Matrix) -> EigsResult',
             cppName: 'Eigs',

@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Horizon — Modern Parallel-First Systems Programming Language</title>
+    <meta name="description" content="Horizon is a modern parallel-first programming language with native Hierarchical State Machines, secure capability-mediated sandboxing, and near-instant compilation to native C++ or WebAssembly.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="landing-page">
+    <!-- Navbar -->
+    <nav class="navbar">
+        <div class="nav-container">
+            <a href="/" class="logo">
+                <span class="logo-icon">🌅</span>
+                <span class="logo-text">Horizon</span>
+            </a>
+            <div class="nav-links">
+                <a href="#features">Features</a>
+                <a href="#showcase">Code Showcase</a>
+                <a href="/playground.html" class="nav-btn">Launch Playground</a>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Hero Section -->
+    <header class="hero">
+        <div class="hero-glow"></div>
+        <div class="hero-container">
+            <span class="hero-badge">🌄 Introducing Horizon v0.1.0</span>
+            <h1 class="hero-title">
+                The Dawn of <span class="gradient-text">Concurrent</span><br>
+                Systems Programming
+            </h1>
+            <p class="hero-subtitle">
+                A parallel-first, event-native language with built-in Hierarchical State Machines, secure sandboxing, and universal targets for native systems or highly portable WebAssembly.
+            </p>
+            <div class="hero-ctas">
+                <a href="/playground.html" class="btn btn-primary">Try Online in Playground 🚀</a>
+                <a href="#showcase" class="btn btn-secondary">See Code Examples</a>
+            </div>
+        </div>
+    </header>
+
+    <!-- Feature Highlights -->
+    <section id="features" class="features-section">
+        <div class="section-header">
+            <h2 class="section-title">Engineered for Modern Concurrency</h2>
+            <p class="section-subtitle">Horizon natively integrates concurrency paradigms directly into the language syntax.</p>
+        </div>
+        
+        <div class="features-grid">
+            <!-- HSM Card -->
+            <div class="feature-card">
+                <div class="feature-icon">🛡️</div>
+                <h3>Hierarchical State Machines</h3>
+                <p>Define complex, state-driven behaviors natively with nested named blocks and type-safe state transitions using <code>goto</code> to enable clean, reactive control flows.</p>
+            </div>
+            <!-- Dataflow Channels -->
+            <div class="feature-card">
+                <div class="feature-icon">⚡</div>
+                <h3>Active Objects & Channels</h3>
+                <p>Natively communicate between concurrent worker behaviors using parallel-safe, type-checked asynchronous dataflow channels for deterministic message dispatch.</p>
+            </div>
+            <!-- Sandbox Portability -->
+            <div class="feature-card">
+                <div class="feature-icon">📦</div>
+                <h3>Sandboxed WASM & C++</h3>
+                <p>Compile to ultra-fast native C++ binaries for raw hardware access, or export to WebAssembly bytecode (.hzc) to execute inside a safe capability-mediated sandbox.</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Code Showcase Section -->
+    <section id="showcase" class="showcase-section">
+        <div class="section-header">
+            <h2 class="section-title">Clean, Declarative Syntax</h2>
+            <p class="section-subtitle">Read how Horizon abstracts complex concurrency paradigms in just a few lines of code.</p>
+        </div>
+
+        <div class="showcase-container">
+            <!-- Code Selector Tabs -->
+            <div class="code-tabs">
+                <button class="tab-btn active" onclick="switchShowcase('hsm')">Hierarchical State Machine</button>
+                <button class="tab-btn" onclick="switchShowcase('channels')">Asynchronous Piping</button>
+                <button class="tab-btn" onclick="switchShowcase('physics')">Sprite Physics Loop</button>
+            </div>
+
+            <!-- Code Displays -->
+            <div class="code-editor-mockup">
+                <div class="editor-header">
+                    <div class="editor-dots">
+                        <span></span><span></span><span></span>
+                    </div>
+                    <span id="editor-filename">sprite_bouncer.hz</span>
+                </div>
+                <div class="editor-body">
+                    <pre class="code-block" id="code-hsm"><code>unit Bouncer {
+    posX: float32 = 100.0
+    velX: float32 = 6.0
+    sprite: Sprite = new Sprite()
+
+    behavior {
+        goto animate
+        
+        animate: {
+            this.posX = this.posX + this.velX
+            this.sprite.set_position(this.posX, 300.0)
+            
+            if (this.posX > 700.0 || this.posX < 100.0) {
+                this.velX = -this.velX
+            }
+            
+            await Async.delay(0.016) // Cooperative yield (~60fps)
+            goto parent.animate
+        }
+    }
+}</code></pre>
+
+                    <pre class="code-block hidden" id="code-channels"><code>unit Worker {
+    behavior {
+        loop {
+            // Pull safe concurrent data from an input channel
+            val: int32 = await Channel.Pull()
+            IO.Console.Log($"Processed item: {val}")
+        }
+    }
+}</code></pre>
+
+                    <pre class="code-block hidden" id="code-physics"><code>unit PhysicsObject {
+    posX: float32 = 150.0
+    posY: float32 = 150.0
+    velX: float32 = 6.0
+    velY: float32 = 4.5
+
+    behavior {
+        loop {
+            this.posX = this.posX + this.velX
+            this.posY = this.posY + this.velY
+            await Async.delay(0.016)
+        }
+    }
+}</code></pre>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Call to Action -->
+    <footer class="footer-cta">
+        <h2>Ready to Experience Horizon?</h2>
+        <p>No downloads required. Jump straight into the interactive Web Playground to write and run code right now.</p>
+        <a href="/playground.html" class="btn btn-primary btn-large">Launch Interactive Playground 🚀</a>
+        <div class="footer-subtext">Horizon v0.1.0 | Open Source Under MIT License</div>
+    </footer>
+
+    <script>
+        function switchShowcase(type) {
+            // Update active tab button
+            document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+            event.target.classList.add('active');
+
+            // Hide all code blocks
+            document.querySelectorAll('.code-block').forEach(block => block.classList.add('hidden'));
+
+            // Show selected code block
+            const selected = document.getElementById('code-' + type);
+            if (selected) {
+                selected.classList.remove('hidden');
+            }
+            
+            // Update file name
+            const names = { hsm: 'sprite_bouncer.hz', channels: 'channels.hz', physics: 'physics.hz' };
+            document.getElementById('editor-filename').innerText = names[type];
+        }
+    </script>
+</body>
+</html>

@@ -2,18 +2,18 @@
 
 from Horizon.System import IO
 from Horizon.System import Async
-from Horizon.System.Id import getLocalApp, getNetworkApps
+from Horizon.System.Id import getLocalApp, getNetworkApps, AppDescriptor
 
 unit DiscoveryHandler {
     
     onKey(k:char) {
-        local = getLocalApp()
+        local: AppDescriptor = getLocalApp()
         IO.Console.Log($"Instance {local.uuid} saw this key: {k}")
         // Broadcast to others
         DiscoveryHandler.*^remoteKey(k, local.uuid)
     }
 
-    remoteKey(k:char, remoteUuid:string) {
+    +remoteKey(k:char, remoteUuid:string) {
         IO.Console.Log($"Node {remoteUuid} reported key: {k}")
     }
 
@@ -30,7 +30,7 @@ loop {
     handler.onKey(key)
     
     // Periodically show network status
-    apps = getNetworkApps()
+    apps: [AppDescriptor] = getNetworkApps()
     IO.Console.Log($"Network Status: {apps.length} other apps discovered.")
     for app in apps {
         IO.Console.Log($"  - App: {app.id}, UUID: {app.uuid}, IPs: {app.ports}")

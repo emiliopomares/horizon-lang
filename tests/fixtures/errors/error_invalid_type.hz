@@ -1,0 +1,8 @@
+from Horizon.System import IO
+
+unit InvalidTypeTest {
+    a: int666 = 33
+    behavior {
+        IO.Console.Log("Start typing here!")
+    }
+}

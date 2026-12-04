@@ -1,0 +1,70 @@
+from Horizon.System import IO
+
+// 1. Value-type struct with defaults and named-argument construction
+struct Vec2 {
+    x: float32 = 0.0
+    y: float32 = 0.0
+}
+
+// 2. Passive heap OOP class with inheritance & super(...)
+class Entity {
+    name: string = "unnamed"
+    hp: int32 = 100
+
+    constructor(name: string, hp: int32 = 100) {
+        this.name = name
+        this.hp = hp
+    }
+
+    describe(): string {
+        return $"Entity({this.name}, hp={this.hp})"
+    }
+}
+
+class Player : Entity {
+    score: int32 = 0
+
+    constructor(name: string, hp: int32, score: int32 = 0) {
+        super(name, hp)
+        this.score = score
+    }
+
+    override describe(): string {
+        return $"Player({this.name}, hp={this.hp}, score={this.score})"
+    }
+}
+
+// 3. Explicit singleton unit
+singleton unit EventLog {
+    entries: int32 = 0
+
+    record(msg: string) {
+        this.entries = this.entries + 1
+        IO.Console.log($"[EventLog #{this.entries}] {msg}")
+    }
+}
+
+// 4. Active unit
+unit Worker {
+    label: string = "worker"
+
+    constructor(label: string) {
+        this.label = label
+    }
+
+    behavior {
+        EventLog.record($"Worker '{this.label}' started")
+    }
+}
+
+// Instantiate all 4 aggregate kinds
+v1: Vec2 = Vec2(3.0, 4.0)
+v2: Vec2 = Vec2(y=10.0, x=5.0)
+v3: Vec2 = Vec2()
+IO.Console.log($"Structs: v1=({v1.x},{v1.y}), v2=({v2.x},{v2.y}), v3=({v3.x},{v3.y})")
+
+p: Player = new Player("Ada", 120, score=500)
+IO.Console.log($"Class: {p.describe()}")
+
+w: Worker = new Worker("alpha")
+EventLog.record("Main finished")

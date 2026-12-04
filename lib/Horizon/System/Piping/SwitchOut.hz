@@ -5,12 +5,14 @@ unit SwitchOut<T> {
     current: int32 = 0
 
     constructor(n: int32) {
-        for (let i: int32 = 0; i < n; i = i + 1) {
-            outputs.append(new outlet T())
+        for i: int32 in 0..n {
+            this.outputs.append(new outlet T())
         }
 
-        input.onUpdate = (v: T) {
-            this.outputs[this.current] = v
+        this.input.onUpdate = (v: T) {
+            if (this.current >= 0 && this.current < this.outputs.length) {
+                this.outputs[this.current] = v
+            }
         }
     }
 

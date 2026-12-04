@@ -1,0 +1,50 @@
+from Horizon.System import IO, Async
+
+unit StateTester {
+    step: int32 = 0
+
+    behavior: exclusive {
+        goto idle
+
+        idle: {
+            entry {
+                IO.Console.log("[HSM] enter idle")
+            }
+            exit {
+                IO.Console.log("[HSM] exit idle")
+            }
+            this.step = 1
+            .= Async.delay(0.05)
+            this.step == 1 ? goto parent.working
+        }
+
+        working: {
+            entry {
+                IO.Console.log("[HSM] enter working")
+            }
+            exit {
+                IO.Console.log("[HSM] exit working")
+            }
+            defer {
+                IO.Console.log("[HSM] defer inside working")
+            }
+            this.step = 2
+            .= Async.delay(0.05)
+            if (this.step == 2) {
+                throw ValueError("simulated work fault")
+            }
+            goto parent.done
+        }
+
+        done: {
+            IO.Console.log("[HSM] reached done")
+        }
+    } catch (e: ValueError) {
+        IO.Console.log($"[HSM] behavior scope-tail caught: {e.getMessage()}")
+    }
+}
+
+t: StateTester = new StateTester()
+.= Async.delay(0.3)
+t.kill()
+IO.Console.log("[HSM] Lifecycle test complete")

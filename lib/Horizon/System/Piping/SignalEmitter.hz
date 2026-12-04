@@ -1,0 +1,17 @@
+unit SignalEmitter {
+    signal: outlet void
+    emittedCount: int32 = 0
+
+    emit() {
+        this.emittedCount = this.emittedCount + 1
+        this.signal = void
+    }
+
+    count(): int32 {
+        return this.emittedCount
+    }
+
+    reset() {
+        this.emittedCount = 0
+    }
+}

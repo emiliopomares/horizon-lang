@@ -1,0 +1,47 @@
+from Horizon.System.IO import Console
+from Horizon.System.Piping import Buffer
+from Horizon.System.Async import delay
+
+unit NumberProducer {
+    output: outlet int32
+
+    send(v: int32) {
+        this.output = v
+    }
+}
+
+unit SumConsumer {
+    input: inlet int32
+    total: int32 = 0
+    received: int32 = 0
+
+    behavior {
+        goto reading
+
+        reading: {
+            for i: int32 in 0..4 {
+                v: int32 .= this.input.next()
+                this.total = this.total + v
+                this.received = this.received + 1
+            }
+            this.kill()
+        }
+    }
+}
+
+prod: NumberProducer = new NumberProducer()
+buf: Buffer<int32> = new Buffer<int32>()
+cons: SumConsumer = new SumConsumer()
+
+// Chained connection with automatic default port resolution (output -> input)!
+prod -> buf -> cons
+
+.= delay(0.02)
+prod.send(10)
+prod.send(20)
+prod.send(30)
+prod.send(40)
+
+.= cons.waitUntilKilled()
+buf.kill()
+Console.log($"STREAM_RECEIVED={cons.received} STREAM_TOTAL={cons.total}")

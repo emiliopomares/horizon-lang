@@ -1,7 +1,7 @@
 #meta = {appid = "com.axioma.video_test"}
 from Horizon.System import IO
 from Horizon.System import Async
-from Horizon.System.Devices import FindDevices, GetCamera
+from Horizon.System.Devices import Camera, FindDevices, GetCamera
 from Horizon.UI import Window
 from Horizon.Image import Resize, Saturation
 
@@ -10,41 +10,38 @@ unit Main {
     proc: Resize = new Resize(320,240)
     sat: Saturation = new Saturation(0.0)
 
-    // 1. Discover devices
-    devs = FindDevices()
-    for d in devs {
-        IO.Console.Log($"Found device: {d}")
+    behavior {
+        // 1. Discover devices
+        devs: [string] = FindDevices()
+        for d in devs {
+            IO.Console.Log($"Found device: {d}")
+        }
+
+        if (devs.length > 0) {
+            // 2. Get the first camera
+            cam: Camera = GetCamera(devs[0])
+
+            // 3. Create a window
+            win: Window = new Window("Webcam Stream")
+
+            // 4. Pipe the stream to the window
+            cam.stream -> proc.input
+            proc.output -> sat.input
+            sat.output -> win.input
+
+            IO.Console.Log("Piping webcam stream to window...")
+        } else {
+            IO.Console.Log("No webcams found!")
+        }
+
+        satvalue:float32 = 0.0
+        while (satvalue < 1.0) {
+            .= Async.delay(0.1)
+            satvalue += 0.01
+            IO.Console.Log($"Setting Saturation to {satvalue}")
+            this.sat.amount = satvalue
+        }
     }
-
-
-    if (devs.length > 0) {
-        // 2. Get the first camera
-        cam = GetCamera(devs[0])
-
-        // 3. Create a window
-        win = new Window("Webcam Stream")
-
-        // 4. Pipe the stream to the window
-        proc.input <- cam.stream
-        sat.input <- proc.output
-        win.input <- sat.output
-
-        IO.Console.Log("Piping webcam stream to window...")
-    } else {
-        IO.Console.Log("No webcams found!")
-    }
-
-    satvalue:float32 = 0.0
-    while (satvalue < 1.0) {
-        .= Async.delay(0.1)
-        satvalue += 0.01
-        IO.Console.Log($"Setting Saturation to {satvalue}")
-        this.sat.amount = satvalue
-    }
-            
-        
-    
-    
 }
 
 m: Main = new Main()

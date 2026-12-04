@@ -2,15 +2,15 @@
 
 from Horizon.System import IO
 from Horizon.System import Async
-from Horizon.System.Id import getLocalApp, getNetworkApps
+from Horizon.System.Id import getLocalApp, getNetworkApps, AppDescriptor
 
 unit Poller {
-    this_app = getLocalApp()
-    IO.Console.Log($"[Poller] This app id: {this_app.id} {this_app.uuid}")
     behavior {
+        this_app: AppDescriptor = getLocalApp()
+        IO.Console.Log($"[Poller] This app id: {this_app.id} {this_app.uuid}")
         loop {
             .= Async.delay(2)
-            apps = getNetworkApps()
+            apps: [AppDescriptor] = getNetworkApps()
             IO.Console.Log($"[Poller] Discovered {apps.length} other apps:")
             for app in apps {
                 IO.Console.Log($"  - {app.id} ({app.uuid}) @ {app.ports}")

@@ -1,0 +1,26 @@
+{
+  "name": "disk-access-mock",
+  "namespace": "disk_access",
+  "horizonModule": "Horizon.DiskAccess",
+  "aliases": ["DiskAccess"],
+  "loadByDefault": false,
+  "library": "libdisk_access_mock.so",
+  "hostBridge": "host.cjs",
+  "symbols": {
+    "ListFiles": {
+      "kind": "function",
+      "signature": "() -> string",
+      "params": [],
+      "result": ["i32"]
+    }
+  },
+  "callMappings": {
+    "DiskAccess.ListFiles": "disk_access.ListFiles"
+  },
+  "cpp": {
+    "header": "plugins/disk-access-mock/disk_access.hpp",
+    "includePaths": [],
+    "linkFlags": "-L{projectRoot}/plugins/disk-access-mock -ldisk_access_mock -Wl,-rpath,{projectRoot}/plugins/disk-access-mock",
+    "types": {}
+  }
+}

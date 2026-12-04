@@ -1,0 +1,35 @@
+// Horizon.System.Piping.OnChange — Emits only when incoming value changes by at least epsilon
+
+unit OnChange {
+    input: inlet float32
+    output: outlet float32
+    epsilon: float32 = 0.005
+    hasLast: bool = false
+    lastVal: float32 = 0.0
+
+    constructor(epsilon: float32 = 0.005) {
+        this.epsilon = epsilon
+        this.input.onUpdate = (val: float32) {
+            if (!this.hasLast) {
+                this.hasLast = true
+                this.lastVal = val
+                this.output = val
+            } else {
+                diff: float32 = val - this.lastVal
+                if (diff < 0.0) { diff = -diff }
+                if (diff >= this.epsilon) {
+                    this.lastVal = val
+                    this.output = val
+                }
+            }
+        }
+    }
+
+    setEpsilon(eps: float32) {
+        this.epsilon = eps
+    }
+
+    reset() {
+        this.hasLast = false
+    }
+}

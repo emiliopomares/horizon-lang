@@ -1,0 +1,43 @@
+from Horizon.System import IO
+
+unit BaseCounter {
+    value: int32 = 0
+
+    constructor(start: int32) {
+        this.value = start
+    }
+
+    increment() {
+        this.value = this.value + 1
+    }
+
+    getValue() : int32 {
+        return this.value
+    }
+}
+
+unit SubCounter : BaseCounter {
+    step: int32 = 2
+
+    constructor(start: int32, s: int32) {
+        this.value = start
+        this.step = s
+    }
+
+    incrementByStep() {
+        this.value = this.value + this.step
+    }
+}
+
+// Instantiate inherited unit
+sc: SubCounter = new SubCounter(10, 5)
+IO.Console.Log("Initial value:")
+IO.Console.Log(sc.getValue())
+
+sc.increment()
+IO.Console.Log("After base increment:")
+IO.Console.Log(sc.getValue())
+
+sc.incrementByStep()
+IO.Console.Log("After sub step increment:")
+IO.Console.Log(sc.getValue())

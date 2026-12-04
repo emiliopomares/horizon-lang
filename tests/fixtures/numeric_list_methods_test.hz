@@ -1,0 +1,36 @@
+from Horizon.System import IO
+
+fn esPar(x: int32): bool {
+    return x % 2 == 0
+}
+
+fn cuadrado(x: int32): int32 {
+    return x * x
+}
+
+xs: [float32] = [1.0, 2.0, 3.0, 4.0, 5.0]
+IO.Console.log($"SUM={xs.sum()} PROD={xs.product()} MIN={xs.min()} MAX={xs.max()}")
+IO.Console.log($"ARGMIN={xs.argmin()} ARGMAX={xs.argmax()}")
+IO.Console.log($"MEAN={xs.mean()} MEDIAN={xs.median()} Q25={xs.quantile(0.25)} Q75={xs.quantile(0.75)}")
+IO.Console.log($"SLICE_MEAN={xs[1:4].mean()}")
+
+cs: [float32] = xs.cumsum()
+IO.Console.log($"CUMSUM={cs[0]},{cs[1]},{cs[2]},{cs[3]},{cs[4]}")
+
+clamped: [float32] = xs.scale(2.0).clamp(0.0, 6.0)
+IO.Console.log($"CLAMPED={clamped[0]},{clamped[1]},{clamped[2]},{clamped[3]},{clamped[4]}")
+
+v1: [float32] = [3.0, 4.0]
+v2: [float32] = [1.0, 2.0]
+IO.Console.log($"DOT={v1.dot(v2)} NORM={v1.norm()}")
+
+// filter & map with named functions
+nums: [int32] = [1, 2, 3, 4, 5, 6]
+paresCuad: [int32] = nums.filter(esPar).map(cuadrado)
+IO.Console.log($"FN_FILTER_MAP={paresCuad[0]},{paresCuad[1]},{paresCuad[2]} SUM={paresCuad.sum()}")
+
+// filter & map with lambdas
+mayores: [int32] = nums
+    .filter((x: int32) -> bool { return x > 3 })
+    .map((x: int32) -> int32 { return x * 10 })
+IO.Console.log($"LAMBDA_FILTER_MAP={mayores[0]},{mayores[1]},{mayores[2]}")

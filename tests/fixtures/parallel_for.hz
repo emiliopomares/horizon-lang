@@ -1,14 +1,17 @@
 from Horizon.System import IO
 
-IO.Console.Log("--- Testing Independent Loop ---")
-parallel for (let mut i:int32 = 0; i < 5; i++) {
-    let mut local_x:int32 = i * 2
-    IO.Console.Log($"i is {i}, local_x is {local_x}")
+IO.Console.log("--- Testing Independent C-style parallel for ---")
+results: [int32] = [int32].alloc(5)
+parallel for (let mut i: int32 = 0; i < 5; i++) {
+    local_x: int32 = i * 2
+    results[i] = local_x
+    IO.Console.log($"i is {i}, local_x is {local_x}")
 }
+IO.Console.log($"Results: {results}")
 
-IO.Console.Log("--- Testing Dependent Loop ---")
-let mut shared_sum:int32 = 0
-parallel for (let mut j:int32 = 0; j < 5; j++) {
-    shared_sum = shared_sum + j
-    IO.Console.Log($"j is {j}, shared_sum is {shared_sum}")
+IO.Console.log("--- Testing Independent Range parallel for ---")
+squares: [int32] = [int32].alloc(5)
+parallel for j: int32 in 0..5 {
+    squares[j] = j * j
 }
+IO.Console.log($"Squares: {squares}")

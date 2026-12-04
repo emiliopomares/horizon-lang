@@ -1,0 +1,41 @@
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.System import Random
+
+unit TestUnit {
+
+	behavior: parallel {
+	
+		cycles: exclusive {
+	
+			goto sleeping
+			
+			sleeping: {
+				sleepTime:float32 = Random.Uniform(from=0.4, to=0.6)
+				IO.Console.Log("I'm sleeping, ZZZZZ", color=IO.Console.Colors.Cyan)
+				await Async.delay(sleepTime)
+				goto parent.awake
+			}
+			
+			awake: {
+				awakeTime:float32 = Random.Uniform(from=0.4, to=0.6)
+				IO.Console.Log("I'm awake!!", color=IO.Console.Colors.Orange)
+				await Async.delay(awakeTime)
+				goto parent.sleeping
+			}
+			
+		}
+		
+		counter: {
+			totalRunTime:float32 = 2.0
+			IO.Console.Log("Counter started...")
+			await Async.delay(totalRunTime)
+			IO.Console.Log("Time's up! Killing unit...")
+			this.kill()
+		}
+	
+	}
+
+}
+
+u: TestUnit = new TestUnit()

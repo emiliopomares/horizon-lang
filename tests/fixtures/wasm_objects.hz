@@ -1,0 +1,27 @@
+from Horizon.System import IO
+
+unit Counter {
+    value: int32 = 0
+
+    constructor(start: int32) {
+        value = start
+    }
+
+    increment() {
+        value = value + 1
+    }
+
+    getValue() : int32 {
+        return value
+    }
+}
+
+// Instantiate and test
+c: Counter = new Counter(10)
+IO.Console.Log("Initial counter value:")
+IO.Console.Log(c.getValue())
+
+c.increment()
+c.increment()
+IO.Console.Log("Counter value after increments:")
+IO.Console.Log(c.getValue())

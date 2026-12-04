@@ -1,4 +1,4 @@
-// Generated from HorizonParser.g4 by ANTLR 4.13.1
+// Generated from grammar/HorizonParser.g4 by ANTLR 4.13.1
 // jshint ignore: start
 import antlr4 from 'antlr4';
 
@@ -14,6 +14,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#nl.
 	visitNl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#decorator.
+	visitDecorator(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -42,6 +48,24 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#StmtFnDecl.
+	visitStmtFnDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtStructDecl.
+	visitStmtStructDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtClassDecl.
+	visitStmtClassDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#StmtUnitDecl.
 	visitStmtUnitDecl(ctx) {
 	  return this.visitChildren(ctx);
@@ -50,6 +74,36 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#StmtInterfaceDecl.
 	visitStmtInterfaceDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtDo.
+	visitStmtDo(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtCatch.
+	visitStmtCatch(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtDefer.
+	visitStmtDefer(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtThrow.
+	visitStmtThrow(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtSuper.
+	visitStmtSuper(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -126,12 +180,6 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
-	// Visit a parse tree produced by HorizonParser#StmtRequest.
-	visitStmtRequest(ctx) {
-	  return this.visitChildren(ctx);
-	}
-
-
 	// Visit a parse tree produced by HorizonParser#StmtExpression.
 	visitStmtExpression(ctx) {
 	  return this.visitChildren(ctx);
@@ -150,6 +198,48 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#catchClause.
+	visitCatchClause(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#blockWithCatch.
+	visitBlockWithCatch(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#doStmt.
+	visitDoStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#deferStmt.
+	visitDeferStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#throwStmt.
+	visitThrowStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#superCallStmt.
+	visitSuperCallStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#destructParam.
+	visitDestructParam(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#LetDeclaration.
 	visitLetDeclaration(ctx) {
 	  return this.visitChildren(ctx);
@@ -158,6 +248,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#ConstDeclaration.
 	visitConstDeclaration(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#DestructuringDecl.
+	visitDestructuringDecl(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -174,14 +270,50 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
-	// Visit a parse tree produced by HorizonParser#UntypedAwaitDeclaration.
-	visitUntypedAwaitDeclaration(ctx) {
+	// Visit a parse tree produced by HorizonParser#returnStmt.
+	visitReturnStmt(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
 
-	// Visit a parse tree produced by HorizonParser#returnStmt.
-	visitReturnStmt(ctx) {
+	// Visit a parse tree produced by HorizonParser#genericParams.
+	visitGenericParams(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#baseTypeList.
+	visitBaseTypeList(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#fnDecl.
+	visitFnDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#structDecl.
+	visitStructDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#structMember.
+	visitStructMember(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#classDecl.
+	visitClassDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#classBodyElement.
+	visitClassBodyElement(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -210,6 +342,24 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#stateTransition.
+	visitStateTransition(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#stateTransitions.
+	visitStateTransitions(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#stateHookDecl.
+	visitStateHookDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#behaviorDecl.
 	visitBehaviorDecl(ctx) {
 	  return this.visitChildren(ctx);
@@ -218,6 +368,18 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#behaviorStmt.
 	visitBehaviorStmt(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#entryDecl.
+	visitEntryDecl(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#exitDecl.
+	visitExitDecl(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -248,6 +410,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#StmtForC.
 	visitStmtForC(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#StmtForRange.
+	visitStmtForRange(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -284,12 +452,6 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#AssignExpr.
 	visitAssignExpr(ctx) {
-	  return this.visitChildren(ctx);
-	}
-
-
-	// Visit a parse tree produced by HorizonParser#indexAccess.
-	visitIndexAccess(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -342,6 +504,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#BraceLiteral.
+	visitBraceLiteral(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#InterpStringLitExpr.
 	visitInterpStringLitExpr(ctx) {
 	  return this.visitChildren(ctx);
@@ -378,8 +546,8 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
-	// Visit a parse tree produced by HorizonParser#DictLiteral.
-	visitDictLiteral(ctx) {
+	// Visit a parse tree produced by HorizonParser#HexLitExpr.
+	visitHexLitExpr(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -420,8 +588,26 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#ListTypeMethodExpr.
+	visitListTypeMethodExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#RequestExpr.
+	visitRequestExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#UnaryExpr.
 	visitUnaryExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#CatchFallbackExpr.
+	visitCatchFallbackExpr(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -492,6 +678,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#SliceExpr.
+	visitSliceExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#ParenExpr.
 	visitParenExpr(ctx) {
 	  return this.visitChildren(ctx);
@@ -518,6 +710,30 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#AddSubExpr.
 	visitAddSubExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#BraceNamedAssignItem.
+	visitBraceNamedAssignItem(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#BraceColonItem.
+	visitBraceColonItem(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#BracePositionalItem.
+	visitBracePositionalItem(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#indexArg.
+	visitIndexArg(ctx) {
 	  return this.visitChildren(ctx);
 	}
 

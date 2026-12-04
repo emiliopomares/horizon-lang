@@ -1,4 +1,8 @@
 # Horizon Build Artifacts
+build/
+/*.cpp
+/*.hzc
+/*.log
 out
 out.cpp
 server

@@ -1,0 +1,37 @@
+// Interactive Slider Widget and Dataflow Binding Demo
+from Horizon.UI import Window, StackLayout, Slider
+from Horizon.System import IO
+from Horizon.System import Async
+
+unit SliderLogger {
+    inlet input: float32
+    input.onUpdate = (v: float32) {
+        IO.Console.Log($"[Slider Value Changed] Current Value: {v}")
+    }
+}
+
+unit Main {
+    win: Window = new Window("Horizon Slider Binding Demo")
+    root: StackLayout = new StackLayout()
+    slider: Slider = new Slider(0.0, 100.0)
+    logger: SliderLogger = new SliderLogger()
+
+    behavior {
+        this.win.root = this.root
+        this.root.add(this.slider)
+
+        // Connect slider outlet to logger inlet
+        this.slider.output -> this.logger.input
+
+        // Periodically read using getValue() to show both push and pull modes
+        polling: {
+            let currentVal = this.slider.getValue()
+            IO.Console.Log($"[Poll Loop] Slider value: {currentVal}")
+            await Async.delay(1.0)
+            goto parent.polling
+        }
+    }
+}
+
+main: Main = new Main()
+

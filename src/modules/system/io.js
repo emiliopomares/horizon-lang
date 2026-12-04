@@ -1,48 +1,78 @@
 /**
  * Horizon.System.IO module definition
- *
- * Provides console output, input, and color constants.
- * Short alias: IO
  */
 
 export const IOModule = {
-    // Fully qualified Horizon name
     name: 'Horizon.System.IO',
-
-    // Short aliases that users can use after `from Horizon.System import IO`
     aliases: ['IO'],
-
-    // Root C++ namespace this maps to
     cppRoot: 'Horizon::System::IO',
-
-    // All C++ namespace paths that should use :: resolution (not ->)
     cppNamespaces: [
         'Horizon::System::IO',
         'Horizon::System::IO::Console',
         'Horizon::System::IO::Console::Colors',
         'Horizon::System::IO::Console::Level',
     ],
-
-    // Dotted paths (Horizon-lang side) that are namespace prefixes
     namespacePrefixes: [
         'IO',
         'IO.Console',
         'IO.Console.Colors',
         'IO.Console.Level',
+        'Console',
+        'Console.Colors',
+        'Console.Level',
         'Horizon.System.IO',
         'Horizon.System.IO.Console',
         'Horizon.System.IO.Console.Colors',
         'Horizon.System.IO.Console.Level',
     ],
-
-    // Symbols exposed (for future use in validation / autocompletion)
     symbols: {
-        'Console.Log':      { kind: 'function', signature: '(text: any, color?: string) -> void' },
+        'Console':               {
+            type: 'Namespace',
+            cppName: 'Console',
+            methods: {
+                'Log':        { kind: 'function', signature: '(text: any, color?: string) -> void', returnType: 'void' },
+                'log':        { kind: 'function', signature: '(text: any, color?: string) -> void', returnType: 'void' },
+                'readLine':     { kind: 'function', signature: '(prompt?: string) -> string', returnType: 'string' },
+                'readKey':      { kind: 'function', signature: '() -> Future<char>', returnType: 'Future<char>' },
+                'parseInt8':    { kind: 'function', signature: '(text: string) -> int8', returnType: 'int8' },
+                'parseInt16':   { kind: 'function', signature: '(text: string) -> int16', returnType: 'int16' },
+                'parseInt32':   { kind: 'function', signature: '(text: string) -> int32', returnType: 'int32' },
+                'parseInt64':   { kind: 'function', signature: '(text: string) -> int64', returnType: 'int64' },
+                'parseUint8':   { kind: 'function', signature: '(text: string) -> uint8', returnType: 'uint8' },
+                'parseUint16':  { kind: 'function', signature: '(text: string) -> uint16', returnType: 'uint16' },
+                'parseUint32':  { kind: 'function', signature: '(text: string) -> uint32', returnType: 'uint32' },
+                'parseUint64':  { kind: 'function', signature: '(text: string) -> uint64', returnType: 'uint64' },
+                'parseFloat32': { kind: 'function', signature: '(text: string) -> float32', returnType: 'float32' },
+                'parseFloat64': { kind: 'function', signature: '(text: string) -> float64', returnType: 'float64' },
+                'parseBool':    { kind: 'function', signature: '(text: string) -> bool', returnType: 'bool' },
+            },
+        },
+        'Console.Log':           { kind: 'function', cppName: 'Console::Log', signature: '(text: any, color?: string) -> void', returnType: 'void' },
+        'Console.log':           { kind: 'function', cppName: 'Console::Log', signature: '(text: any, color?: string) -> void', returnType: 'void' },
+        'Console.readLine':      { kind: 'function', cppName: 'Console::readLine', signature: '(prompt?: string) -> string', returnType: 'string' },
+        'Console.readKey':       { kind: 'function', cppName: 'Console::readKey', signature: '() -> Future<char>', returnType: 'Future<char>' },
+        'Console.parseInt8':     { kind: 'function', cppName: 'Console::parseInt8', signature: '(text: string) -> int8', returnType: 'int8' },
+        'Console.parseInt16':    { kind: 'function', cppName: 'Console::parseInt16', signature: '(text: string) -> int16', returnType: 'int16' },
+        'Console.parseInt32':    { kind: 'function', cppName: 'Console::parseInt32', signature: '(text: string) -> int32', returnType: 'int32' },
+        'Console.parseInt64':    { kind: 'function', cppName: 'Console::parseInt64', signature: '(text: string) -> int64', returnType: 'int64' },
+        'Console.parseUint8':    { kind: 'function', cppName: 'Console::parseUint8', signature: '(text: string) -> uint8', returnType: 'uint8' },
+        'Console.parseUint16':   { kind: 'function', cppName: 'Console::parseUint16', signature: '(text: string) -> uint16', returnType: 'uint16' },
+        'Console.parseUint32':   { kind: 'function', cppName: 'Console::parseUint32', signature: '(text: string) -> uint32', returnType: 'uint32' },
+        'Console.parseUint64':   { kind: 'function', cppName: 'Console::parseUint64', signature: '(text: string) -> uint64', returnType: 'uint64' },
+        'Console.parseFloat32':  { kind: 'function', cppName: 'Console::parseFloat32', signature: '(text: string) -> float32', returnType: 'float32' },
+        'Console.parseFloat64':  { kind: 'function', cppName: 'Console::parseFloat64', signature: '(text: string) -> float64', returnType: 'float64' },
+        'Console.parseBool':     { kind: 'function', cppName: 'Console::parseBool', signature: '(text: string) -> bool', returnType: 'bool' },
         'Console.Colors.Cyan':   { kind: 'constant', type: 'string' },
         'Console.Colors.Red':    { kind: 'constant', type: 'string' },
+        'Console.Colors.Green':  { kind: 'constant', type: 'string' },
         'Console.Colors.Purple': { kind: 'constant', type: 'string' },
         'Console.Colors.Orange': { kind: 'constant', type: 'string' },
         'Console.Colors.Grey':   { kind: 'constant', type: 'string' },
-        'ReadKey':          { kind: 'function', signature: '() -> char' },
+        'Console.Colors.Reset':  { kind: 'constant', type: 'string' },
+        'Console.Level.Info':    { kind: 'constant', type: 'auto' },
+        'Console.Level.Warn':    { kind: 'constant', type: 'auto' },
+        'Console.Level.Error':   { kind: 'constant', type: 'auto' },
+        'ReadKey':               { kind: 'function', cppName: 'ReadKey', signature: '() -> Future<char>' },
+        'readKey':               { kind: 'function', cppName: 'ReadKey', signature: '() -> Future<char>' },
     },
 };

@@ -1,5 +1,6 @@
 from Horizon.System.ML import VisionDetection
 from Horizon.System import IO
+from Horizon.Math import exp
 
 unit YoloV8FaceDecoder {
     input: inlet [float32]

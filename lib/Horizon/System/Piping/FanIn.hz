@@ -1,0 +1,14 @@
+unit FanIn<T> {
+    inputs: [inlet T] = []
+    output: outlet T
+
+    constructor(n: int32) {
+        for i: int32 in 0..n {
+            this.inputs.append(new inlet T())
+
+            this.inputs[i].onUpdate = (v: T) {
+                this.output = v
+            }
+        }
+    }
+}

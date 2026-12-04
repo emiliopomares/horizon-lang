@@ -1,0 +1,16 @@
+from PublicIP import WhatIsMyIP
+from Horizon.System import IO
+
+unit Main {
+    behavior {
+        IO.Console.Log("Testing PublicIP Native Extension Plugin...")
+        
+        myIp: string
+        myIp = await WhatIsMyIP()
+        
+        IO.Console.Log("My Public IP Address is:")
+        IO.Console.Log(myIp)
+    }
+}
+
+main: Main = new Main()

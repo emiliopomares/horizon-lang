@@ -1,0 +1,229 @@
+#meta = {appid = "com.axioma.mandelbrot_c64"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas, Palettes
+from Horizon.UI2D.Palettes import Palette, ColorRGB
+from Horizon.System.IO import Console
+from Horizon.System.Time import getTimestamp
+from Horizon.System.Devices.Gamepad import Gamepad
+
+unit MandelbrotApp {
+    win: Window = new Window("Horizon Mandelbrot C64 — FOR vs PFOR")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    hudLabel: Label = new Label("Starting Mandelbrot...")
+    helpLabel: Label = new Label("L-Stick: Pan | R-Stick Y: Zoom | Start/Space: Toggle FOR/PFOR | L/R: MaxIter")
+    gp: Gamepad
+    pal: Palette
+    black: ColorRGB
+
+    // Viewport & fractal state (float64 for deep zoom!)
+    width: int32 = 800
+    height: int32 = 600
+    centerX: float64 = -0.5
+    centerY: float64 = 0.0
+    scale: float64 = 3.2         // Complex plane width across 400 px
+    maxIter: int32 = 256
+    useParallel: bool = false
+
+    // Toggle edge detection
+    prevToggle: bool = false
+    prevL1: bool = false
+    prevR1: bool = false
+
+    constructor() {
+        this.win.setBackground(0, 0, 0)
+        this.gp = new Gamepad(0)
+        this.gp.setDeadzone(0.10)
+        this.pal = Palettes.c64()
+        this.black = this.pal[0]
+
+        this.hudLabel.setPosition(14, 24).setColor(251, 191, 36)
+        this.helpLabel.setPosition(14, 578).setColor(186, 204, 235)
+
+        this.root.add(this.canvas)
+        this.root.add(this.hudLabel)
+        this.root.add(this.helpLabel)
+        this.win.root = this.root
+
+        if (this.gp.isConnected()) {
+            Console.log($"Mandelbrot C64 ready | Gamepad [{this.gp.getProfileName()}]: {this.gp.getName()}")
+        } else {
+            Console.log("Mandelbrot C64 ready | Keyboard mode (WASD/Arrows + Space)")
+        }
+    }
+
+    pollControls() {
+        // Toggle FOR <-> PFOR with Start (+) or Space
+        tog: bool = this.gp.start() || this.win.isKeyDown("Space")
+        if (tog && !this.prevToggle) {
+            this.useParallel = !this.useParallel
+            if (this.useParallel) {
+                this.hudLabel.setColor(74, 222, 128)
+            } else {
+                this.hudLabel.setColor(251, 191, 36)
+            }
+        }
+        this.prevToggle = tog
+
+        // Adjust maxIter with L1 / R1
+        bL1: bool = this.gp.l1()
+        bR1: bool = this.gp.r1()
+        if (bL1 && !this.prevL1 && this.maxIter > 64) {
+            this.maxIter = this.maxIter / 2
+        }
+        if (bR1 && !this.prevR1 && this.maxIter < 2048) {
+            this.maxIter = this.maxIter * 2
+        }
+        this.prevL1 = bL1
+        this.prevR1 = bR1
+
+        // Pan with Left Stick (or WASD / Arrows)
+        px: float64 = this.gp.leftX()
+        py: float64 = this.gp.leftY()
+        if (this.win.isKeyDown("Left") || this.win.isKeyDown("a"))  { px = px - 0.8 }
+        if (this.win.isKeyDown("Right") || this.win.isKeyDown("d")) { px = px + 0.8 }
+        if (this.win.isKeyDown("Up") || this.win.isKeyDown("w"))    { py = py - 0.8 }
+        if (this.win.isKeyDown("Down") || this.win.isKeyDown("s"))  { py = py + 0.8 }
+
+        panSpeed: float64 = this.scale * 0.035
+        this.centerX = this.centerX + px * panSpeed
+        this.centerY = this.centerY + py * panSpeed
+
+        // Zoom with Right Stick Y (up = negative Y = zoom in!) or L2/R2
+        zy: float64 = this.gp.rightY()
+        if (this.gp.r2()) { zy = zy - 0.7 }
+        if (this.gp.l2()) { zy = zy + 0.7 }
+        if (zy < -0.05 || zy > 0.05) {
+            // Smooth multiplicative zoom
+            factor: float64 = 1.0 + zy * 0.06
+            if (factor < 0.85) { factor = 0.85 }
+            if (factor > 1.15) { factor = 1.15 }
+            this.scale = this.scale * factor
+            if (this.scale < 0.000000000001) { this.scale = 0.000000000001 }
+            if (this.scale > 8.0) { this.scale = 8.0 }
+        }
+    }
+
+    renderSerial() {
+        w: int32 = this.width
+        h: int32 = this.height
+        halfW: float64 = w * 0.5
+        halfH: float64 = h * 0.5
+        step: float64 = this.scale / w
+        cx0: float64 = this.centerX
+        cy0: float64 = this.centerY
+        limit: int32 = this.maxIter
+        pal: Palette = this.pal
+        blk: ColorRGB = this.black
+
+        for y: int32 in 0..h {
+            ci: float64 = cy0 + (y - halfH) * step
+            for x: int32 in 0..w {
+                cr: float64 = cx0 + (x - halfW) * step
+                zr: float64 = 0.0
+                zi: float64 = 0.0
+                iter: int32 = 0
+                while (zr * zr + zi * zi <= 4.0 && iter < limit) {
+                    nr: float64 = zr * zr - zi * zi + cr
+                    zi = 2.0 * zr * zi + ci
+                    zr = nr
+                    iter = iter + 1
+                }
+                if (iter >= limit) {
+                    this.canvas.setPixel(x, y, blk)
+                } else {
+                    // Use C64 palette indices 1..15 wrapped via `pal[idx%]`
+                    this.canvas.setPixel(x, y, pal[(iter % 15 + 1)%])
+                }
+            }
+        }
+    }
+
+    renderParallel() {
+        w: int32 = this.width
+        h: int32 = this.height
+        halfW: float64 = w * 0.5
+        halfH: float64 = h * 0.5
+        step: float64 = this.scale / w
+        cx0: float64 = this.centerX
+        cy0: float64 = this.centerY
+        limit: int32 = this.maxIter
+        pal: Palette = this.pal
+        blk: ColorRGB = this.black
+
+        pfor y: int32 in 0..h {
+            ci: float64 = cy0 + (y - halfH) * step
+            for x: int32 in 0..w {
+                cr: float64 = cx0 + (x - halfW) * step
+                zr: float64 = 0.0
+                zi: float64 = 0.0
+                iter: int32 = 0
+                while (zr * zr + zi * zi <= 4.0 && iter < limit) {
+                    nr: float64 = zr * zr - zi * zi + cr
+                    zi = 2.0 * zr * zi + ci
+                    zr = nr
+                    iter = iter + 1
+                }
+                if (iter >= limit) {
+                    this.canvas.setPixel(x, y, blk)
+                } else {
+                    this.canvas.setPixel(x, y, pal[(iter % 15 + 1)%])
+                }
+            }
+        }
+    }
+
+    behavior {
+        goto running
+
+        running: {
+            loop {
+                if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                    this.gp.kill()
+                    this.kill()
+                    return
+                }
+
+                this.pollControls()
+
+                t0: uint64 = getTimestamp()
+                if (this.useParallel) {
+                    this.renderParallel()
+                } else {
+                    this.renderSerial()
+                }
+                t1: uint64 = getTimestamp()
+
+                elapsedMs: int64 = t1 - t0
+                fps: int64 = 0
+                if (elapsedMs > 0) {
+                    fps = 1000 / elapsedMs
+                } else {
+                    fps = 999
+                }
+                zoomLevel: float64 = 3.2 / this.scale
+
+                modeStr: string = "FOR  (1 thread)"
+                if (this.useParallel) { modeStr = "PFOR (PARALLEL)" }
+                this.hudLabel.setText($"[{modeStr}]  {elapsedMs} ms/frame (~{fps} FPS)  |  maxIter={this.maxIter}  |  zoom={zoomLevel}x")
+            }
+        }
+
+        running.afterUpdate() {
+            .= this.win.frameManager.waitNextFrame()
+        }
+
+        catch (KilledException) {
+            this.gp.kill()
+            this.kill()
+        }
+    }
+}
+
+app: MandelbrotApp = new MandelbrotApp()
+.= app.waitUntilKilled()
+
+catch (KilledException) {
+    app.gp.kill()
+    app.kill()
+}

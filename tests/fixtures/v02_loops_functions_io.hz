@@ -1,0 +1,63 @@
+from Horizon.System import IO, Async
+
+// Synchronous top-level fn with default & named arguments
+fn clampVal(v: int32, lo: int32 = 0, hi: int32 = 100): int32 {
+    if (v < lo) { return lo }
+    if (v > hi) { return hi }
+    return v
+}
+
+// Compiler-deduced async fn (no 'async' keyword needed!)
+fn delayedMultiply(a: int32, b: int32): int32 {
+    .= Async.delay(0.05)
+    return a * b
+}
+
+// Transitive async deduction (calls delayedMultiply)
+fn computeTotal(x: int32): int32 {
+    part: int32 .= delayedMultiply(x, 10)
+    return part + 2
+}
+
+// 1. Named & default arguments
+IO.Console.log($"clampVal(150) = {clampVal(150)}")
+IO.Console.log($"clampVal(-5, hi=50, lo=10) = {clampVal(-5, hi=50, lo=10)}")
+
+// 2. Exclusive (0..5) and inclusive (0..=5) range loops
+sumExcl: int32 = 0
+for i: int32 in 0..5 {
+    sumExcl += i
+}
+sumIncl: int32 = 0
+for i: int32 in 0..=5 {
+    sumIncl += i
+}
+IO.Console.log($"Ranges: 0..5 sum={sumExcl}, 0..=5 sum={sumIncl}")
+
+// 3. Parallel range loop over pre-allocated list
+squares: [int32] = [int32].alloc(8)
+parallel for i: int32 in 0..8 {
+    squares[i] = i * i
+}
+IO.Console.log($"Parallel squares: {squares}")
+
+// 4. For-in, while, and loop with break
+totalSq: int32 = 0
+for sq: int32 in squares {
+    totalSq += sq
+}
+count: int32 = 0
+while (count < 3) {
+    count += 1
+}
+loop {
+    if (count >= 5) { break }
+    count += 1
+}
+IO.Console.log($"Loops: totalSq={totalSq}, count={count}")
+
+// 5. Deduced async functions, .= await, && join, and || race
+ans: int32 .= computeTotal(4)
+(r1: int32, r2: int32) .= delayedMultiply(3, 4) && delayedMultiply(5, 6)
+.= Async.delay(0.05) || Async.delay(1.0)
+IO.Console.log($"Async: ans={ans}, join=({r1}, {r2})")

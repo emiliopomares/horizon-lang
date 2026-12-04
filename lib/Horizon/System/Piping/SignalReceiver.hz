@@ -1,0 +1,18 @@
+unit SignalReceiver {
+    signal: inlet void
+    receivedCount: int32 = 0
+
+    constructor() {
+        this.signal.onUpdate = (v: void) {
+            this.receivedCount = this.receivedCount + 1
+        }
+    }
+
+    count(): int32 {
+        return this.receivedCount
+    }
+
+    reset() {
+        this.receivedCount = 0
+    }
+}

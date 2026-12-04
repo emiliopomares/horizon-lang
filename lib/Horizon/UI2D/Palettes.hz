@@ -1,0 +1,177 @@
+// Horizon.UI2D.Palettes — Pure Horizon retro indexed color palettes
+// Works identically across C++, WASM, and future native backends.
+
+class ColorRGB {
+    r: int32 = 0
+    g: int32 = 0
+    b: int32 = 0
+
+    constructor(r: int32 = 0, g: int32 = 0, b: int32 = 0) {
+        this.r = r
+        this.g = g
+        this.b = b
+    }
+
+    toHex(): string {
+        digits: [string] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+        cr: int32 = this.r
+        cg: int32 = this.g
+        cb: int32 = this.b
+        if (cr < 0) { cr = 0 }
+        if (cr > 255) { cr = 255 }
+        if (cg < 0) { cg = 0 }
+        if (cg > 255) { cg = 255 }
+        if (cb < 0) { cb = 0 }
+        if (cb > 255) { cb = 255 }
+        return $"#{digits[cr / 16]}{digits[cr % 16]}{digits[cg / 16]}{digits[cg % 16]}{digits[cb / 16]}{digits[cb % 16]}"
+    }
+
+    toString(): string {
+        return $"ColorRGB({this.r}, {this.g}, {this.b})"
+    }
+}
+
+class Palette {
+    name: string = ""
+    colors: [ColorRGB] = []
+
+    constructor(name: string = "", colors: [ColorRGB] = []) {
+        this.name = name
+        this.colors = colors
+    }
+
+    size(): int32 {
+        return this.colors.length()
+    }
+
+    get(index: int32): ColorRGB {
+        n: int32 = this.colors.length()
+        if (n == 0) {
+            return new ColorRGB(0, 0, 0)
+        }
+        return this.colors[index%]
+    }
+
+    toString(): string {
+        return $"Palette({this.name}, {this.colors.length()} colors)"
+    }
+}
+
+fn rgb(r: int32, g: int32, b: int32): ColorRGB {
+    return new ColorRGB(r, g, b)
+}
+
+// 4-color IBM CGA Mode 4 Palette 1 High: Black, Cyan, Magenta, White
+fn cga(): Palette {
+    return new Palette("CGA", [
+        rgb(0, 0, 0),
+        rgb(85, 255, 255),
+        rgb(255, 85, 255),
+        rgb(255, 255, 255)
+    ])
+}
+
+// 16-color IBM CGA IRGB palette (including authentic brown #AA5500)
+fn cga16(): Palette {
+    return new Palette("CGA16", [
+        rgb(0, 0, 0), rgb(0, 0, 170), rgb(0, 170, 0), rgb(0, 170, 170),
+        rgb(170, 0, 0), rgb(170, 0, 170), rgb(170, 85, 0), rgb(170, 170, 170),
+        rgb(85, 85, 85), rgb(85, 85, 255), rgb(85, 255, 85), rgb(85, 255, 255),
+        rgb(255, 85, 85), rgb(255, 85, 255), rgb(255, 255, 85), rgb(255, 255, 255)
+    ])
+}
+
+// 16-color IBM EGA default palette
+fn ega(): Palette {
+    return new Palette("EGA", [
+        rgb(0, 0, 0), rgb(0, 0, 170), rgb(0, 170, 0), rgb(0, 170, 170),
+        rgb(170, 0, 0), rgb(170, 0, 170), rgb(170, 85, 0), rgb(170, 170, 170),
+        rgb(85, 85, 85), rgb(85, 85, 255), rgb(85, 255, 85), rgb(85, 255, 255),
+        rgb(255, 85, 85), rgb(255, 85, 255), rgb(255, 255, 85), rgb(255, 255, 255)
+    ])
+}
+
+// 16-color standard VGA palette
+fn vga(): Palette {
+    return new Palette("VGA", [
+        rgb(0, 0, 0), rgb(128, 0, 0), rgb(0, 128, 0), rgb(128, 128, 0),
+        rgb(0, 0, 128), rgb(128, 0, 128), rgb(0, 128, 128), rgb(192, 192, 192),
+        rgb(128, 128, 128), rgb(255, 0, 0), rgb(0, 255, 0), rgb(255, 255, 0),
+        rgb(0, 0, 255), rgb(255, 0, 255), rgb(0, 255, 255), rgb(255, 255, 255)
+    ])
+}
+
+// 16-color Commodore 64 Colodore/Pepto palette
+fn c64(): Palette {
+    return new Palette("C64", [
+        rgb(0, 0, 0), rgb(255, 255, 255), rgb(129, 51, 56), rgb(117, 206, 200),
+        rgb(142, 60, 151), rgb(86, 172, 77), rgb(46, 44, 155), rgb(237, 241, 113),
+        rgb(142, 80, 41), rgb(85, 56, 0), rgb(196, 108, 113), rgb(74, 74, 74),
+        rgb(123, 123, 123), rgb(169, 255, 159), rgb(112, 109, 235), rgb(178, 178, 178)
+    ])
+}
+
+// 16-color ZX Spectrum palette (8 normal + 8 bright)
+fn spectrum(): Palette {
+    return new Palette("ZXSpectrum", [
+        rgb(0, 0, 0), rgb(0, 0, 215), rgb(215, 0, 0), rgb(215, 0, 215),
+        rgb(0, 215, 0), rgb(0, 215, 215), rgb(215, 215, 0), rgb(215, 215, 215),
+        rgb(0, 0, 0), rgb(0, 0, 255), rgb(255, 0, 0), rgb(255, 0, 255),
+        rgb(0, 255, 0), rgb(0, 255, 255), rgb(255, 255, 0), rgb(255, 255, 255)
+    ])
+}
+
+// 16-color PICO-8 palette
+fn pico8(): Palette {
+    return new Palette("PICO8", [
+        rgb(0, 0, 0), rgb(29, 43, 83), rgb(126, 37, 83), rgb(0, 135, 81),
+        rgb(171, 82, 54), rgb(95, 87, 79), rgb(194, 195, 199), rgb(255, 241, 232),
+        rgb(255, 0, 77), rgb(255, 163, 0), rgb(255, 236, 39), rgb(0, 228, 54),
+        rgb(41, 173, 255), rgb(131, 118, 156), rgb(255, 119, 168), rgb(255, 204, 170)
+    ])
+}
+
+// 4-color Nintendo Game Boy DMG green palette
+fn gameboy(): Palette {
+    return new Palette("GameBoy", [
+        rgb(155, 188, 15),
+        rgb(139, 172, 15),
+        rgb(48, 98, 48),
+        rgb(15, 56, 15)
+    ])
+}
+
+// 16 iconic NES 2C02 PPU colors
+fn nes(): Palette {
+    return new Palette("NES", [
+        rgb(0, 0, 0), rgb(0, 0, 188), rgb(68, 40, 188), rgb(148, 0, 132),
+        rgb(168, 0, 32), rgb(168, 16, 0), rgb(0, 120, 0), rgb(0, 88, 248),
+        rgb(60, 188, 252), rgb(216, 40, 0), rgb(252, 152, 56), rgb(240, 188, 60),
+        rgb(128, 208, 16), rgb(124, 124, 124), rgb(188, 188, 188), rgb(252, 252, 252)
+    ])
+}
+
+// 27-color Amstrad CPC hardware palette
+fn amstrad(): Palette {
+    return new Palette("AmstradCPC", [
+        rgb(0, 0, 0), rgb(0, 0, 128), rgb(0, 0, 255),
+        rgb(128, 0, 0), rgb(128, 0, 128), rgb(128, 0, 255),
+        rgb(255, 0, 0), rgb(255, 0, 128), rgb(255, 0, 255),
+        rgb(0, 128, 0), rgb(0, 128, 128), rgb(0, 128, 255),
+        rgb(128, 128, 0), rgb(128, 128, 128), rgb(128, 128, 255),
+        rgb(255, 128, 0), rgb(255, 128, 128), rgb(255, 128, 255),
+        rgb(0, 255, 0), rgb(0, 255, 128), rgb(0, 255, 255),
+        rgb(128, 255, 0), rgb(128, 255, 128), rgb(128, 255, 255),
+        rgb(255, 255, 0), rgb(255, 255, 128), rgb(255, 255, 255)
+    ])
+}
+
+// 16-color Sweetie 16 palette
+fn sweetie16(): Palette {
+    return new Palette("Sweetie16", [
+        rgb(26, 28, 44), rgb(93, 39, 93), rgb(177, 62, 83), rgb(239, 125, 87),
+        rgb(255, 205, 117), rgb(167, 240, 112), rgb(56, 183, 100), rgb(37, 113, 121),
+        rgb(41, 54, 111), rgb(59, 93, 201), rgb(65, 166, 246), rgb(115, 239, 247),
+        rgb(244, 244, 244), rgb(148, 176, 194), rgb(86, 108, 134), rgb(51, 60, 87)
+    ])
+}

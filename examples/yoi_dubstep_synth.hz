@@ -1,0 +1,340 @@
+#meta = {appid = "com.axioma.yoi_dubstep_synth"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.IO import Console
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Sound.AudioOut import AudioOut
+from Horizon.Sound.Nodes import PolyFMNode, ReducerNode, FormantNode, LowPassNode, ClipperNode, KickNode, SnareNode, AudioMixer, ScopeTapNode
+from Horizon.Math import sin, pow
+
+unit YoiSynthApp {
+    win: Window = new Window("Horizon FM Dubstep YOI Synth (Audio Graph)")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 500)
+    headerLabel: Label = new Label("Horizon FM YOI Synth")
+    infoLabel: Label = new Label("DO..DO: D-Pad + Y/B/A/X | ZL=Kick | ZR=Snare | +=Drone")
+    gp: Gamepad
+
+    // ── Audio Graph Nodes ───────────────────────────────────────────────────
+    synthNode: PolyFMNode
+    reducerNode: ReducerNode
+    formantNode: FormantNode
+    lowpassNode: LowPassNode
+    clipperNode: ClipperNode
+    kickNode: KickNode
+    snareNode: SnareNode
+    mixer: AudioMixer
+    scopeTap: ScopeTapNode
+    audioOut: AudioOut
+
+    // Live synth controls
+    voiceMidi: [int32] = [36, 38, 40, 41, 43, 45, 47, 48] // C2..C3 (DO..DO+)
+    voiceGate: [bool] = [false, false, false, false, false, false, false, false]
+    sampleRate: float32 = 44100.0
+    blockSize: int32 = 512
+    octaveShift: int32 = 0
+    droneMode: bool = false
+    prevStart: bool = false
+    prevL1: bool = false
+    prevR1: bool = false
+    prevL2: bool = false
+    prevR2: bool = false
+    kickFlash: float32 = 0.0
+    snareFlash: float32 = 0.0
+
+    // Parameter state for HUD
+    vowelMorph: float32 = 0.5
+    fmIndex: float32 = 4.0
+    lfoRate: float32 = 0.0
+    lfoPhase: float32 = 0.0
+    lfoDepth: float32 = 0.0
+    yoiCrunch: float32 = 1.0
+    anyNoteActive: bool = false
+
+    constructor() {
+        this.win.setBackground(10, 12, 22)
+        this.gp = new Gamepad(0)
+        this.gp.setDeadzone(0.08)
+
+        // Instantiate graph nodes
+        this.synthNode   = new PolyFMNode(44100.0, 8)
+        this.reducerNode = new ReducerNode(1.0)
+        this.formantNode = new FormantNode(0.45, 0.75)
+        this.lowpassNode = new LowPassNode()
+        this.clipperNode = new ClipperNode(2.4, 0.65)
+        this.kickNode    = new KickNode(44100.0)
+        this.snareNode   = new SnareNode(44100.0)
+        this.mixer       = new AudioMixer(1.0, 0.75, 0.70)
+        this.scopeTap    = new ScopeTapNode()
+        this.audioOut    = new AudioOut(44100, 1, 512)
+
+        // ── Audio Signal Graph ──────────────────────────────────────────────
+        // Synth chain: FM voices -> YOI crunch -> vowel formants -> lowpass -> clipper -> mixer ch0
+        this.synthNode -> this.reducerNode -> this.formantNode -> this.lowpassNode -> this.clipperNode -> this.mixer.in0
+        // Drums bypass all synth filters and enter the mixer directly for crisp punch:
+        this.kickNode  -> this.mixer.in1
+        this.snareNode -> this.mixer.in2
+        // Master output -> oscilloscope tap -> hardware audio sink:
+        this.mixer -> this.scopeTap -> this.audioOut
+
+        if (this.gp.isConnected()) {
+            prof: string = this.gp.getProfileName()
+            this.headerLabel.setText($"YOI GRAPH SYNTH (8v+Drums)  |  [{prof}] {this.gp.getName()}")
+            this.headerLabel.setColor(56, 189, 248)
+            Console.log($"AudioOpen={this.audioOut.isOpen()} Gamepad=[{prof}] {this.gp.getName()}")
+        } else {
+            this.headerLabel.setText("YOI GRAPH SYNTH (8v+Drums)  |  Keyboard (Space=DO, Esc=quit)")
+            this.headerLabel.setColor(251, 191, 36)
+            Console.log($"AudioOpen={this.audioOut.isOpen()} No gamepad detected (keyboard mode)")
+        }
+
+        this.headerLabel.setPosition(20, 26)
+        this.infoLabel.setPosition(20, 478).setColor(186, 204, 235)
+
+        this.root.add(this.canvas)
+        this.root.add(this.headerLabel)
+        this.root.add(this.infoLabel)
+        this.win.root = this.root
+    }
+
+    pollControls() {
+        // Toggle drone mode with Start (+) button
+        st: bool = this.gp.start()
+        if (st && !this.prevStart) {
+            this.droneMode = !this.droneMode
+        }
+        this.prevStart = st
+
+        // Octave shift with L1 / R1
+        bL1: bool = this.gp.l1()
+        bR1: bool = this.gp.r1()
+        if (bL1 && !this.prevL1 && this.octaveShift > -2) {
+            this.octaveShift = this.octaveShift - 1
+        }
+        if (bR1 && !this.prevR1 && this.octaveShift < 2) {
+            this.octaveShift = this.octaveShift + 1
+        }
+        this.prevL1 = bL1
+        this.prevR1 = bR1
+
+        // 8-note C-major polyphonic mapping for NSW layout:
+        // DO(Left) RE(Down) MI(Right) FA(Up) | SOL(Y) LA(B) SI(A) DO+(X)
+        this.voiceGate[0] = this.gp.dpadLeft() || this.win.isKeyDown("Space") || this.droneMode
+        this.voiceGate[1] = this.gp.dpadDown()
+        this.voiceGate[2] = this.gp.dpadRight()
+        this.voiceGate[3] = this.gp.dpadUp()
+        this.voiceGate[4] = this.gp.buttonWest()
+        this.voiceGate[5] = this.gp.buttonSouth()
+        this.voiceGate[6] = this.gp.buttonEast()
+        this.voiceGate[7] = this.gp.buttonNorth()
+
+        // L2 (ZL) click -> Kick Drum, R2 (ZR) click -> Snare Drum
+        bL2: bool = this.gp.l2()
+        bR2: bool = this.gp.r2()
+        if (bL2 && !this.prevL2) {
+            this.kickNode.trigger()
+            this.kickFlash = 1.0
+        }
+        if (bR2 && !this.prevR2) {
+            this.snareNode.trigger()
+            this.snareFlash = 1.0
+        }
+        this.prevL2 = bL2
+        this.prevR2 = bR2
+        this.kickFlash = this.kickFlash * 0.82
+        this.snareFlash = this.snareFlash * 0.82
+
+        // Left Stick: Vowel morph (X) & FM Growl (Y)
+        lx: float32 = this.gp.leftX()
+        ly: float32 = this.gp.leftY()
+        rx: float32 = this.gp.rightX()
+        ry: float32 = this.gp.rightY()
+
+        baseVowel: float32 = (lx + 1.0) * 0.5
+        growlNorm: float32 = (-ly + 1.0) * 0.5
+        manualFm: float32 = 0.8 + growlNorm * 9.5
+
+        // Right Stick X: smooth quadratic LFO Wobble rate (0.5..8.0 Hz) with pop-free deadzone crossfade
+        rxAbs: float32 = rx
+        if (rxAbs < 0.0) { rxAbs = -rxAbs }
+        targetDepth: float32 = 0.0
+        targetRate: float32 = 0.0
+        if (rxAbs > 0.10) {
+            t: float32 = (rxAbs - 0.10) / 0.90
+            if (t > 1.0) { t = 1.0 }
+            targetRate = 0.5 + t * t * 7.5
+            targetDepth = t * 4.0
+            if (targetDepth > 1.0) { targetDepth = 1.0 }
+        }
+
+        this.lfoDepth = this.lfoDepth + (targetDepth - this.lfoDepth) * 0.14
+        if (targetRate > 0.01) {
+            this.lfoRate = this.lfoRate + (targetRate - this.lfoRate) * 0.18
+        } else if (this.lfoDepth < 0.01) {
+            this.lfoRate = 0.0
+        }
+
+        lfoVal: float32 = baseVowel
+        if (this.lfoDepth > 0.005) {
+            twoPi: float32 = 6.2831853
+            this.lfoPhase = this.lfoPhase + twoPi * this.lfoRate * (this.blockSize / this.sampleRate)
+            if (this.lfoPhase >= twoPi) {
+                this.lfoPhase = this.lfoPhase - twoPi
+            }
+            lfoVal = (sin(this.lfoPhase) + 1.0) * 0.5
+        } else {
+            this.lfoPhase = 0.0
+        }
+
+        targetVowel: float32 = baseVowel * (1.0 - this.lfoDepth) + lfoVal * this.lfoDepth
+        lfoFm: float32 = 1.5 + lfoVal * (4.0 + growlNorm * 6.5)
+        targetFm: float32 = manualFm * (1.0 - this.lfoDepth) + lfoFm * this.lfoDepth
+
+        this.vowelMorph = this.vowelMorph + (targetVowel - this.vowelMorph) * 0.35
+        this.fmIndex = this.fmIndex + (targetFm - this.fmIndex) * 0.35
+
+        // Right Stick Y: "YOI" sample-rate reduction
+        crunchNorm: float32 = (-ry + 1.0) * 0.5
+        if (crunchNorm < 0.25) {
+            this.yoiCrunch = 1.0
+        } else {
+            this.yoiCrunch = 1.0 + (crunchNorm - 0.25) * 18.0
+        }
+
+        // Update polyphonic voice states
+        anyOn: bool = false
+        for v: int32 in 0..8 {
+            midiVal: float32 = this.voiceMidi[v] + this.octaveShift * 12
+            freq: float32 = 440.0 * pow(2.0, (midiVal - 69.0) / 12.0)
+            this.synthNode.setVoiceParams(v, 2.0, this.fmIndex)
+            if (this.voiceGate[v]) {
+                this.synthNode.noteOn(v, freq)
+                anyOn = true
+            } else {
+                this.synthNode.noteOff(v)
+            }
+        }
+        this.anyNoteActive = anyOn
+
+        // Update DSP node parameters
+        this.reducerNode.setFactor(this.yoiCrunch)
+        this.formantNode.setVowel(this.vowelMorph, 4.2, this.sampleRate)
+        this.lowpassNode.setCutoff(550.0 + this.vowelMorph * 3800.0, 2.2, this.sampleRate)
+    }
+
+    pumpAudioGraph() {
+        // Latch drum blocks first, then fire synth chain -> mixer -> scopeTap -> audioOut!
+        this.kickNode.renderBlock(this.blockSize)
+        this.snareNode.renderBlock(this.blockSize)
+        this.synthNode.renderBlock(this.blockSize)
+    }
+
+    drawBar(x: float32, y: float32, w: float32, h: float32, norm: float32, fillCol: string) {
+        v: float32 = norm
+        if (v < 0.0) { v = 0.0 }
+        if (v > 1.0) { v = 1.0 }
+        this.canvas.drawRect(x, y, w, h, "#1e293b", 1)
+        if (v > 0.01) {
+            this.canvas.drawRect(x + 2.0, y + 2.0, (w - 4.0) * v, h - 4.0, fillCol, 1)
+        }
+        this.canvas.drawRect(x, y, w, h, "#475569", 0)
+    }
+
+    drawVisuals() {
+        this.canvas.beginFrame()
+        this.canvas.clear("#090d1a")
+
+        // ── Oscilloscope panel (fed by ScopeTapNode in the audio graph!) ────
+        this.canvas.drawRect(24.0, 48.0, 752.0, 210.0, "#111827", 1)
+        this.canvas.drawRect(24.0, 48.0, 752.0, 210.0, "#334155", 0)
+        this.canvas.drawLine(24.0, 153.0, 776.0, 153.0, "#1f2937", 1.0)
+
+        waveCol: string = "#38bdf8"
+        if (this.yoiCrunch > 3.0) { waveCol = "#f43f5e" }
+        else if (this.anyNoteActive) { waveCol = "#22d3ee" }
+
+        for i: int32 in 0..127 {
+            x1: float32 = 30.0 + i * 5.8
+            y1: float32 = 153.0 - this.scopeTap.getPoint(i) * 88.0
+            x2: float32 = 30.0 + (i + 1) * 5.8
+            y2: float32 = 153.0 - this.scopeTap.getPoint(i + 1) * 88.0
+            this.canvas.drawLine(x1, y1, x2, y2, waveCol, 2.0)
+        }
+
+        // ── Vowel Formant Morph Gauge ("O" <-> "A" <-> "Y/I") ───────────────
+        this.drawBar(24.0, 276.0, 752.0, 26.0, this.vowelMorph, "#a855f7")
+        cursorX: float32 = 26.0 + this.vowelMorph * 748.0
+        this.canvas.drawCircle(cursorX, 289.0, 9.0, "#f8fafc", 1)
+
+        // ── 3 Parameter Bars (FM Growl, LFO Wobble, YOI Crunch) ─────────────
+        this.drawBar(24.0, 320.0, 236.0, 22.0, (this.fmIndex - 0.8) / 9.5, "#38bdf8")
+        this.drawBar(282.0, 320.0, 236.0, 22.0, this.lfoRate / 8.0, "#22c55e")
+        this.drawBar(540.0, 320.0, 236.0, 22.0, (this.yoiCrunch - 1.0) / 14.0, "#f59e0b")
+
+        // ── 8-Voice Polyphonic Note Keys (DO RE MI FA SOL LA SI DO+) ────────
+        for v: int32 in 0..8 {
+            kx: float32 = 24.0 + v * 95.0
+            kCol: string = "#1e293b"
+            if (this.voiceGate[v]) {
+                if (v < 4) { kCol = "#38bdf8" }
+                else { kCol = "#22c55e" }
+            }
+            this.canvas.drawRect(kx, 358.0, 86.0, 56.0, kCol, 1)
+            this.canvas.drawRect(kx, 358.0, 86.0, 56.0, "#64748b", 0)
+        }
+
+        // ── Drum Pads (ZL = Kick, ZR = Snare) ───────────────────────────────
+        kickCol: string = "#1e293b"
+        if (this.kickFlash > 0.2) { kickCol = "#f43f5e" }
+        snareCol: string = "#1e293b"
+        if (this.snareFlash > 0.2) { snareCol = "#facc15" }
+        this.canvas.drawRect(24.0, 424.0, 368.0, 24.0, kickCol, 1)
+        this.canvas.drawRect(24.0, 424.0, 368.0, 24.0, "#64748b", 0)
+        this.canvas.drawRect(408.0, 424.0, 368.0, 24.0, snareCol, 1)
+        this.canvas.drawRect(408.0, 424.0, 368.0, 24.0, "#64748b", 0)
+
+        this.canvas.present()
+
+        this.infoLabel.setText($"FM:{this.fmIndex}  Vowel:{this.vowelMorph}  Wobble:{this.lfoRate}Hz  YOI:{this.yoiCrunch}  Oct:{this.octaveShift}  Drone:{this.droneMode}")
+    }
+
+    behavior {
+        goto running
+
+        running: {
+            frameDiv: int32 = 0
+            loop {
+                if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                    this.audioOut.kill()
+                    this.gp.kill()
+                    this.kill()
+                    return
+                }
+
+                this.pollControls()
+                this.pumpAudioGraph()
+
+                frameDiv = frameDiv + 1
+                if (frameDiv >= 2) {
+                    this.drawVisuals()
+                    frameDiv = 0
+                }
+            }
+        }
+
+        catch (KilledException) {
+            this.audioOut.kill()
+            this.gp.kill()
+            this.kill()
+        }
+    }
+}
+
+app: YoiSynthApp = new YoiSynthApp()
+.= app.waitUntilKilled()
+
+catch (KilledException) {
+    app.audioOut.kill()
+    app.gp.kill()
+    app.kill()
+}

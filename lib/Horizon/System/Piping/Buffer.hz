@@ -1,0 +1,19 @@
+unit Buffer<T> {
+    input: inlet T
+    output: outlet T
+
+    behavior {
+        goto running
+
+        running: {
+            loop {
+                val: T .= this.input.next()
+                this.output = val
+            }
+        }
+
+        catch (KilledException) {
+            this.kill()
+        }
+    }
+}

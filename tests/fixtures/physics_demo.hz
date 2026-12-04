@@ -1,0 +1,147 @@
+// Dynamic N-Ball Elastic Physics Collision Simulation
+from Horizon.System import IO
+from Horizon.System import Async
+from Horizon.UI import Window, StackLayout
+from Horizon.UI2D import Sprite
+from Horizon.Image import Image, Load
+
+unit TennisBall {
+    sprite: Sprite = new Sprite()
+    posX: float32 = 0.0
+    posY: float32 = 0.0
+    velX: float32 = 0.0
+    velY: float32 = 0.0
+    rot: float32 = 0.0
+    radius: float32 = 28.0
+
+    behavior {
+        img: Image = Load("tennis-ball.png")
+        this.sprite.setImage(img)
+        this.sprite.setScale(0.15, 0.15)
+    }
+}
+
+unit Main {
+    win: Window = new Window("Horizon N-Ball Physics Collision Demo")
+    balls: [TennisBall] = [TennisBall].alloc(5)
+    root: StackLayout = new StackLayout()
+
+    behavior {
+        this.win.root = this.root
+        // Initialize position & velocity vectors for 5 active balls
+        for (let mut i: int32 = 0; i < 5; i++) {
+            balls[i] = new TennisBall()
+            this.root.add(balls[i].sprite)
+        }
+
+        this.balls[0].posX = 150.0
+        this.balls[0].posY = 150.0
+        this.balls[0].velX = 5.0
+        this.balls[0].velY = 4.0
+        
+        this.balls[1].posX = 350.0
+        this.balls[1].posY = 200.0
+        this.balls[1].velX = -3.5
+        this.balls[1].velY = 4.5
+
+        this.balls[2].posX = 550.0
+        this.balls[2].posY = 150.0
+        this.balls[2].velX = 4.0
+        this.balls[2].velY = -3.0
+
+        this.balls[3].posX = 250.0
+        this.balls[3].posY = 400.0
+        this.balls[3].velX = -4.5
+        this.balls[3].velY = -3.5
+
+        this.balls[4].posX = 600.0
+        this.balls[4].posY = 450.0
+        this.balls[4].velX = 3.0
+        this.balls[4].velY = 5.0
+
+        loop {
+            // 1. Move and boundary bounce all active balls
+            for (let mut i: int32 = 0; i < 5; i++) {
+                let curr = this.balls[i]
+                curr.posX = curr.posX + curr.velX
+                curr.posY = curr.posY + curr.velY
+                curr.rot = curr.rot + 0.05
+
+                // Wall collisions (keeping within 800x600 boundaries)
+                if (curr.posX < 60.0) {
+                    curr.posX = 60.0
+                    curr.velX = -curr.velX
+                }
+                if (curr.posX > 740.0) {
+                    curr.posX = 740.0
+                    curr.velX = -curr.velX
+                }
+                if (curr.posY < 60.0) {
+                    curr.posY = 60.0
+                    curr.velY = -curr.velY
+                }
+                if (curr.posY > 540.0) {
+                    curr.posY = 540.0
+                    curr.velY = -curr.velY
+                }
+            }
+
+            // 2. Perform O(N^2) circle-to-circle collision checks elastically
+            for (let mut i: int32 = 0; i < 5; i++) {
+                let b1 = this.balls[i]
+                for (let mut j: int32 = i + 1; j < 5; j++) {
+                    let b2 = this.balls[j]
+                    dx: float32 = b2.posX - b1.posX
+                    dy: float32 = b2.posY - b1.posY
+                    
+                    // Collision check using squared distance (minDistSq = 56.0^2 = 3136.0)
+                    distSq: float32 = dx * dx + dy * dy
+                    if (distSq < 3136.0) {
+                        distVal: float64 = Math.sqrt(dx * dx + dy * dy)
+                        dist: float32 = distVal
+                        
+                        if (dist > 0.1) {
+                            // Normal vector joining centers
+                            nx: float32 = dx / dist
+                            ny: float32 = dy / dist
+                            
+                            // Instant transportation to prevent sticking
+                            overlap: float32 = 56.0 - dist
+                            pushX: float32 = nx * overlap * 0.5
+                            pushY: float32 = ny * overlap * 0.5
+                            
+                            b1.posX = b1.posX - pushX
+                            b1.posY = b1.posY - pushY
+                            b2.posX = b2.posX + pushX
+                            b2.posY = b2.posY + pushY
+                            
+                            // Invert speed along the direction of normal (elastic speed exchange)
+                            k1: float32 = b1.velX * nx + b1.velY * ny
+                            k2: float32 = b2.velX * nx + b2.velY * ny
+                            
+                            diff: float32 = k1 - k2
+                            
+                            b1.velX = b1.velX - nx * diff
+                            b1.velY = b1.velY - ny * diff
+                            b2.velX = b2.velX + nx * diff
+                            b2.velY = b2.velY + ny * diff
+                            
+                            IO.Console.Log("Ping! Collided two balls.")
+                        }
+                    }
+                }
+            }
+
+            // 3. Update all sprite positions and rotations
+            for (let mut i: int32 = 0; i < 5; i++) {
+                let sCurr = this.balls[i]
+                sCurr.sprite.setPosition(sCurr.posX, sCurr.posY)
+                sCurr.sprite.setRotation(sCurr.rot)
+            }
+
+            await Async.delay(0.016)
+        }
+    }
+}
+
+main: Main = new Main()

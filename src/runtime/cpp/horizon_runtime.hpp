@@ -15,6 +15,7 @@
 #include <map>
 #include <unordered_map>
 #include <vector>
+#include <deque>
 #include <queue>
 #include <random>
 #include <sstream>
@@ -37,13 +38,21 @@
 #include <future>
 #include <optional>
 #include <cstdint>
+#include <csignal>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <sys/ioctl.h>
 #ifdef __linux__
 #include <linux/videodev2.h>
+#include <ucontext.h>
 #endif
 #include <cmath>
+#include <stdexcept>
+#include <type_traits>
+#include <cctype>
+#include <cerrno>
+#include <limits>
+#include <string>
 
 #ifdef __APPLE__
 #import <AVFoundation/AVFoundation.h>
@@ -215,6 +224,185 @@ namespace Horizon {
             return result;
         }
 
+        template<typename Fn>
+        HorizonList<T> filter(Fn&& pred) const {
+            HorizonList<T> result;
+            for (const auto& el : *this) {
+                if (pred(el)) {
+                    result.push_back(el);
+                }
+            }
+            return result;
+        }
+
+        template<typename Fn>
+        auto map(Fn&& fn) const {
+            using R = std::decay_t<std::invoke_result_t<Fn, const T&>>;
+            HorizonList<R> result;
+            result.reserve(this->size());
+            for (const auto& el : *this) {
+                result.push_back(fn(el));
+            }
+            return result;
+        }
+
+        T sum() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            T acc{};
+            for (const auto& el : *this) {
+                acc = static_cast<T>(acc + el);
+            }
+            return acc;
+        }
+
+        T product() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->empty()) return T{};
+            T acc = T{1};
+            for (const auto& el : *this) {
+                acc = static_cast<T>(acc * el);
+            }
+            return acc;
+        }
+
+        T min() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->empty()) throw std::runtime_error("min() on empty list");
+            return *std::min_element(this->begin(), this->end());
+        }
+
+        T max() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->empty()) throw std::runtime_error("max() on empty list");
+            return *std::max_element(this->begin(), this->end());
+        }
+
+        int32_t argmin() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->empty()) throw std::runtime_error("argmin() on empty list");
+            auto it = std::min_element(this->begin(), this->end());
+            return static_cast<int32_t>(std::distance(this->begin(), it));
+        }
+
+        int32_t argmax() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->empty()) throw std::runtime_error("argmax() on empty list");
+            auto it = std::max_element(this->begin(), this->end());
+            return static_cast<int32_t>(std::distance(this->begin(), it));
+        }
+
+        double mean() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->empty()) return 0.0;
+            double acc = 0.0;
+            for (const auto& el : *this) {
+                acc += static_cast<double>(el);
+            }
+            return acc / static_cast<double>(this->size());
+        }
+
+        double quantile(double q) const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->empty()) throw std::runtime_error("quantile() on empty list");
+            if (!(q >= 0.0 && q <= 1.0)) throw std::runtime_error("quantile() q must be in [0.0, 1.0]");
+            std::vector<T> sorted(this->begin(), this->end());
+            std::sort(sorted.begin(), sorted.end());
+            const double pos = q * static_cast<double>(sorted.size() - 1);
+            const size_t lo = static_cast<size_t>(std::floor(pos));
+            const size_t hi = static_cast<size_t>(std::ceil(pos));
+            const double frac = pos - static_cast<double>(lo);
+            return static_cast<double>(sorted[lo]) * (1.0 - frac) + static_cast<double>(sorted[hi]) * frac;
+        }
+
+        double median() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            return quantile(0.5);
+        }
+
+        double variance() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->empty()) return 0.0;
+            const double m = mean();
+            double acc = 0.0;
+            for (const auto& el : *this) {
+                const double d = static_cast<double>(el) - m;
+                acc += d * d;
+            }
+            return acc / static_cast<double>(this->size());
+        }
+
+        double std() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            return std::sqrt(variance());
+        }
+
+        HorizonList<T> cumsum() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            HorizonList<T> result;
+            result.reserve(this->size());
+            T acc{};
+            for (const auto& el : *this) {
+                acc = static_cast<T>(acc + el);
+                result.push_back(acc);
+            }
+            return result;
+        }
+
+        double dot(const HorizonList<T>& other) const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (this->size() != other.size()) throw std::runtime_error("dot() size mismatch");
+            double acc = 0.0;
+            for (size_t i = 0; i < this->size(); ++i) {
+                acc += static_cast<double>((*this)[i]) * static_cast<double>(other[i]);
+            }
+            return acc;
+        }
+
+        double norm() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            return std::sqrt(dot(*this));
+        }
+
+        HorizonList<double> normalized() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            HorizonList<double> result;
+            result.reserve(this->size());
+            const double n = norm();
+            if (n == 0.0) {
+                result.assign(this->size(), 0.0);
+                return result;
+            }
+            for (const auto& el : *this) {
+                result.push_back(static_cast<double>(el) / n);
+            }
+            return result;
+        }
+
+        HorizonList<T> scale(double k) const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            HorizonList<T> result;
+            result.reserve(this->size());
+            for (const auto& el : *this) {
+                result.push_back(static_cast<T>(static_cast<double>(el) * k));
+            }
+            return result;
+        }
+
+        HorizonList<T> addScalar(double k) const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            HorizonList<T> result;
+            result.reserve(this->size());
+            for (const auto& el : *this) {
+                result.push_back(static_cast<T>(static_cast<double>(el) + k));
+            }
+            return result;
+        }
+
+        HorizonList<T> clamp(T lo, T hi) const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            HorizonList<T> result;
+            result.reserve(this->size());
+            for (const auto& el : *this) {
+                result.push_back(std::clamp(el, lo, hi));
+            }
+            return result;
+        }
+
+        HorizonList<T> abs() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            HorizonList<T> result;
+            result.reserve(this->size());
+            for (const auto& el : *this) {
+                if constexpr (std::is_signed_v<T>) {
+                    result.push_back(el < T{0} ? static_cast<T>(-el) : el);
+                } else {
+                    result.push_back(el);
+                }
+            }
+            return result;
+        }
+
         std::string toString() const {
             std::stringstream ss; ss << "[";
             for (size_t i = 0; i < this->size(); ++i) {
@@ -261,6 +449,12 @@ namespace Horizon {
             }
             inline double sqrt(double x) {
                 return std::sqrt(x);
+            }
+            inline double abs(double x) {
+                return std::abs(x);
+            }
+            inline double pow(double x, double y) {
+                return std::pow(x, y);
             }
 
             template<typename T>
@@ -466,45 +660,290 @@ namespace Horizon {
             std::string toString() const { return name; }
         };
 
+        struct State {
+            std::string name;
+            std::string path;
+            const State* parent_ptr = nullptr;
+            std::vector<const State*> child_ptrs;
+            std::vector<const State*> sibling_ptrs;
+
+            State() = default;
+            State(std::string n, std::string p, const State* par = nullptr)
+                : name(std::move(n)), path(std::move(p)), parent_ptr(par) {}
+
+            bool isEmpty() const { return path.empty(); }
+            State parent() const { return parent_ptr ? *parent_ptr : State{}; }
+            HorizonList<State> children() const {
+                HorizonList<State> res;
+                res.reserve(child_ptrs.size());
+                for (const auto* c : child_ptrs) if (c) res.push_back(*c);
+                return res;
+            }
+            HorizonList<State> siblings() const {
+                HorizonList<State> res;
+                res.reserve(sibling_ptrs.size());
+                for (const auto* s : sibling_ptrs) if (s) res.push_back(*s);
+                return res;
+            }
+            bool operator==(const State& other) const { return path == other.path; }
+            bool operator!=(const State& other) const { return path != other.path; }
+            bool operator==(const std::string& s) const { return path == s || name == s; }
+            bool operator!=(const std::string& s) const { return !(*this == s); }
+            std::string toString() const { return path.empty() ? std::string("<none>") : path; }
+        };
+
         class Exception : public std::exception {
-        protected:
-            std::string message;
         public:
-            Exception(std::string msg = "Horizon System Exception") : message(msg) {}
+            std::string message;
+            Exception(std::string msg = "Horizon System Exception") : message(std::move(msg)) {}
             virtual const char* what() const noexcept override { return message.c_str(); }
             std::string get_message() const { return message; }
+            std::string getMessage() const { return message; }
+            std::string toString() const { return message; }
             virtual void raise() const { throw *this; }
         };
 
         class RuntimeException : public Exception {
         public:
-            RuntimeException(std::string msg = "Runtime Error") : Exception(msg) {}
+            RuntimeException(std::string msg = "Runtime Error") : Exception(std::move(msg)) {}
             void raise() const override { throw *this; }
         };
 
         class ValueError : public Exception {
         public:
-            ValueError(std::string msg = "Value Error") : Exception(msg) {}
+            ValueError(std::string msg = "Value Error") : Exception(std::move(msg)) {}
             void raise() const override { throw *this; }
         };
 
+        class ValidationError : public ValueError {
+        public:
+            ValidationError(std::string msg = "Validation Error") : ValueError(std::move(msg)) {}
+            void raise() const override { throw *this; }
+        };
+
+        class ParseError : public ValueError {
+        public:
+            ParseError(std::string msg = "Parse Error") : ValueError(std::move(msg)) {}
+            void raise() const override { throw *this; }
+        };
+
+        class KilledException : public Exception {
+        public:
+            KilledException(std::string msg = "Process interrupted (SIGINT)") : Exception(std::move(msg)) {}
+            void raise() const override { throw *this; }
+        };
+
+        namespace String {
+            inline std::string trim(const std::string& s) {
+                size_t start = 0;
+                while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+                    ++start;
+                }
+                size_t end = s.size();
+                while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+                    --end;
+                }
+                return s.substr(start, end - start);
+            }
+
+            inline std::string toLower(const std::string& s) {
+                std::string res = s;
+                for (char& c : res) {
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+                return res;
+            }
+
+            inline std::string toUpper(const std::string& s) {
+                std::string res = s;
+                for (char& c : res) {
+                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                }
+                return res;
+            }
+
+            namespace _detail {
+                template<typename T>
+                inline T parseSignedInt(const std::string& s, const char* typeName) {
+                    std::string trimmed = trim(s);
+                    if (trimmed.empty()) {
+                        throw ParseError(std::string("Invalid ") + typeName + ": '" + s + "'");
+                    }
+                    char* endptr = nullptr;
+                    errno = 0;
+                    long long val = std::strtoll(trimmed.c_str(), &endptr, 10);
+                    if (errno == ERANGE || endptr == trimmed.c_str() || static_cast<size_t>(endptr - trimmed.c_str()) != trimmed.size()) {
+                        throw ParseError(std::string("Invalid ") + typeName + ": '" + s + "'");
+                    }
+                    if (val < static_cast<long long>(std::numeric_limits<T>::min()) ||
+                        val > static_cast<long long>(std::numeric_limits<T>::max())) {
+                        throw ParseError(std::string("Invalid ") + typeName + " (out of range): '" + s + "'");
+                    }
+                    return static_cast<T>(val);
+                }
+
+                template<typename T>
+                inline T parseUnsignedInt(const std::string& s, const char* typeName) {
+                    std::string trimmed = trim(s);
+                    if (trimmed.empty() || trimmed[0] == '-') {
+                        throw ParseError(std::string("Invalid ") + typeName + ": '" + s + "'");
+                    }
+                    char* endptr = nullptr;
+                    errno = 0;
+                    unsigned long long val = std::strtoull(trimmed.c_str(), &endptr, 10);
+                    if (errno == ERANGE || endptr == trimmed.c_str() || static_cast<size_t>(endptr - trimmed.c_str()) != trimmed.size()) {
+                        throw ParseError(std::string("Invalid ") + typeName + ": '" + s + "'");
+                    }
+                    if (val > static_cast<unsigned long long>(std::numeric_limits<T>::max())) {
+                        throw ParseError(std::string("Invalid ") + typeName + " (out of range): '" + s + "'");
+                    }
+                    return static_cast<T>(val);
+                }
+            }
+
+            inline int8_t parseInt8(const std::string& s) { return _detail::parseSignedInt<int8_t>(s, "int8"); }
+            inline int16_t parseInt16(const std::string& s) { return _detail::parseSignedInt<int16_t>(s, "int16"); }
+            inline int32_t parseInt32(const std::string& s) { return _detail::parseSignedInt<int32_t>(s, "int32"); }
+            inline int64_t parseInt64(const std::string& s) { return _detail::parseSignedInt<int64_t>(s, "int64"); }
+
+            inline uint8_t parseUint8(const std::string& s) { return _detail::parseUnsignedInt<uint8_t>(s, "uint8"); }
+            inline uint16_t parseUint16(const std::string& s) { return _detail::parseUnsignedInt<uint16_t>(s, "uint16"); }
+            inline uint32_t parseUint32(const std::string& s) { return _detail::parseUnsignedInt<uint32_t>(s, "uint32"); }
+            inline uint64_t parseUint64(const std::string& s) { return _detail::parseUnsignedInt<uint64_t>(s, "uint64"); }
+
+            inline float parseFloat32(const std::string& s) {
+                std::string trimmed = trim(s);
+                if (trimmed.empty()) {
+                    throw ParseError("Invalid float32: '" + s + "'");
+                }
+                char* endptr = nullptr;
+                errno = 0;
+                float val = std::strtof(trimmed.c_str(), &endptr);
+                if (errno == ERANGE || endptr == trimmed.c_str() || static_cast<size_t>(endptr - trimmed.c_str()) != trimmed.size()) {
+                    throw ParseError("Invalid float32: '" + s + "'");
+                }
+                return val;
+            }
+
+            inline double parseFloat64(const std::string& s) {
+                std::string trimmed = trim(s);
+                if (trimmed.empty()) {
+                    throw ParseError("Invalid float64: '" + s + "'");
+                }
+                char* endptr = nullptr;
+                errno = 0;
+                double val = std::strtod(trimmed.c_str(), &endptr);
+                if (errno == ERANGE || endptr == trimmed.c_str() || static_cast<size_t>(endptr - trimmed.c_str()) != trimmed.size()) {
+                    throw ParseError("Invalid float64: '" + s + "'");
+                }
+                return val;
+            }
+
+            inline bool parseBool(const std::string& s) {
+                std::string lower = toLower(trim(s));
+                if (lower == "true" || lower == "1") return true;
+                if (lower == "false" || lower == "0") return false;
+                throw ParseError("Invalid bool: '" + s + "'");
+            }
+        }
+
+        inline std::atomic<bool> g_sigint_received{false};
+        inline void _horizon_sigint_handler(int) {
+            if (g_sigint_received.exchange(true, std::memory_order_acq_rel)) {
+                std::_Exit(130);
+            }
+        }
+        inline void install_signal_handlers() {
+            std::signal(SIGINT, _horizon_sigint_handler);
+        }
+
         class NetworkException : public Exception {
         public:
-            NetworkException(std::string msg = "Network Error") : Exception(msg) {}
+            NetworkException(std::string msg = "Network Error") : Exception(std::move(msg)) {}
+            void raise() const override { throw *this; }
+        };
+
+        class PermissionException : public NetworkException {
+        public:
+            PermissionException(std::string msg = "Permission Denied") : NetworkException(std::move(msg)) {}
+            void raise() const override { throw *this; }
+        };
+
+        class RpcTimeoutException : public NetworkException {
+        public:
+            RpcTimeoutException(std::string msg = "RPC Request Timed Out") : NetworkException(std::move(msg)) {}
+            void raise() const override { throw *this; }
+        };
+
+        class BrokerUnavailableException : public NetworkException {
+        public:
+            BrokerUnavailableException(std::string msg = "Message broker is not running (/tmp/horizon_broker.sock unreachable)") : NetworkException(std::move(msg)) {}
+            void raise() const override { throw *this; }
+        };
+
+        class TargetOfflineException : public NetworkException {
+        public:
+            TargetOfflineException(std::string msg = "Target app is offline or not in a shared broadcastGroup") : NetworkException(std::move(msg)) {}
             void raise() const override { throw *this; }
         };
 
         class NullReferenceException : public Exception {
         public:
-            NullReferenceException(std::string msg = "Null Reference Access") : Exception(msg) {}
+            NullReferenceException(std::string msg = "Null Reference Access") : Exception(std::move(msg)) {}
             void raise() const override { throw *this; }
         };
 
         class ArithmeticException : public Exception {
         public:
-            ArithmeticException(std::string msg = "Arithmetic Error") : Exception(msg) {}
+            ArithmeticException(std::string msg = "Arithmetic Error") : Exception(std::move(msg)) {}
             void raise() const override { throw *this; }
         };
+
+        struct ScopeGuard {
+            std::function<void()> fn;
+            explicit ScopeGuard(std::function<void()> f) : fn(std::move(f)) {}
+            ScopeGuard(const ScopeGuard&) = delete;
+            ScopeGuard& operator=(const ScopeGuard&) = delete;
+            ~ScopeGuard() { if (fn) fn(); }
+        };
+
+        template<typename A, typename B>
+        inline auto checked_div(A a, B b) {
+            if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
+                if (b == 0) throw ArithmeticException("Division by zero");
+            }
+            return a / b;
+        }
+
+        template<typename IndexType, typename BodyFn>
+        inline void parallel_for_range(IndexType start, IndexType end, bool inclusive, BodyFn&& body) {
+            long long s = static_cast<long long>(start);
+            long long e = static_cast<long long>(end) + (inclusive ? 1LL : 0LL);
+            long long total = e - s;
+            if (total <= 0) return;
+            unsigned int hw = std::thread::hardware_concurrency();
+            if (hw == 0) hw = 4;
+            long long numWorkers = std::min<long long>(total, static_cast<long long>(hw));
+            if (numWorkers <= 1) {
+                for (long long i = s; i < e; ++i) body(static_cast<IndexType>(i));
+                return;
+            }
+            std::atomic<long long> nextIdx{s};
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<size_t>(numWorkers));
+            for (long long w = 0; w < numWorkers; ++w) {
+                workers.emplace_back([&]() {
+                    while (true) {
+                        long long idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                        if (idx >= e) break;
+                        body(static_cast<IndexType>(idx));
+                    }
+                });
+            }
+            for (auto& t : workers) {
+                if (t.joinable()) t.join();
+            }
+        }
 
         class ExceptionEngine {
         public:
@@ -531,14 +970,19 @@ namespace Horizon {
                     for (size_t i = 0; i < handlers.size(); ++i) {
                         std::string targetType = typeNames[i];
                         bool match = false;
-                        
+
                         if (targetType == "Exception") match = true;
                         else if (targetType == "RuntimeException" && dynamic_cast<const RuntimeException*>(&e)) match = true;
                         else if (targetType == "ValueError" && dynamic_cast<const ValueError*>(&e)) match = true;
+                        else if (targetType == "ValidationError" && dynamic_cast<const ValidationError*>(&e)) match = true;
+                        else if (targetType == "ParseError" && dynamic_cast<const ParseError*>(&e)) match = true;
+                        else if (targetType == "KilledException" && dynamic_cast<const KilledException*>(&e)) match = true;
+                        else if (targetType == "PermissionException" && dynamic_cast<const PermissionException*>(&e)) match = true;
+                        else if (targetType == "RpcTimeoutException" && dynamic_cast<const RpcTimeoutException*>(&e)) match = true;
                         else if (targetType == "NetworkException" && dynamic_cast<const NetworkException*>(&e)) match = true;
                         else if (targetType == "NullReferenceException" && dynamic_cast<const NullReferenceException*>(&e)) match = true;
                         else if (targetType == "ArithmeticException" && dynamic_cast<const ArithmeticException*>(&e)) match = true;
-                        
+
                         if (match) {
                             handlers[i](e);
                             handled = true;
@@ -560,11 +1004,17 @@ namespace Horizon {
 
         inline thread_local std::atomic<bool>* current_abort_flag = nullptr;
 
-
         template<typename T>
         inline T* check_null(T* ptr, const std::string& memberName) {
             if (!ptr) __horizon_exception_engine.raise(NullReferenceException("Accessing member '" + memberName + "' of null"));
             return ptr;
+        }
+
+        inline size_t wrap_index(int64_t idx, size_t len) {
+            if (len == 0) return 0;
+            int64_t n = static_cast<int64_t>(len);
+            int64_t r = idx % n;
+            return static_cast<size_t>(r < 0 ? r + n : r);
         }
 
         class UUID {
@@ -588,7 +1038,11 @@ namespace Horizon {
             std::atomic<bool> is_interrupted{false};
             std::mutex mtx;
             std::condition_variable cv;
-            void interrupt_all() { is_interrupted = true; cv.notify_all(); }
+            void interrupt_all() {
+                std::lock_guard<std::mutex> lock(mtx);
+                is_interrupted = true;
+                cv.notify_all();
+            }
             void reset() { is_interrupted = false; }
         };
 
@@ -597,10 +1051,43 @@ namespace Horizon {
             const char* what() const noexcept override { return "StateChange"; }
         };
 
+#ifdef __linux__
+        struct FiberTask;
+        inline thread_local FiberTask* current_fiber = nullptr;
+        inline void fiber_yield_until(
+            std::chrono::steady_clock::time_point wake_at,
+            const std::atomic<bool>* killed_flag,
+            const std::string* req_state);
+#endif
+        inline void fiber_yield_once(
+            const std::atomic<bool>* killed_flag = nullptr,
+            const std::string* req_state = nullptr);
+
         template<typename T, typename U, typename S>
         auto await_future(std::future<T>& f, U* unit, const S& requested_state) {
             if constexpr (std::is_void_v<T>) {
+#ifdef __linux__
+                if (current_fiber) {
+                    while (f.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+                        if (g_sigint_received.load(std::memory_order_acquire)) {
+                            throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                        }
+                        if (unit->_is_killed || !requested_state.empty()) {
+                            throw StateChangeException();
+                        }
+                        fiber_yield_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(2), &unit->_is_killed, &requested_state);
+                    }
+                    f.get();
+                    if (unit->_is_killed || !requested_state.empty()) {
+                        throw StateChangeException();
+                    }
+                    return;
+                }
+#endif
                 while (f.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+                    if (g_sigint_received.load(std::memory_order_acquire)) {
+                        throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                    }
                     if (unit->_is_killed || !requested_state.empty()) {
                         throw StateChangeException();
                     }
@@ -610,7 +1097,28 @@ namespace Horizon {
                     throw StateChangeException();
                 }
             } else {
+#ifdef __linux__
+                if (current_fiber) {
+                    while (f.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+                        if (g_sigint_received.load(std::memory_order_acquire)) {
+                            throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                        }
+                        if (unit->_is_killed || !requested_state.empty()) {
+                            throw StateChangeException();
+                        }
+                        fiber_yield_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(2), &unit->_is_killed, &requested_state);
+                    }
+                    T res = f.get();
+                    if (unit->_is_killed || !requested_state.empty()) {
+                        throw StateChangeException();
+                    }
+                    return res;
+                }
+#endif
                 while (f.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+                    if (g_sigint_received.load(std::memory_order_acquire)) {
+                        throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                    }
                     if (unit->_is_killed || !requested_state.empty()) {
                         throw StateChangeException();
                     }
@@ -633,7 +1141,8 @@ namespace Horizon {
                 float seconds; 
                 operator std::future<void>() const;
                 void get() const {
-                    auto end = std::chrono::steady_clock::now() + std::chrono::duration<float>(seconds);
+                    auto delta = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(seconds));
+                    auto end = std::chrono::steady_clock::now() + delta;
                     while (std::chrono::steady_clock::now() < end) {
                         if (current_abort_flag && current_abort_flag->load()) return;
                         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -653,16 +1162,37 @@ namespace Horizon {
         template<typename U, typename S>
         void await_future(Async::DelayFuture f, U* unit, const S& requested_state) {
             auto start = std::chrono::steady_clock::now();
-            auto end = start + std::chrono::duration<float>(f.seconds);
+            auto delta = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(f.seconds));
+            auto end = start + delta;
+#ifdef __linux__
+            if (current_fiber) {
+                while (std::chrono::steady_clock::now() < end) {
+                    if (g_sigint_received.load(std::memory_order_acquire)) {
+                        throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                    }
+                    if (unit->_is_killed || !requested_state.empty() || (current_abort_flag && current_abort_flag->load())) {
+                        throw StateChangeException();
+                    }
+                    fiber_yield_until(end, &unit->_is_killed, &requested_state);
+                }
+                if (unit->_is_killed || !requested_state.empty()) {
+                    throw StateChangeException();
+                }
+                return;
+            }
+#endif
             auto& ctx = unit->_interrupt_ctx;
             std::unique_lock<std::mutex> lock(ctx.mtx);
             while (std::chrono::steady_clock::now() < end) {
+                if (g_sigint_received.load(std::memory_order_acquire)) {
+                    throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                }
                 if (unit->_is_killed || !requested_state.empty() || (current_abort_flag && current_abort_flag->load())) {
                     throw StateChangeException();
                 }
                 auto now = std::chrono::steady_clock::now();
                 if (now >= end) break;
-                ctx.cv.wait_until(lock, end);
+                ctx.cv.wait_until(lock, std::min(end, now + std::chrono::milliseconds(50)));
             }
             if (unit->_is_killed || !requested_state.empty()) {
                 throw StateChangeException();
@@ -871,19 +1401,58 @@ namespace Horizon {
                 std::vector<std::string> groups;
             };
 
-            struct GroupMatcher {
-                static bool match(const std::string& pattern, const std::string& group) {
-                    if (pattern == "*" || group == "*") return true;
-                    if (pattern.back() == '*') {
-                        std::string prefix = pattern.substr(0, pattern.size() - 1);
-                        return group.compare(0, prefix.size(), prefix) == 0;
+            inline std::vector<std::string> splitCsvGroups(const std::string& csv) {
+                std::vector<std::string> res;
+                std::stringstream ss(csv);
+                std::string g;
+                while (std::getline(ss, g, ',')) {
+                    if (!g.empty()) res.push_back(g);
+                }
+                return res;
+            }
+
+            inline std::string joinCsvGroups(const std::vector<std::string>& groups) {
+                std::string gs;
+                for (size_t i = 0; i < groups.size(); ++i) {
+                    gs += groups[i] + (i + 1 == groups.size() ? "" : ",");
+                }
+                return gs;
+            }
+
+            inline std::vector<std::string> unpackRpcArgs(const std::string& payload) {
+                std::vector<std::string> args;
+                if (payload.empty()) return args;
+                size_t start = 0;
+                while (true) {
+                    size_t pos = payload.find('\x1F', start);
+                    if (pos == std::string::npos) {
+                        args.push_back(payload.substr(start));
+                        break;
                     }
-                    return pattern == group;
+                    args.push_back(payload.substr(start, pos - start));
+                    start = pos + 1;
+                }
+                return args;
+            }
+
+            struct GroupMatcher {
+                static bool match(const std::string& a, const std::string& b) {
+                    if (a.empty() || b.empty()) return false;
+                    if (a == "*" || b == "*") return true;
+                    if (a.back() == '*') {
+                        std::string prefix = a.substr(0, a.size() - 1);
+                        if (b.compare(0, prefix.size(), prefix) == 0) return true;
+                    }
+                    if (b.back() == '*') {
+                        std::string prefix = b.substr(0, b.size() - 1);
+                        if (a.compare(0, prefix.size(), prefix) == 0) return true;
+                    }
+                    return a == b;
                 }
 
-                static bool matchAny(const std::vector<std::string>& patterns, const std::vector<std::string>& groups) {
-                    for (auto& p : patterns) {
-                        for (auto& g : groups) {
+                static bool matchAny(const std::vector<std::string>& g1, const std::vector<std::string>& g2) {
+                    for (const auto& p : g1) {
+                        for (const auto& g : g2) {
                             if (match(p, g)) return true;
                         }
                     }
@@ -899,9 +1468,14 @@ namespace Horizon {
                 std::string uuid; std::string unitName; std::string appId;
                 std::atomic<bool> _is_killed{false};
                 bool _is_singleton = false;
+                int _event_loop_idx = -1;
                 Horizon::System::InterruptContext _interrupt_ctx;
                 std::vector<std::thread> _threads;
                 std::mutex _threads_mtx;
+#ifdef __linux__
+                std::vector<std::shared_ptr<Horizon::System::FiberTask>> _fibers;
+                std::mutex _fibers_mtx;
+#endif
 
                 BaseUnit(std::string name) : unitName(name) { uuid = UUID::generate(); }
                 virtual ~BaseUnit() { kill(); }
@@ -909,20 +1483,20 @@ namespace Horizon {
 
                 static BaseUnit* current() { return current_unit; }
 
-                void wait() {
-                    while (true) {
-                        std::thread t;
-                        {
-                            std::lock_guard<std::mutex> lock(_threads_mtx);
-                            auto it = std::find_if(_threads.begin(), _threads.end(), [](auto& thread){ return thread.joinable(); });
-                            if (it == _threads.end()) break;
-                            t = std::move(*it);
-                            _threads.erase(it);
-                        }
-                        if (t.joinable()) t.join();
-                    }
-                }
+                inline void wait();
                 void kill();
+
+                std::future<void> waitUntilKilled() {
+                    return std::async(std::launch::async, [this]() {
+                        std::unique_lock<std::mutex> lock(_interrupt_ctx.mtx);
+                        while (!_is_killed.load() && !Horizon::System::g_sigint_received.load(std::memory_order_acquire)) {
+                            _interrupt_ctx.cv.wait_for(lock, std::chrono::milliseconds(50));
+                        }
+                        if (Horizon::System::g_sigint_received.load(std::memory_order_acquire)) {
+                            throw Horizon::System::KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                        }
+                    });
+                }
 
                 virtual void dispatchNotify(const std::string& method, const std::string& payload) = 0;
                 virtual std::string dispatchRequest(const std::string& method, const std::string& payload) { return ""; }
@@ -944,42 +1518,22 @@ namespace Horizon {
                 void unregisterInstance(BaseUnit* u) { std::lock_guard<std::mutex> lock(mtx); instances.erase(u->uuid); }
             };
 
-            // ─── Transport Interface ─────────────────────────────────────────
-            // Abstract interface for message-passing backends.
-            // Swappable backend (UDP Multicast vs Secure Local Broker).
-
-            class DiscoveryManager; // forward declaration
+            class DiscoveryManager;
 
             class Transport {
             public:
                 virtual ~Transport() = default;
-
-                // Initialize the transport with a back-pointer to the DiscoveryManager
-                // that owns the shared state (appId, groups, remoteApps).
                 virtual void init(DiscoveryManager* dm) = 0;
-
-                // Shut down the transport (stop threads, close sockets, etc.)
                 virtual void shutdown() = 0;
-
-                // Send a broadcast message to all compatible apps on the network.
+                virtual bool isConnected() const { return false; }
                 virtual void broadcast(const std::string& unitType, const std::string& method,
                                       const std::string& payload, const std::string& group = "") = 0;
-
-                // Send a direct message to a specific app.
                 virtual void sendNotify(const std::string& targetAppId, const std::string& method,
                                        const std::string& payload, const std::string& group = "") = 0;
-
-                // Send an RPC request.
                 virtual void sendRequest(const std::string& reqId, const std::string& targetAppId, const std::string& method,
                                          const std::string& payload, const std::string& group = "") = 0;
-
-                // Notify transport that dynamic groups have changed (e.g. CLI attach).
                 virtual void updateGroups() = 0;
             };
-
-            // ─── MulticastTransport ──────────────────────────────────────────
-            // UDP multicast transport (the original DiscoveryManager I/O logic).
-            // Reads/writes shared state via a back-pointer to DiscoveryManager.
 
             class MulticastTransport : public Transport {
                 DiscoveryManager* _dm = nullptr;
@@ -991,6 +1545,7 @@ namespace Horizon {
             public:
                 void init(DiscoveryManager* dm) override;
                 void shutdown() override;
+                bool isConnected() const override { return active.load() && sock >= 0; }
 
                 void broadcast(const std::string& unitType, const std::string& method,
                               const std::string& payload, const std::string& group = "") override;
@@ -1007,19 +1562,17 @@ namespace Horizon {
                 void handlePacket(const std::string& pkt);
             };
 
-            // ─── BrokerTransport ─────────────────────────────────────────────
-            // Secure Local Broker client (Unix Domain Sockets).
-            // Connects to /tmp/horizon_broker.sock. If broker is missing, logs warning and disables communication.
-
             class BrokerTransport : public Transport {
                 DiscoveryManager* _dm = nullptr;
                 int sock = -1;
+                std::mutex sendMtx;
                 std::thread listenThread;
                 std::atomic<bool> active{false};
 
             public:
                 void init(DiscoveryManager* dm) override;
                 void shutdown() override;
+                bool isConnected() const override { return active.load() && sock >= 0; }
 
                 void broadcast(const std::string& unitType, const std::string& method,
                               const std::string& payload, const std::string& group = "") override;
@@ -1057,6 +1610,10 @@ namespace Horizon {
                     if (_transport) _transport->shutdown();
                 }
 
+                bool isBrokerConnected() const {
+                    return _transport && _transport->isConnected();
+                }
+
                 void attachGroup(const std::string& g) {
                     {
                         std::lock_guard<std::mutex> lock(mtx);
@@ -1072,6 +1629,20 @@ namespace Horizon {
                 }
 
                 void broadcast(const std::string& unitType, const std::string& method, const std::string& payload, const std::string& group = "") {
+                    // Also dispatch to matching local instances in this process (excluding nothing so local pub/sub works too)
+                    std::vector<BaseUnit*> localTargets;
+                    {
+                        auto& reg = Registry::get();
+                        std::lock_guard<std::mutex> regLock(reg.mtx);
+                        for (auto& [uuid, bu] : reg.instances) {
+                            if (bu && bu->unitName == unitType) {
+                                localTargets.push_back(bu);
+                            }
+                        }
+                    }
+                    for (auto* bu : localTargets) {
+                        bu->dispatchNotify(method, payload);
+                    }
                     _transport->broadcast(unitType, method, payload, group);
                 }
 
@@ -1096,7 +1667,7 @@ namespace Horizon {
             class RemoteLocator : public BaseUnit {
             public:
                 std::string targetAppId;
-                RemoteLocator(std::string appId) : BaseUnit("RemoteLocator"), targetAppId(appId) {}
+                RemoteLocator(std::string appId) : BaseUnit("RemoteLocator"), targetAppId(std::move(appId)) {}
                 void dispatchNotify(const std::string& method, const std::string& payload) override {
                     DiscoveryManager::get().sendNotify(targetAppId, method, payload);
                 }
@@ -1106,22 +1677,28 @@ namespace Horizon {
             class Node {
             public:
                 static Node& get() { static Node inst; return inst; }
-                BaseUnit* findInstances(const std::string& appId) { 
+                BaseUnit* findInstances(const std::string& queryId) {
                     auto& dm = DiscoveryManager::get();
                     std::lock_guard<std::mutex> lock(dm.mtx);
 
-                    // Check if local
-                    if (dm.localAppId == appId) {
+                    // Check if local app (supports "com.app" or "com.app.UnitName")
+                    if (dm.localAppId == queryId || queryId.rfind(dm.localAppId + ".", 0) == 0) {
+                        std::string wantedUnit = (queryId.size() > dm.localAppId.size() + 1)
+                            ? queryId.substr(dm.localAppId.size() + 1)
+                            : "";
                         auto& reg = Registry::get();
                         std::lock_guard<std::mutex> rlock(reg.mtx);
-                        if (!reg.instances.empty()) return reg.instances.begin()->second;
+                        for (auto& [uuid, bu] : reg.instances) {
+                            if (!bu || bu->unitName == "__HorizonEntry" || bu->unitName == "RemoteLocator") continue;
+                            if (wantedUnit.empty() || bu->unitName == wantedUnit) return bu;
+                        }
                     }
 
-                    // Check remote apps for compatibility
+                    // Check remote apps for broadcastGroups permission compatibility
                     for (auto& [uuid, remote] : dm.remoteApps) {
-                        if (remote.id == appId) {
+                        if (remote.id == queryId || queryId.rfind(remote.id + ".", 0) == 0) {
                             if (GroupMatcher::matchAny(dm.attachedGroups, remote.groups)) {
-                                return new RemoteLocator(appId);
+                                return new RemoteLocator(remote.id);
                             }
                         }
                     }
@@ -1129,51 +1706,54 @@ namespace Horizon {
                 }
             };
 
-            class NullTargetRPC : public std::runtime_error {
+            class NullTargetRPC : public Horizon::System::TargetOfflineException {
             public:
-                NullTargetRPC() : std::runtime_error("NullTargetRPC: No target found for RPC call.") {}
+                NullTargetRPC(std::string msg = "NullTargetRPC: No permitted or online target found for RPC call.")
+                    : Horizon::System::TargetOfflineException(std::move(msg)) {}
+                void raise() const override { throw *this; }
             };
 
-            class MultipleTargetRPC : public std::runtime_error {
+            class MultipleTargetRPC : public Horizon::System::NetworkException {
             public:
-                MultipleTargetRPC() : std::runtime_error("MultipleTargetRPC: Multiple target instances found for RPC call.") {}
+                MultipleTargetRPC()
+                    : Horizon::System::NetworkException("MultipleTargetRPC: Multiple target instances found for RPC call.") {}
+                void raise() const override { throw *this; }
             };
 
-            inline std::string checkRpcTarget(BaseUnit* target) {
+            inline std::string checkRpcTarget(BaseUnit* target, BaseUnit*& outLocalUnit) {
+                outLocalUnit = nullptr;
+                auto& dm = DiscoveryManager::get();
                 if (!target) {
+                    if (!dm.isBrokerConnected()) {
+                        throw Horizon::System::BrokerUnavailableException();
+                    }
                     throw NullTargetRPC();
                 }
-                std::string targetAppId = "";
                 auto* remote = dynamic_cast<RemoteLocator*>(target);
-                if (remote) {
-                    targetAppId = remote->getTargetAppId();
-                } else {
-                    targetAppId = target->appId;
+                if (!remote) {
+                    outLocalUnit = target;
+                    return target->appId.empty() ? dm.localAppId : target->appId;
                 }
+                if (!dm.isBrokerConnected()) {
+                    throw Horizon::System::BrokerUnavailableException();
+                }
+                std::string targetAppId = remote->getTargetAppId();
                 if (targetAppId.empty()) {
                     throw NullTargetRPC();
                 }
-                auto& dm = DiscoveryManager::get();
                 std::lock_guard<std::mutex> lock(dm.mtx);
                 int count = 0;
-                if (dm.localAppId == targetAppId) {
-                    auto& reg = Registry::get();
-                    std::lock_guard<std::mutex> regLock(reg.mtx);
-                    for (auto& [uuid, bu] : reg.instances) {
-                        if (bu && bu->appId == targetAppId) {
-                            count++;
-                        }
-                    }
-                }
                 for (auto& [uuid, remoteApp] : dm.remoteApps) {
                     if (remoteApp.id == targetAppId) {
                         if (GroupMatcher::matchAny(dm.attachedGroups, remoteApp.groups)) {
                             count++;
+                        } else {
+                            throw Horizon::System::PermissionException("Caller lacks broadcastGroups permission to call '" + targetAppId + "'");
                         }
                     }
                 }
                 if (count == 0) {
-                    throw NullTargetRPC();
+                    throw NullTargetRPC("Remote target '" + targetAppId + "' is offline or not in a shared broadcastGroup.");
                 }
                 if (count > 1) {
                     throw MultipleTargetRPC();
@@ -1183,53 +1763,51 @@ namespace Horizon {
 
             template<typename ReturnType>
             inline std::future<ReturnType> makeRpcRequest(BaseUnit* target, const std::string& method, const std::string& payload) {
-                std::string targetAppId = checkRpcTarget(target);
-                auto& dm = DiscoveryManager::get();
-                bool isLocal = false;
-                BaseUnit* localUnit = nullptr;
-                {
-                    std::lock_guard<std::mutex> lock(dm.mtx);
-                    if (dm.localAppId == targetAppId) {
-                        auto& reg = Registry::get();
-                        std::lock_guard<std::mutex> regLock(reg.mtx);
-                        for (auto& [uuid, bu] : reg.instances) {
-                            if (bu && bu->appId == targetAppId) {
-                                localUnit = bu;
-                                isLocal = true;
-                                break;
-                            }
+                return std::async(std::launch::async, [target, method, payload]() -> ReturnType {
+                    BaseUnit* localUnit = nullptr;
+                    std::string targetAppId = checkRpcTarget(target, localUnit);
+
+                    auto parseResponse = [&](const std::string& resStr) -> ReturnType {
+                        if (resStr.rfind("\x01" "ERR:PermissionDenied", 0) == 0) {
+                            throw Horizon::System::PermissionException(resStr.substr(5));
                         }
-                    }
-                }
-                auto promise = std::make_shared<std::promise<ReturnType>>();
-                if (isLocal && localUnit) {
-                    std::thread([promise, localUnit, method, payload]() {
-                        try {
-                            std::string resStr = localUnit->dispatchRequest(method, payload);
-                            promise->set_value(Horizon::horizon_from_string<ReturnType>(resStr));
-                        } catch (...) {
-                            promise->set_exception(std::current_exception());
+                        if (resStr.rfind("\x01" "ERR:", 0) == 0) {
+                            throw Horizon::System::NetworkException(resStr.substr(5));
                         }
-                    }).detach();
-                    return promise->get_future();
-                }
-                std::string reqId = "RPC_" + UUID::generate();
-                auto strPromise = std::make_shared<std::promise<std::string>>();
-                {
-                    std::lock_guard<std::mutex> lock(dm.rpcMtx);
-                    dm.pendingRpcs[reqId] = strPromise;
-                }
-                dm.sendRequest(reqId, targetAppId, method, payload);
-                auto strFuture = strPromise->get_future();
-                std::thread([promise, strFuture = std::move(strFuture)]() mutable {
-                    try {
-                        std::string resStr = strFuture.get();
-                        promise->set_value(Horizon::horizon_from_string<ReturnType>(resStr));
-                    } catch (...) {
-                        promise->set_exception(std::current_exception());
+                        if (resStr.empty()) {
+                            throw Horizon::System::NetworkException("Remote method '" + method + "' is not exposed with '+' or failed.");
+                        }
+                        std::string body = (resStr.rfind("\x01" "OK:", 0) == 0) ? resStr.substr(4) : resStr;
+                        if constexpr (std::is_void_v<ReturnType> || std::is_same_v<ReturnType, Horizon::System::Signal>) {
+                            return ReturnType{};
+                        } else {
+                            return Horizon::horizon_from_string<ReturnType>(body);
+                        }
+                    };
+
+                    if (localUnit) {
+                        std::string resStr = localUnit->dispatchRequest(method, payload);
+                        return parseResponse(resStr);
                     }
-                }).detach();
-                return promise->get_future();
+
+                    auto& dm = DiscoveryManager::get();
+                    std::string reqId = "RPC_" + UUID::generate();
+                    auto strPromise = std::make_shared<std::promise<std::string>>();
+                    {
+                        std::lock_guard<std::mutex> lock(dm.rpcMtx);
+                        dm.pendingRpcs[reqId] = strPromise;
+                    }
+                    dm.sendRequest(reqId, targetAppId, method, payload);
+                    auto strFuture = strPromise->get_future();
+                    if (strFuture.wait_for(std::chrono::milliseconds(2500)) != std::future_status::ready) {
+                        {
+                            std::lock_guard<std::mutex> lock(dm.rpcMtx);
+                            dm.pendingRpcs.erase(reqId);
+                        }
+                        throw Horizon::System::RpcTimeoutException("RPC call to '" + targetAppId + "." + method + "' timed out.");
+                    }
+                    return parseResponse(strFuture.get());
+                });
             }
 
             inline void MulticastTransport::init(DiscoveryManager* dm) {
@@ -1276,11 +1854,9 @@ namespace Horizon {
                 std::string targetGroup = group;
                 if (targetGroup.empty()) {
                     std::lock_guard<std::mutex> lock(_dm->mtx);
-                    targetGroup = "*";
-                    for (auto& g : _dm->attachedGroups) {
-                        if (g != "*") { targetGroup = g; break; }
-                    }
+                    targetGroup = joinCsvGroups(_dm->attachedGroups);
                 }
+                if (targetGroup.empty()) return;
                 std::string msg = "MSG\v" + unitType + "\v" + method + "\v" + payload + "\v" + targetGroup;
                 sendPacket(msg);
             }
@@ -1290,11 +1866,9 @@ namespace Horizon {
                 std::string targetGroup = group;
                 if (targetGroup.empty()) {
                     std::lock_guard<std::mutex> lock(_dm->mtx);
-                    targetGroup = "*";
-                    for (auto& g : _dm->attachedGroups) {
-                        if (g != "*") { targetGroup = g; break; }
-                    }
+                    targetGroup = joinCsvGroups(_dm->attachedGroups);
                 }
+                if (targetGroup.empty()) return;
                 std::string msg = "DIRECT\v" + targetAppId + "\v" + method + "\v" + payload + "\v" + targetGroup;
                 sendPacket(msg);
             }
@@ -1309,12 +1883,10 @@ namespace Horizon {
 
             inline void MulticastTransport::heartbeatLoop() {
                 while (active) {
-                    std::string gs = "";
+                    std::string gs;
                     {
                         std::lock_guard<std::mutex> lock(_dm->mtx);
-                        for (size_t i = 0; i < _dm->attachedGroups.size(); ++i) {
-                            gs += _dm->attachedGroups[i] + (i == _dm->attachedGroups.size() - 1 ? "" : ",");
-                        }
+                        gs = joinCsvGroups(_dm->attachedGroups);
                     }
                     std::string pkt = "HEART\v" + _dm->localUuid + "\v" + _dm->localAppId + "\v" + gs;
                     sendPacket(pkt);
@@ -1330,7 +1902,7 @@ namespace Horizon {
                     int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (struct sockaddr*)&from, &fromlen);
                     if (n <= 0) continue;
                     buf[n] = '\0';
-                    std::string pkt(buf);
+                    std::string pkt(buf, n);
                     handlePacket(pkt);
                 }
             }
@@ -1349,50 +1921,54 @@ namespace Horizon {
                     AppDescriptor d;
                     d.uuid = parts[1];
                     d.id = parts[2];
-                    std::stringstream gss(parts[3]);
-                    std::string g;
-                    while (std::getline(gss, g, ',')) d.groups.push_back(g);
-                    _dm->remoteApps[d.uuid] = d;
+                    d.groups = splitCsvGroups(parts[3]);
+                    if (GroupMatcher::matchAny(_dm->attachedGroups, d.groups)) {
+                        _dm->remoteApps[d.uuid] = d;
+                    }
                 } else if (parts[0] == "MSG" && parts.size() >= 5) {
                     std::string unitType = parts[1];
                     std::string method = parts[2];
                     std::string payload = parts[3];
-                    std::string group = parts[4];
-                    
-                    std::lock_guard<std::mutex> lock(_dm->mtx);
-                    bool match = false;
-                    for (auto& myG : _dm->attachedGroups) {
-                        if (GroupMatcher::match(group, myG)) { match = true; break; }
-                    }
-                    if (!match) return;
+                    auto senderGroups = splitCsvGroups(parts[4]);
 
-                    auto& reg = Registry::get();
-                    std::lock_guard<std::mutex> regLock(reg.mtx);
-                    for (auto& [uuid, bu] : reg.instances) {
-                        if (bu && bu->unitName == unitType) {
-                            bu->dispatchNotify(method, payload);
+                    {
+                        std::lock_guard<std::mutex> lock(_dm->mtx);
+                        if (!GroupMatcher::matchAny(senderGroups, _dm->attachedGroups)) return;
+                    }
+
+                    std::vector<BaseUnit*> targets;
+                    {
+                        auto& reg = Registry::get();
+                        std::lock_guard<std::mutex> regLock(reg.mtx);
+                        for (auto& [uuid, bu] : reg.instances) {
+                            if (bu && bu->unitName == unitType) targets.push_back(bu);
                         }
                     }
+                    for (auto* bu : targets) bu->dispatchNotify(method, payload);
                 } else if (parts[0] == "DIRECT" && parts.size() >= 5) {
                     std::string targetAppId = parts[1];
                     std::string method = parts[2];
                     std::string payload = parts[3];
-                    std::string group = parts[4];
+                    auto senderGroups = splitCsvGroups(parts[4]);
 
                     if (targetAppId != _dm->localAppId && targetAppId != "*") return;
 
-                    std::lock_guard<std::mutex> lock(_dm->mtx);
-                    bool match = false;
-                    for (auto& myG : _dm->attachedGroups) {
-                        if (GroupMatcher::match(group, myG)) { match = true; break; }
+                    {
+                        std::lock_guard<std::mutex> lock(_dm->mtx);
+                        if (!GroupMatcher::matchAny(senderGroups, _dm->attachedGroups)) return;
                     }
-                    if (!match) return;
 
-                    auto& reg = Registry::get();
-                    std::lock_guard<std::mutex> regLock(reg.mtx);
-                    for (auto& [uuid, bu] : reg.instances) {
-                        bu->dispatchNotify(method, payload);
+                    std::vector<BaseUnit*> targets;
+                    {
+                        auto& reg = Registry::get();
+                        std::lock_guard<std::mutex> regLock(reg.mtx);
+                        for (auto& [uuid, bu] : reg.instances) {
+                            if (bu && bu->unitName != "__HorizonEntry" && bu->unitName != "RemoteLocator") {
+                                targets.push_back(bu);
+                            }
+                        }
                     }
+                    for (auto* bu : targets) bu->dispatchNotify(method, payload);
                 }
             }
 
@@ -1409,8 +1985,6 @@ namespace Horizon {
                 strncpy(addr.sun_path, "/tmp/horizon_broker.sock", sizeof(addr.sun_path) - 1);
 
                 if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-                    std::cerr << "\n\033[1;33m[Horizon] Warning: Secure Message Broker is not running at /tmp/horizon_broker.sock.\033[0m" << std::endl;
-                    std::cerr << "\033[1;33m          Inter-app messaging, discovery, and broadcast are disabled.\033[0m\n" << std::endl;
                     close(sock);
                     sock = -1;
                     return;
@@ -1435,12 +2009,10 @@ namespace Horizon {
 
             inline void BrokerTransport::updateGroups() {
                 if (sock < 0) return;
-                std::string gs = "";
+                std::string gs;
                 {
                     std::lock_guard<std::mutex> lock(_dm->mtx);
-                    for (size_t i = 0; i < _dm->attachedGroups.size(); ++i) {
-                        gs += _dm->attachedGroups[i] + (i == _dm->attachedGroups.size() - 1 ? "" : ",");
-                    }
+                    gs = joinCsvGroups(_dm->attachedGroups);
                 }
                 std::string reg = "REG\v" + _dm->localUuid + "\v" + _dm->localAppId + "\v" + gs;
                 sendPacket(reg);
@@ -1452,11 +2024,9 @@ namespace Horizon {
                 std::string targetGroup = group;
                 if (targetGroup.empty()) {
                     std::lock_guard<std::mutex> lock(_dm->mtx);
-                    targetGroup = "*";
-                    for (auto& g : _dm->attachedGroups) {
-                        if (g != "*") { targetGroup = g; break; }
-                    }
+                    targetGroup = joinCsvGroups(_dm->attachedGroups);
                 }
+                if (targetGroup.empty()) return;
                 std::string msg = "MSG\v" + unitType + "\v" + method + "\v" + payload + "\v" + targetGroup;
                 sendPacket(msg);
             }
@@ -1467,11 +2037,9 @@ namespace Horizon {
                 std::string targetGroup = group;
                 if (targetGroup.empty()) {
                     std::lock_guard<std::mutex> lock(_dm->mtx);
-                    targetGroup = "*";
-                    for (auto& g : _dm->attachedGroups) {
-                        if (g != "*") { targetGroup = g; break; }
-                    }
+                    targetGroup = joinCsvGroups(_dm->attachedGroups);
                 }
+                if (targetGroup.empty()) return;
                 std::string msg = "DIRECT\v" + targetAppId + "\v" + method + "\v" + payload + "\v" + targetGroup;
                 sendPacket(msg);
             }
@@ -1482,34 +2050,28 @@ namespace Horizon {
                 std::string targetGroup = group;
                 if (targetGroup.empty()) {
                     std::lock_guard<std::mutex> lock(_dm->mtx);
-                    targetGroup = "*";
-                    for (auto& g : _dm->attachedGroups) {
-                        if (g != "*") { targetGroup = g; break; }
-                    }
+                    targetGroup = joinCsvGroups(_dm->attachedGroups);
                 }
+                if (targetGroup.empty()) return;
                 std::string msg = "REQ\v" + reqId + "\v" + _dm->localUuid + "\v" + targetAppId + "\v" + method + "\v" + payload + "\v" + targetGroup;
                 sendPacket(msg);
             }
 
             inline void BrokerTransport::sendPacket(const std::string& data) {
                 if (sock < 0) return;
+                std::lock_guard<std::mutex> lock(sendMtx);
+                if (sock < 0) return;
                 std::string pkt = data + "\n";
                 send(sock, pkt.c_str(), pkt.size(), MSG_NOSIGNAL);
             }
 
             inline void BrokerTransport::listenLoop() {
-                char buf[4096];
+                char buf[8192];
                 std::string partial;
                 while (active && sock >= 0) {
                     int n = recv(sock, buf, sizeof(buf) - 1, 0);
-                    if (n <= 0) {
-                        if (active) {
-                            std::cerr << "\n\033[1;31m[Horizon] Secure Broker disconnected. Messaging disabled.\033[0m\n" << std::endl;
-                        }
-                        break;
-                    }
-                    buf[n] = '\0';
-                    partial += buf;
+                    if (n <= 0) break;
+                    partial.append(buf, n);
 
                     size_t pos;
                     while ((pos = partial.find('\n')) != std::string::npos) {
@@ -1539,58 +2101,92 @@ namespace Horizon {
                     AppDescriptor d;
                     d.uuid = parts[1];
                     d.id = parts[2];
-                    std::stringstream gss(parts[3]);
-                    std::string g;
-                    while (std::getline(gss, g, ',')) d.groups.push_back(g);
-                    _dm->remoteApps[d.uuid] = d;
+                    d.groups = splitCsvGroups(parts[3]);
+                    if (GroupMatcher::matchAny(_dm->attachedGroups, d.groups)) {
+                        _dm->remoteApps[d.uuid] = d;
+                    }
                 } else if (parts[0] == "MSG" && parts.size() >= 5) {
                     std::string unitType = parts[1];
                     std::string method = parts[2];
                     std::string payload = parts[3];
+                    auto senderGroups = splitCsvGroups(parts[4]);
 
-                    // Dispatch to all local instances matching unitType
-                    auto& reg = Registry::get();
-                    std::lock_guard<std::mutex> regLock(reg.mtx);
-                    for (auto& [uuid, bu] : reg.instances) {
-                        if (bu && bu->unitName == unitType) {
-                            bu->dispatchNotify(method, payload);
+                    {
+                        std::lock_guard<std::mutex> lock(_dm->mtx);
+                        if (!GroupMatcher::matchAny(senderGroups, _dm->attachedGroups)) return;
+                    }
+
+                    std::vector<BaseUnit*> targets;
+                    {
+                        auto& reg = Registry::get();
+                        std::lock_guard<std::mutex> regLock(reg.mtx);
+                        for (auto& [uuid, bu] : reg.instances) {
+                            if (bu && bu->unitName == unitType) targets.push_back(bu);
                         }
                     }
-                } else if (parts[0] == "DIRECT" && parts.size() >= 4) {
-                    std::string targetAppId = parts[1];
+                    for (auto* bu : targets) bu->dispatchNotify(method, payload);
+                } else if (parts[0] == "DIRECT" && parts.size() >= 5) {
                     std::string method = parts[2];
                     std::string payload = parts[3];
+                    auto senderGroups = splitCsvGroups(parts[4]);
 
-                    // Dispatch to all local instances
-                    auto& reg = Registry::get();
-                    std::lock_guard<std::mutex> regLock(reg.mtx);
-                    for (auto& [uuid, bu] : reg.instances) {
-                        bu->dispatchNotify(method, payload);
+                    {
+                        std::lock_guard<std::mutex> lock(_dm->mtx);
+                        if (!GroupMatcher::matchAny(senderGroups, _dm->attachedGroups)) return;
                     }
+
+                    std::vector<BaseUnit*> targets;
+                    {
+                        auto& reg = Registry::get();
+                        std::lock_guard<std::mutex> regLock(reg.mtx);
+                        for (auto& [uuid, bu] : reg.instances) {
+                            if (bu && bu->unitName != "__HorizonEntry" && bu->unitName != "RemoteLocator") {
+                                targets.push_back(bu);
+                            }
+                        }
+                    }
+                    for (auto* bu : targets) bu->dispatchNotify(method, payload);
                 } else if (parts[0] == "REQ" && parts.size() >= 7) {
                     std::string reqId = parts[1];
                     std::string senderUuid = parts[2];
-                    std::string targetAppId = parts[3];
                     std::string method = parts[4];
                     std::string payload = parts[5];
-                    std::string targetGroup = parts[6];
+                    auto senderGroups = splitCsvGroups(parts[6]);
 
-                    std::thread([this, reqId, senderUuid, method, payload, targetGroup]() {
-                        auto& reg = Registry::get();
-                        std::lock_guard<std::mutex> regLock(reg.mtx);
-                        std::string response = "";
-                        for (auto& [uuid, bu] : reg.instances) {
-                            if (bu) {
-                                std::string res = bu->dispatchRequest(method, payload);
-                                if (!res.empty()) {
-                                    response = res;
-                                    break;
+                    bool permitted = false;
+                    {
+                        std::lock_guard<std::mutex> lock(_dm->mtx);
+                        permitted = GroupMatcher::matchAny(senderGroups, _dm->attachedGroups);
+                    }
+                    if (!permitted) {
+                        sendPacket("RESP\v" + reqId + "\v" + senderUuid + "\v\x01" "ERR:PermissionDenied");
+                        return;
+                    }
+
+                    std::thread([this, reqId, senderUuid, method, payload]() {
+                        std::vector<BaseUnit*> targets;
+                        {
+                            auto& reg = Registry::get();
+                            std::lock_guard<std::mutex> regLock(reg.mtx);
+                            for (auto& [uuid, bu] : reg.instances) {
+                                if (bu && bu->unitName != "__HorizonEntry" && bu->unitName != "RemoteLocator") {
+                                    targets.push_back(bu);
                                 }
                             }
                         }
-                        if (sock >= 0) {
-                            std::string msg = "RESP\v" + reqId + "\v" + senderUuid + "\v" + response;
-                            sendPacket(msg);
+                        std::string response;
+                        for (auto* bu : targets) {
+                            std::string res = bu->dispatchRequest(method, payload);
+                            if (!res.empty()) {
+                                response = res;
+                                break;
+                            }
+                        }
+                        if (response.empty()) {
+                            response = "\x01" "ERR:MethodNotExposed: '" + method + "' is not marked with '+' remote visibility.";
+                        }
+                        if (active && sock >= 0) {
+                            sendPacket("RESP\v" + reqId + "\v" + senderUuid + "\v" + response);
                         }
                     }).detach();
                 } else if (parts[0] == "RESP" && parts.size() >= 3) {
@@ -1623,10 +2219,332 @@ namespace Horizon {
                 return apps;
             }
 
+        } // close namespace Distributed temporarily for Horizon::System fiber/event-loop definitions
+
+#ifdef __linux__
+        struct EventLoop;
+        struct FiberTask {
+            ucontext_t ctx{};
+            std::vector<char> stack;
+            std::function<void()> fn;
+            Distributed::BaseUnit* unit = nullptr;
+            EventLoop* loop = nullptr;
+            std::weak_ptr<FiberTask> self_ref;
+            std::atomic<bool> finished{false};
+            std::atomic<bool> done_atomic{false};
+            std::mutex done_mtx;
+            std::condition_variable done_cv;
+            bool done = false;
+
+            inline void wait();
+        };
+
+        inline void fiber_trampoline(uint32_t lo, uint32_t hi) {
+            uintptr_t ptr = (static_cast<uintptr_t>(hi) << 32) | static_cast<uintptr_t>(lo);
+            FiberTask* task = reinterpret_cast<FiberTask*>(ptr);
+            try {
+                if (task->fn) task->fn();
+            } catch (const std::exception& e) {
+                std::cerr << "[horizon-runtime] Uncaught exception: " << e.what() << "\n";
+            } catch (...) {
+                std::cerr << "[horizon-runtime] Uncaught unknown exception\n";
+            }
+            task->finished.store(true, std::memory_order_release);
+        }
+
+        struct EventLoop {
+            struct TimerEntry {
+                std::chrono::steady_clock::time_point wake_at;
+                std::shared_ptr<FiberTask> task;
+                const std::atomic<bool>* killed_flag = nullptr;
+                const std::string* req_state = nullptr;
+                bool operator>(const TimerEntry& o) const { return wake_at > o.wake_at; }
+            };
+
+            ucontext_t loop_ctx{};
+            std::mutex mtx;
+            std::condition_variable cv;
+            std::deque<std::shared_ptr<FiberTask>> ready_queue;
+            std::priority_queue<TimerEntry, std::vector<TimerEntry>, std::greater<TimerEntry>> timer_queue;
+            bool started = false;
+            std::atomic<bool> stopping{false};
+            std::thread worker;
+
+            void startIfNeeded() {
+                if (!started) {
+                    started = true;
+                    worker = std::thread([this]() { run(); });
+                }
+            }
+
+            void enqueue(std::shared_ptr<FiberTask> task) {
+                std::lock_guard<std::mutex> lock(mtx);
+                startIfNeeded();
+                ready_queue.push_back(std::move(task));
+                cv.notify_one();
+            }
+
+            void notify() {
+                std::lock_guard<std::mutex> lock(mtx);
+                cv.notify_one();
+            }
+
+            void run() {
+                while (true) {
+                    std::shared_ptr<FiberTask> task;
+                    {
+                        std::unique_lock<std::mutex> lock(mtx);
+                        while (true) {
+                            auto now = std::chrono::steady_clock::now();
+                            while (!timer_queue.empty()) {
+                                const auto& top = timer_queue.top();
+                                bool ready = (top.wake_at <= now) ||
+                                             stopping.load() ||
+                                             g_sigint_received.load(std::memory_order_acquire) ||
+                                             (top.killed_flag && top.killed_flag->load()) ||
+                                             (top.req_state && !top.req_state->empty());
+                                if (!ready) break;
+                                ready_queue.push_back(top.task);
+                                timer_queue.pop();
+                            }
+
+                            if (!ready_queue.empty()) {
+                                task = std::move(ready_queue.front());
+                                ready_queue.pop_front();
+                                break;
+                            }
+
+                            if (stopping.load() && timer_queue.empty()) {
+                                return;
+                            }
+
+                            if (timer_queue.empty()) {
+                                cv.wait_for(lock, std::chrono::milliseconds(50));
+                            } else {
+                                cv.wait_until(lock, std::min(timer_queue.top().wake_at, now + std::chrono::milliseconds(50)));
+                            }
+                        }
+                    }
+
+                    current_fiber = task.get();
+                    Distributed::current_unit = task->unit;
+                    swapcontext(&loop_ctx, &task->ctx);
+                    current_fiber = nullptr;
+                    Distributed::current_unit = nullptr;
+
+                    if (task->finished.load(std::memory_order_acquire)) {
+                        std::vector<char>().swap(task->stack);
+                        task->done_atomic.store(true, std::memory_order_release);
+                        {
+                            std::lock_guard<std::mutex> dl(task->done_mtx);
+                            task->done = true;
+                        }
+                        task->done_cv.notify_all();
+                    }
+                }
+            }
+        };
+
+        inline void fiber_yield_until(
+            std::chrono::steady_clock::time_point wake_at,
+            const std::atomic<bool>* killed_flag,
+            const std::string* req_state)
+        {
+            FiberTask* t = current_fiber;
+            EventLoop* lp = t->loop;
+            {
+                std::lock_guard<std::mutex> lock(lp->mtx);
+                lp->timer_queue.push(EventLoop::TimerEntry{wake_at, t->self_ref.lock(), killed_flag, req_state});
+            }
+            swapcontext(&t->ctx, &lp->loop_ctx);
+        }
+
+        inline void FiberTask::wait() {
+            if (current_fiber) {
+                while (!done_atomic.load(std::memory_order_acquire)) {
+                    fiber_yield_until(
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(5),
+                        unit ? &unit->_is_killed : nullptr,
+                        nullptr);
+                }
+                return;
+            }
+            std::unique_lock<std::mutex> lock(done_mtx);
+            done_cv.wait(lock, [this]() { return done; });
+        }
+#endif
+
+        inline void fiber_yield_once(
+            const std::atomic<bool>* killed_flag,
+            const std::string* req_state)
+        {
+            if (g_sigint_received.load(std::memory_order_acquire)) {
+                throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+            }
+#ifdef __linux__
+            if (current_fiber) {
+                if ((killed_flag && killed_flag->load()) || (req_state && !req_state->empty())) {
+                    throw StateChangeException();
+                }
+                FiberTask* t = current_fiber;
+                EventLoop* lp = t->loop;
+                {
+                    std::lock_guard<std::mutex> lock(lp->mtx);
+                    lp->ready_queue.push_back(t->self_ref.lock());
+                }
+                swapcontext(&t->ctx, &lp->loop_ctx);
+                if (g_sigint_received.load(std::memory_order_acquire)) {
+                    throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                }
+                if ((killed_flag && killed_flag->load()) || (req_state && !req_state->empty())) {
+                    throw StateChangeException();
+                }
+                return;
+            }
+#endif
+            std::this_thread::yield();
+            if (g_sigint_received.load(std::memory_order_acquire)) {
+                throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+            }
+            if ((killed_flag && killed_flag->load()) || (req_state && !req_state->empty())) {
+                throw StateChangeException();
+            }
+        }
+
+        class EventLoopPool {
+        public:
+            static EventLoopPool& get() {
+                static EventLoopPool instance;
+                return instance;
+            }
+
+            size_t loopCount() const {
+#ifdef __linux__
+                return loops.size();
+#else
+                return std::max<size_t>(1, std::thread::hardware_concurrency());
+#endif
+            }
+
+            void spawn(Distributed::BaseUnit* unit, std::function<void()> fn) {
+#ifdef __linux__
+                if (unit->_event_loop_idx < 0) {
+                    unit->_event_loop_idx = static_cast<int>(next_loop.fetch_add(1, std::memory_order_relaxed) % loops.size());
+                }
+                EventLoop* lp = loops[static_cast<size_t>(unit->_event_loop_idx)].get();
+                auto task = std::make_shared<FiberTask>();
+                task->self_ref = task;
+                task->unit = unit;
+                task->loop = lp;
+                task->fn = std::move(fn);
+                task->stack.resize(262144);
+                getcontext(&task->ctx);
+                task->ctx.uc_stack.ss_sp = task->stack.data();
+                task->ctx.uc_stack.ss_size = task->stack.size();
+                task->ctx.uc_link = &lp->loop_ctx;
+                uintptr_t ptr = reinterpret_cast<uintptr_t>(task.get());
+                uint32_t lo = static_cast<uint32_t>(ptr & 0xFFFFFFFFu);
+                uint32_t hi = static_cast<uint32_t>(ptr >> 32);
+                makecontext(&task->ctx, reinterpret_cast<void(*)()>(fiber_trampoline), 2, static_cast<int>(lo), static_cast<int>(hi));
+                {
+                    std::lock_guard<std::mutex> lock(unit->_fibers_mtx);
+                    unit->_fibers.push_back(task);
+                }
+                lp->enqueue(std::move(task));
+#else
+                std::lock_guard<std::mutex> lock(unit->_threads_mtx);
+                unit->_threads.emplace_back([unit, fn = std::move(fn)]() mutable {
+                    Distributed::current_unit = unit;
+                    fn();
+                });
+#endif
+            }
+
+            void notifyLoop(int idx) {
+#ifdef __linux__
+                if (idx >= 0 && static_cast<size_t>(idx) < loops.size()) {
+                    loops[static_cast<size_t>(idx)]->notify();
+                }
+#endif
+            }
+
+            void notifyAll() {
+#ifdef __linux__
+                for (auto& lp : loops) {
+                    lp->notify();
+                }
+#endif
+            }
+
+        private:
+            EventLoopPool() {
+#ifdef __linux__
+                unsigned int k = std::thread::hardware_concurrency();
+                if (const char* env_k = std::getenv("HORIZON_THREADS")) {
+                    int parsed = std::atoi(env_k);
+                    if (parsed > 0) k = static_cast<unsigned int>(parsed);
+                }
+                if (k == 0) k = 4;
+                loops.reserve(k);
+                for (unsigned int i = 0; i < k; ++i) {
+                    loops.push_back(std::make_unique<EventLoop>());
+                }
+#endif
+            }
+
+            ~EventLoopPool() {
+#ifdef __linux__
+                for (auto& lp : loops) {
+                    std::lock_guard<std::mutex> lock(lp->mtx);
+                    lp->stopping.store(true);
+                    lp->cv.notify_all();
+                }
+                for (auto& lp : loops) {
+                    if (lp->worker.joinable()) lp->worker.join();
+                }
+#endif
+            }
+
+#ifdef __linux__
+            std::vector<std::unique_ptr<EventLoop>> loops;
+            std::atomic<size_t> next_loop{0};
+#endif
+        };
+
+        namespace Distributed {
+            inline void BaseUnit::wait() {
+#ifdef __linux__
+                while (true) {
+                    std::shared_ptr<FiberTask> f;
+                    {
+                        std::lock_guard<std::mutex> lock(_fibers_mtx);
+                        if (_fibers.empty()) break;
+                        f = std::move(_fibers.back());
+                        _fibers.pop_back();
+                    }
+                    if (f && f.get() != current_fiber) {
+                        f->wait();
+                    }
+                }
+#endif
+                while (true) {
+                    std::thread t;
+                    {
+                        std::lock_guard<std::mutex> lock(_threads_mtx);
+                        auto it = std::find_if(_threads.begin(), _threads.end(), [](auto& thread){ return thread.joinable(); });
+                        if (it == _threads.end()) break;
+                        t = std::move(*it);
+                        _threads.erase(it);
+                    }
+                    if (t.joinable()) t.join();
+                }
+            }
+
             inline void BaseUnit::kill() { 
                 if (_is_killed) return; 
                 _is_killed = true; 
-                _interrupt_ctx.interrupt_all(); 
+                _interrupt_ctx.interrupt_all();
+                EventLoopPool::get().notifyLoop(_event_loop_idx);
                 Registry::get().unregisterInstance(this); 
             }
         }
@@ -1636,9 +2554,10 @@ namespace Horizon {
                 auto ctx_ptr = Distributed::current_unit ? &Distributed::current_unit->_interrupt_ctx : nullptr;
                 auto s = seconds;
                 return std::async(std::launch::async, [s, ctx_ptr]() {
+                    auto delta = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(s));
                     if (ctx_ptr) {
                         auto start = std::chrono::steady_clock::now();
-                        auto end = start + std::chrono::duration<float>(s);
+                        auto end = start + delta;
                         std::unique_lock<std::mutex> lock(ctx_ptr->mtx);
                         while (std::chrono::steady_clock::now() < end) {
                             if (ctx_ptr->is_interrupted.load()) return;
@@ -1647,7 +2566,7 @@ namespace Horizon {
                             ctx_ptr->cv.wait_until(lock, end);
                         }
                     } else {
-                        std::this_thread::sleep_for(std::chrono::duration<float>(s));
+                        std::this_thread::sleep_for(delta);
                     }
                 });
             }
@@ -1659,19 +2578,52 @@ namespace Horizon {
                 std::function<void(const T&)> callback;
                 Outlet<T>* connectedOutlet = nullptr;
                 T lastValue = T();
+                std::deque<T> queue;
+                size_t max_queue = 64;
+                bool closed = false;
                 std::mutex mtx;
+                std::condition_variable cv;
                 void setValue(const T& val) {
-                    std::lock_guard<std::mutex> lock(mtx);
-                    lastValue = val; if (callback) callback(val);
+                    {
+                        std::lock_guard<std::mutex> lock(mtx);
+                        lastValue = val;
+                        if (queue.size() >= max_queue) {
+                            queue.pop_front();
+                        }
+                        queue.push_back(val);
+                        cv.notify_all();
+                        if (callback) callback(val);
+                    }
+                    EventLoopPool::get().notifyAll();
                 }
             };
             template<typename T> struct OutletState {
                 T value = T();
+                bool has_value = false;
                 std::vector<std::shared_ptr<InletState<T>>> connections;
                 std::mutex mtx;
             };
+            template<typename T> struct InletFuture {
+                std::shared_ptr<InletState<T>> state;
+                T get() const {
+                    if (!state) return T{};
+                    std::unique_lock<std::mutex> lock(state->mtx);
+                    while (state->queue.empty() && !state->closed &&
+                           !g_sigint_received.load(std::memory_order_acquire) &&
+                           !(current_abort_flag && current_abort_flag->load())) {
+                        state->cv.wait_for(lock, std::chrono::milliseconds(50));
+                    }
+                    if (!state->queue.empty()) {
+                        T val = std::move(state->queue.front());
+                        state->queue.pop_front();
+                        return val;
+                    }
+                    return T{};
+                }
+            };
             template<typename T> class Inlet {
             public:
+                using Future = InletFuture<T>;
                 std::shared_ptr<InletState<T>> _state;
                 Inlet() : _state(std::make_shared<InletState<T>>()) {}
                 template<typename F>
@@ -1682,6 +2634,23 @@ namespace Horizon {
                 void setValue(const T& val) { _state->setValue(val); }
                 Inlet& operator=(const T& val) { setValue(val); return *this; }
                 operator T() const { std::lock_guard<std::mutex> lock(_state->mtx); return _state->lastValue; }
+                InletFuture<T> next() { return InletFuture<T>{ _state }; }
+                int32_t pending() const {
+                    std::lock_guard<std::mutex> lock(_state->mtx);
+                    return static_cast<int32_t>(_state->queue.size());
+                }
+                void close() {
+                    {
+                        std::lock_guard<std::mutex> lock(_state->mtx);
+                        _state->closed = true;
+                        _state->cv.notify_all();
+                    }
+                    EventLoopPool::get().notifyAll();
+                }
+                bool isOpen() const {
+                    std::lock_guard<std::mutex> lock(_state->mtx);
+                    return !_state->closed || !_state->queue.empty();
+                }
             };
             template<typename T> class Outlet {
             public:
@@ -1692,7 +2661,9 @@ namespace Horizon {
                     std::lock_guard<std::mutex> lock(_state->mtx);
                     _state->connections.push_back(inlet._state);
                     if constexpr (!std::is_same_v<T, Horizon::System::Signal>) {
-                        inlet.setValue(_state->value); // Synchronize current value
+                        if (_state->has_value) {
+                            inlet.setValue(_state->value); // Synchronize current value
+                        }
                     }
                     std::lock_guard<std::mutex> istate_lock(inlet._state->mtx);
                     inlet._state->connectedOutlet = this;
@@ -1707,6 +2678,7 @@ namespace Horizon {
                 Outlet& operator=(const T& newVal) {
                     std::lock_guard<std::mutex> lock(_state->mtx);
                     _state->value = newVal;
+                    _state->has_value = true;
                     for (auto& s : _state->connections) {
                         s->setValue(newVal);
                     }
@@ -1723,6 +2695,40 @@ namespace Horizon {
             public:
                 using Outlet<Signal>::Outlet;
             };
+        }
+
+        template<typename T, typename U, typename S>
+        T await_future(Dataflow::InletFuture<T> f, U* unit, const S& requested_state) {
+            if (!f.state) return T{};
+            while (true) {
+                {
+                    std::lock_guard<std::mutex> lock(f.state->mtx);
+                    if (!f.state->queue.empty()) {
+                        T val = std::move(f.state->queue.front());
+                        f.state->queue.pop_front();
+                        return val;
+                    }
+                    if (f.state->closed) {
+                        return T{};
+                    }
+                }
+                if (g_sigint_received.load(std::memory_order_acquire)) {
+                    throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                }
+                if (unit->_is_killed || !requested_state.empty() || (current_abort_flag && current_abort_flag->load())) {
+                    throw StateChangeException();
+                }
+        #ifdef __linux__
+                if (current_fiber) {
+                    fiber_yield_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(2), &unit->_is_killed, &requested_state);
+                    continue;
+                }
+        #endif
+                std::unique_lock<std::mutex> lock(f.state->mtx);
+                if (f.state->queue.empty() && !f.state->closed) {
+                    f.state->cv.wait_for(lock, std::chrono::milliseconds(5));
+                }
+            }
         }
 
     }
@@ -1754,6 +2760,13 @@ namespace Horizon {
         };
 
         inline Image Load(const std::string& path) {
+            static std::mutex cache_mtx;
+            static std::unordered_map<std::string, Image> cache;
+            {
+                std::lock_guard<std::mutex> lock(cache_mtx);
+                auto it = cache.find(path);
+                if (it != cache.end()) return it->second;
+            }
             int w = 0, h = 0, c = 0;
             uint8_t* raw_data = stbi_load(path.c_str(), &w, &h, &c, 0);
             if (!raw_data) {
@@ -1763,7 +2776,12 @@ namespace Horizon {
             auto owner = std::shared_ptr<uint8_t>(raw_data, [](uint8_t* p) {
                 if (p) stbi_image_free(p);
             });
-            return Image(w, h, c, raw_data, owner);
+            Image img(w, h, c, raw_data, owner);
+            {
+                std::lock_guard<std::mutex> lock(cache_mtx);
+                cache[path] = img;
+            }
+            return img;
         }
     }
     namespace System {
@@ -1776,11 +2794,22 @@ namespace Horizon {
 
         namespace Random {
             inline float Uniform(float from, float to) {
-                static std::random_device rd;
-                static std::mt19937 gen(rd());
+                static thread_local std::mt19937 gen{std::random_device{}()};
                 std::uniform_real_distribution<float> dis(from, to);
                 return dis(gen);
             }
+            inline int32_t Uniform(int32_t from, int32_t to) {
+                static thread_local std::mt19937 gen{std::random_device{}()};
+                std::uniform_int_distribution<int32_t> dis(from, to);
+                return dis(gen);
+            }
+            inline float Uniform(double from, double to) {
+                return Uniform(static_cast<float>(from), static_cast<float>(to));
+            }
+            inline float uniform(float from, float to) { return Uniform(from, to); }
+            inline int32_t uniform(int32_t from, int32_t to) { return Uniform(from, to); }
+            inline int32_t UniformInt(int32_t from, int32_t to) { return Uniform(from, to); }
+            inline int32_t uniformInt(int32_t from, int32_t to) { return Uniform(from, to); }
         }
 
         namespace Time {
@@ -1789,10 +2818,11 @@ namespace Horizon {
                     std::chrono::system_clock::now().time_since_epoch()
                 ).count();
             }
+            inline uint64_t getTimestamp() { return GetTimestamp(); }
         }
 
         namespace IO {
-
+            inline std::future<char> ReadKey();
 
             namespace Console {
                 namespace Colors {
@@ -1819,6 +2849,41 @@ namespace Horizon {
                 inline void Log(const T& val, const std::string& color) {
                     Log(val, Level::Info, color);
                 }
+                template<typename T>
+                inline void log(const T& val, Level::Type level = Level::Info, const std::string& color = "") {
+                    Log(val, level, color);
+                }
+                template<typename T>
+                inline void log(const T& val, const std::string& color) {
+                    Log(val, Level::Info, color);
+                }
+
+                inline std::string readLine(const std::string& prompt = "") {
+                    if (!prompt.empty()) {
+                        std::cout << prompt << std::flush;
+                    }
+                    std::string line;
+                    if (!std::getline(std::cin, line)) {
+                        return "";
+                    }
+                    if (!line.empty() && line.back() == '\r') {
+                        line.pop_back();
+                    }
+                    return line;
+                }
+
+                inline int8_t parseInt8(const std::string& s) { return Horizon::System::String::parseInt8(s); }
+                inline int16_t parseInt16(const std::string& s) { return Horizon::System::String::parseInt16(s); }
+                inline int32_t parseInt32(const std::string& s) { return Horizon::System::String::parseInt32(s); }
+                inline int64_t parseInt64(const std::string& s) { return Horizon::System::String::parseInt64(s); }
+                inline uint8_t parseUint8(const std::string& s) { return Horizon::System::String::parseUint8(s); }
+                inline uint16_t parseUint16(const std::string& s) { return Horizon::System::String::parseUint16(s); }
+                inline uint32_t parseUint32(const std::string& s) { return Horizon::System::String::parseUint32(s); }
+                inline uint64_t parseUint64(const std::string& s) { return Horizon::System::String::parseUint64(s); }
+                inline float parseFloat32(const std::string& s) { return Horizon::System::String::parseFloat32(s); }
+                inline double parseFloat64(const std::string& s) { return Horizon::System::String::parseFloat64(s); }
+                inline bool parseBool(const std::string& s) { return Horizon::System::String::parseBool(s); }
+                inline std::future<char> readKey() { return ReadKey(); }
             }
 
             struct TermiosRestorer {
@@ -1897,6 +2962,7 @@ namespace Horizon {
                 // But for now, just making it not block the terminal restoration is a big win.
                 return prom->get_future();
             }
+            inline std::future<char> readKey() { return ReadKey(); }
         }
 
     }
@@ -2224,10 +3290,112 @@ namespace Horizon {
             return col.pixel;
         }
 
+        class FrameManager : public System::Distributed::BaseUnit {
+        public:
+            struct FrameFuture {
+                FrameManager* fm;
+                uint64_t target_frame;
+                float get() const {
+                    if (!fm) return 0.0f;
+                    std::unique_lock<std::mutex> lock(fm->cv_mtx);
+                    while (fm->frame_count.load(std::memory_order_acquire) < target_frame) {
+                        if (fm->_is_killed.load() || fm->closed.load(std::memory_order_acquire) ||
+                            System::g_sigint_received.load(std::memory_order_acquire) ||
+                            (System::current_abort_flag && System::current_abort_flag->load())) {
+                            break;
+                        }
+                        fm->cv.wait_for(lock, std::chrono::milliseconds(50));
+                    }
+                    return fm->last_dt.load(std::memory_order_acquire);
+                }
+            };
+
+            std::atomic<uint64_t> frame_count{0};
+            std::atomic<float> last_dt{0.016f};
+            std::atomic<bool> closed{false};
+            std::mutex cv_mtx;
+            std::condition_variable cv;
+
+            FrameManager() : BaseUnit("FrameManager") {}
+
+            void close() {
+                closed.store(true, std::memory_order_release);
+                {
+                    std::lock_guard<std::mutex> lock(cv_mtx);
+                    cv.notify_all();
+                }
+                System::EventLoopPool::get().notifyAll();
+            }
+
+            void tick(float dt) {
+                last_dt.store(dt, std::memory_order_release);
+                frame_count.fetch_add(1, std::memory_order_acq_rel);
+                {
+                    std::lock_guard<std::mutex> lock(cv_mtx);
+                    cv.notify_all();
+                }
+                System::EventLoopPool::get().notifyAll();
+            }
+
+            FrameFuture waitNextFrame() {
+                return FrameFuture{ this, frame_count.load(std::memory_order_acquire) + 1 };
+            }
+
+            int64_t getFrameCount() const {
+                return static_cast<int64_t>(frame_count.load(std::memory_order_acquire));
+            }
+
+            float getDeltaTime() const {
+                return last_dt.load(std::memory_order_acquire);
+            }
+
+            void wait() {}
+            void kill() {}
+            void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+    }
+
+    namespace System {
+        template<typename U, typename S>
+        float await_future(Horizon::UI::FrameManager::FrameFuture f, U* unit, const S& requested_state) {
+            if (!f.fm) return 0.0f;
+            if (f.fm->closed.load(std::memory_order_acquire)) {
+                throw KilledException("Window closed");
+            }
+            while (f.fm->frame_count.load(std::memory_order_acquire) < f.target_frame) {
+                if (f.fm->closed.load(std::memory_order_acquire)) {
+                    throw KilledException("Window closed");
+                }
+                if (g_sigint_received.load(std::memory_order_acquire)) {
+                    throw KilledException("Process interrupted by Ctrl+C (SIGINT)");
+                }
+                if (unit->_is_killed || !requested_state.empty() || (current_abort_flag && current_abort_flag->load())) {
+                    throw StateChangeException();
+                }
+#ifdef __linux__
+                if (current_fiber) {
+                    fiber_yield_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(2), &unit->_is_killed, &requested_state);
+                    continue;
+                }
+#endif
+                std::unique_lock<std::mutex> lock(f.fm->cv_mtx);
+                if (f.fm->frame_count.load(std::memory_order_acquire) < f.target_frame) {
+                    f.fm->cv.wait_for(lock, std::chrono::milliseconds(5));
+                }
+            }
+            if (unit->_is_killed || !requested_state.empty() || (current_abort_flag && current_abort_flag->load())) {
+                throw StateChangeException();
+            }
+            return f.fm->last_dt.load(std::memory_order_acquire);
+        }
+    }
+
+    namespace UI {
         class AppWindow : public System::Distributed::BaseUnit {
         public:
             System::Dataflow::Inlet<Image::Image> input;
-            Display* display = nullptr; ::Window x11_window; GC gc; XImage* ximage = nullptr; std::vector<uint8_t> buffer;
+            FrameManager* frameManager = nullptr;
+            Display* display = nullptr; ::Window x11_window = 0; GC gc = 0; XImage* ximage = nullptr; std::vector<uint8_t> buffer;
             int currentW = 0, currentH = 0;
             System::Distributed::BaseUnit* root = nullptr;
             std::mutex root_mtx;
@@ -2236,30 +3404,111 @@ namespace Horizon {
             std::thread ui_thread;
             Pixmap pixmap = 0;
             int pixW = 0, pixH = 0;
+            std::unordered_map<std::string, bool> keys_down;
+            std::mutex keys_mtx;
+            unsigned long bg_color = 0xFFFFFF;
+            bool custom_bg = false;
+
+            void setBackground(int r, int g, int b) {
+                std::lock_guard<std::mutex> lock(root_mtx);
+                bg_color = ((unsigned long)(r & 0xFF) << 16) | ((unsigned long)(g & 0xFF) << 8) | (unsigned long)(b & 0xFF);
+                custom_bg = true;
+            }
+
+            bool isKeyDown(const std::string& key) {
+                std::lock_guard<std::mutex> lock(keys_mtx);
+                auto it = keys_down.find(key);
+                return it != keys_down.end() && it->second;
+            }
+
+            static std::string normalizeKeySym(KeySym ks) {
+                if (ks == XK_Left || ks == XK_a || ks == XK_A) return (ks == XK_Left) ? "Left" : "a";
+                if (ks == XK_Right || ks == XK_d || ks == XK_D) return (ks == XK_Right) ? "Right" : "d";
+                if (ks == XK_Up || ks == XK_w || ks == XK_W) return (ks == XK_Up) ? "Up" : "w";
+                if (ks == XK_Down || ks == XK_s || ks == XK_S) return (ks == XK_Down) ? "Down" : "s";
+                if (ks == XK_space) return "Space";
+                if (ks == XK_Escape) return "Escape";
+                const char* s = XKeysymToString(ks);
+                return s ? std::string(s) : std::string("");
+            }
 
             AppWindow(std::string title = "Horizon View") : BaseUnit("Window") {
+                frameManager = new FrameManager();
                 XInitThreads(); display = XOpenDisplay(NULL);
                 if (!display) {
                     printf("CRITICAL: Failed to open X11 display! UI will be disabled.\n");
                     return;
                 }
                 int s = DefaultScreen(display);
+                bg_color = WhitePixel(display, s);
                 x11_window = XCreateSimpleWindow(display, RootWindow(display, s), 10, 10, 800, 600, 1, BlackPixel(display, s), WhitePixel(display, s));
                 XStoreName(display, x11_window, title.c_str());
-                XSelectInput(display, x11_window, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask);
+                Atom wmDelete = XInternAtom(display, "WM_DELETE_WINDOW", False);
+                XSetWMProtocols(display, x11_window, &wmDelete, 1);
+                XSelectInput(display, x11_window, ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask);
                 XMapWindow(display, x11_window);
                 gc = DefaultGC(display, s);
                 XFlush(display);
 
-                ui_thread = std::thread([this]() {
-                    while (ui_active) {
+                ui_thread = std::thread([this, wmDelete]() {
+                    int w = 800, h = 600;
+                    int d_ret = DefaultDepth(display, DefaultScreen(display));
+                    auto next_frame = std::chrono::steady_clock::now();
+                    auto last_tick = next_frame;
+                    while (ui_active && !Horizon::System::g_sigint_received.load(std::memory_order_acquire)) {
+                        next_frame += std::chrono::milliseconds(16);
                         root_mtx.lock();
                         auto* r = root;
                         if (display && x11_window && r) {
+                            bool closedNow = false;
                             while (XPending(display)) {
                                 XEvent ev;
                                 XNextEvent(display, &ev);
-                                if (ev.type == ButtonPress) {
+                                if (ev.type == ClientMessage && static_cast<Atom>(ev.xclient.data.l[0]) == wmDelete) {
+                                    {
+                                        std::lock_guard<std::mutex> kl(keys_mtx);
+                                        keys_down["Escape"] = true;
+                                    }
+                                    ui_active = false;
+                                    Horizon::System::g_sigint_received.store(true, std::memory_order_release);
+                                    if (frameManager) frameManager->close();
+                                    if (x11_window) {
+                                        XDestroyWindow(display, x11_window);
+                                        x11_window = 0;
+                                        XFlush(display);
+                                    }
+                                    closedNow = true;
+                                    break;
+                                } else if (ev.type == ConfigureNotify) {
+                                    if (ev.xconfigure.width > 0 && ev.xconfigure.height > 0) {
+                                        w = ev.xconfigure.width;
+                                        h = ev.xconfigure.height;
+                                    }
+                                } else if (ev.type == KeyPress) {
+                                    KeySym ks = XLookupKeysym(&ev.xkey, 0);
+                                    std::string k = normalizeKeySym(ks);
+                                    if (!k.empty()) {
+                                        std::lock_guard<std::mutex> kl(keys_mtx);
+                                        keys_down[k] = true;
+                                    }
+                                } else if (ev.type == KeyRelease) {
+                                    bool is_repeat = false;
+                                    if (XEventsQueued(display, QueuedAfterReading)) {
+                                        XEvent nev;
+                                        XPeekEvent(display, &nev);
+                                        if (nev.type == KeyPress && nev.xkey.time == ev.xkey.time && nev.xkey.keycode == ev.xkey.keycode) {
+                                            is_repeat = true;
+                                        }
+                                    }
+                                    if (!is_repeat) {
+                                        KeySym ks = XLookupKeysym(&ev.xkey, 0);
+                                        std::string k = normalizeKeySym(ks);
+                                        if (!k.empty()) {
+                                            std::lock_guard<std::mutex> kl(keys_mtx);
+                                            keys_down[k] = false;
+                                        }
+                                    }
+                                } else if (ev.type == ButtonPress) {
                                     r->handleMousePress(ev.xbutton.x, ev.xbutton.y);
                                 } else if (ev.type == MotionNotify) {
                                     r->handleMouseDrag(ev.xmotion.x, ev.xmotion.y);
@@ -2267,11 +3516,10 @@ namespace Horizon {
                                     r->handleMouseRelease(ev.xbutton.x, ev.xbutton.y);
                                 }
                             }
-
-                            int w = 800, h = 600;
-                            ::Window root_ret; int x_ret, y_ret; unsigned int w_ret, h_ret, b_ret, d_ret;
-                            XGetGeometry(display, x11_window, &root_ret, &x_ret, &y_ret, &w_ret, &h_ret, &b_ret, &d_ret);
-                            w = w_ret; h = h_ret;
+                            if (closedNow || !ui_active) {
+                                root_mtx.unlock();
+                                break;
+                            }
 
                             if (!pixmap || pixW != w || pixH != h) {
                                 if (pixmap) XFreePixmap(display, pixmap);
@@ -2280,16 +3528,22 @@ namespace Horizon {
                             }
 
                             // Draw to Pixmap
-                            XSetForeground(display, gc, WhitePixel(display, DefaultScreen(display)));
+                            XSetForeground(display, gc, custom_bg ? bg_color : WhitePixel(display, DefaultScreen(display)));
                             XFillRectangle(display, pixmap, gc, 0, 0, w, h);
                             r->drawLayout(display, pixmap, gc, 0, 0, w, h);
                             
-                            // Copy to Window
+                            // Copy to Window and sync to prevent X11 queue backlog
                             XCopyArea(display, pixmap, x11_window, gc, 0, 0, w, h, 0, 0);
-                            XFlush(display);
+                            XSync(display, False);
+                            auto now_tick = std::chrono::steady_clock::now();
+                            float dt = std::chrono::duration<float>(now_tick - last_tick).count();
+                            last_tick = now_tick;
+                            if (frameManager) frameManager->tick(dt);
                         }
                         root_mtx.unlock();
-                        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+                        auto now = std::chrono::steady_clock::now();
+                        if (next_frame < now) next_frame = now;
+                        std::this_thread::sleep_until(next_frame);
                     }
                 });
 
@@ -2310,7 +3564,16 @@ namespace Horizon {
                     XPutImage(display, x11_window, gc, ximage, 0, 0, 0, 0, currentW, currentH); XFlush(display);
                 });
             }
-            ~AppWindow() { ui_active = false; if (ui_thread.joinable()) ui_thread.join(); if (pixmap) XFreePixmap(display, pixmap); if (display) XCloseDisplay(display); }
+            ~AppWindow() {
+                ui_active = false;
+                if (frameManager) frameManager->close();
+                if (ui_thread.joinable()) ui_thread.join();
+                delete frameManager;
+                frameManager = nullptr;
+                if (pixmap && display) { XFreePixmap(display, pixmap); pixmap = 0; }
+                if (x11_window && display) { XDestroyWindow(display, x11_window); x11_window = 0; }
+                if (display) { XCloseDisplay(display); display = nullptr; }
+            }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
 
@@ -2418,29 +3681,93 @@ namespace Horizon {
             std::string clearColor = "#0f141c";
             std::mutex mtx;
             std::vector<System::Distributed::BaseUnit*> sprites;
+            std::vector<uint32_t> pixels;
+            std::atomic<bool> hasPixelBuffer{false};
+            XImage* ximage = nullptr;
+            std::vector<uint32_t> blitBuffer;
             
             struct DrawCommand {
                 std::string type;
-                float x1, y1, x2, y2;
-                float cx, cy, r;
-                float x, y;
+                float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+                float cx = 0, cy = 0, r = 0;
+                float x = 0, y = 0;
+                float w = 0, h = 0;
                 std::string color;
-                float thickness;
-                int fill;
+                float thickness = 0;
+                int fill = 0;
             };
             std::vector<DrawCommand> commands;
+            bool stagingMode = false;
+            std::string stagingClearColor = "#000000";
+            std::vector<DrawCommand> stagingCommands;
 
-            FrameBufferCanvas(int w, int h) : BaseUnit("FrameBufferCanvas"), width(w), height(h) {}
+            FrameBufferCanvas(int w, int h) : BaseUnit("FrameBufferCanvas"), width(w), height(h), pixels(static_cast<size_t>(std::max(1, w)) * static_cast<size_t>(std::max(1, h)), 0x0f141cu) {}
+            ~FrameBufferCanvas() override {
+                if (ximage) { ximage->data = nullptr; XDestroyImage(ximage); ximage = nullptr; }
+            }
+
+            void beginFrame() {
+                std::lock_guard<std::mutex> lock(mtx);
+                stagingMode = true;
+                stagingCommands.clear();
+            }
+            void present() {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (stagingMode) {
+                    commands.swap(stagingCommands);
+                    clearColor = stagingClearColor;
+                    stagingCommands.clear();
+                }
+            }
 
             void clear() {
                 std::lock_guard<std::mutex> lock(mtx);
+                if (stagingMode) {
+                    stagingClearColor = "#0f141c";
+                    stagingCommands.clear();
+                    return;
+                }
                 commands.clear();
                 clearColor = "#0f141c";
+                std::fill(pixels.begin(), pixels.end(), 0x0f141cu);
+                hasPixelBuffer.store(false, std::memory_order_relaxed);
             }
             void clear(const std::string& color) {
                 std::lock_guard<std::mutex> lock(mtx);
+                if (stagingMode) {
+                    stagingClearColor = color;
+                    stagingCommands.clear();
+                    return;
+                }
                 commands.clear();
                 clearColor = color;
+                uint32_t fillRgb = 0x0f141cu;
+                if (color.size() == 7 && color[0] == '#') {
+                    try { fillRgb = static_cast<uint32_t>(std::stoul(color.substr(1), nullptr, 16)); } catch (...) {}
+                }
+                std::fill(pixels.begin(), pixels.end(), fillRgb);
+                hasPixelBuffer.store(false, std::memory_order_relaxed);
+            }
+            // Lock-free pixel write — safe to call concurrently across disjoint (x, y) or rows in parallel for
+            void setPixel(int x, int y, int r, int g, int b) {
+                if (x < 0 || x >= width || y < 0 || y >= height) return;
+                uint32_t cr = static_cast<uint32_t>(std::clamp(r, 0, 255));
+                uint32_t cg = static_cast<uint32_t>(std::clamp(g, 0, 255));
+                uint32_t cb = static_cast<uint32_t>(std::clamp(b, 0, 255));
+                pixels[static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)] = (cr << 16) | (cg << 8) | cb;
+                hasPixelBuffer.store(true, std::memory_order_relaxed);
+            }
+            template<typename C>
+            void setPixel(int x, int y, const C& c) {
+                if constexpr (std::is_pointer_v<std::decay_t<C>>) {
+                    if (c) setPixel(x, y, c->r, c->g, c->b);
+                } else {
+                    setPixel(x, y, c.r, c.g, c.b);
+                }
+            }
+            template<typename C>
+            void setPixelColor(int x, int y, const C& c) {
+                setPixel(x, y, c);
             }
             void drawLine(float x1, float y1, float x2, float y2, const std::string& color, float thickness) {
                 std::lock_guard<std::mutex> lock(mtx);
@@ -2449,7 +3776,7 @@ namespace Horizon {
                 cmd.x1 = x1; cmd.y1 = y1; cmd.x2 = x2; cmd.y2 = y2;
                 cmd.color = color;
                 cmd.thickness = thickness;
-                commands.push_back(cmd);
+                (stagingMode ? stagingCommands : commands).push_back(cmd);
             }
             void drawCircle(float cx, float cy, float r, const std::string& color, int fill) {
                 std::lock_guard<std::mutex> lock(mtx);
@@ -2458,7 +3785,16 @@ namespace Horizon {
                 cmd.cx = cx; cmd.cy = cy; cmd.r = r;
                 cmd.color = color;
                 cmd.fill = fill;
-                commands.push_back(cmd);
+                (stagingMode ? stagingCommands : commands).push_back(cmd);
+            }
+            void drawRect(float x, float y, float w, float h, const std::string& color, int fill) {
+                std::lock_guard<std::mutex> lock(mtx);
+                DrawCommand cmd;
+                cmd.type = "rect";
+                cmd.x = x; cmd.y = y; cmd.w = w; cmd.h = h;
+                cmd.color = color;
+                cmd.fill = fill;
+                (stagingMode ? stagingCommands : commands).push_back(cmd);
             }
             void drawPixel(float x, float y, const std::string& color) {
                 std::lock_guard<std::mutex> lock(mtx);
@@ -2466,7 +3802,7 @@ namespace Horizon {
                 cmd.type = "pixel";
                 cmd.x = x; cmd.y = y;
                 cmd.color = color;
-                commands.push_back(cmd);
+                (stagingMode ? stagingCommands : commands).push_back(cmd);
             }
             void add(System::Distributed::BaseUnit* sprite) {
                 std::lock_guard<std::mutex> lock(mtx);
@@ -2475,19 +3811,45 @@ namespace Horizon {
 
             void draw(Display* d, ::Window win, GC gc) override {}
             
-            void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int width, int height) override {
+            void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int targetW, int targetH) override {
                 std::lock_guard<std::mutex> lock(mtx);
-                unsigned long bg = parseHexColor(d, clearColor);
-                XSetForeground(d, gc, bg);
-                XFillRectangle(d, win, gc, x, y, width, height);
+                if (hasPixelBuffer.load(std::memory_order_relaxed) && targetW > 0 && targetH > 0) {
+                    int depth = DefaultDepth(d, DefaultScreen(d));
+                    if (!ximage || ximage->width != targetW || ximage->height != targetH) {
+                        if (ximage) { ximage->data = nullptr; XDestroyImage(ximage); }
+                        blitBuffer.resize(static_cast<size_t>(targetW) * static_cast<size_t>(targetH));
+                        ximage = XCreateImage(d, DefaultVisual(d, DefaultScreen(d)), depth, ZPixmap, 0,
+                                              reinterpret_cast<char*>(blitBuffer.data()), targetW, targetH, 32, 0);
+                    }
+                    if (targetW == this->width && targetH == this->height) {
+                        std::memcpy(blitBuffer.data(), pixels.data(), pixels.size() * sizeof(uint32_t));
+                    } else {
+                        float scaleX = static_cast<float>(this->width) / static_cast<float>(targetW);
+                        float scaleY = static_cast<float>(this->height) / static_cast<float>(targetH);
+                        for (int dy = 0; dy < targetH; ++dy) {
+                            int sy = std::min(this->height - 1, static_cast<int>(dy * scaleY));
+                            const uint32_t* srcRow = &pixels[static_cast<size_t>(sy) * static_cast<size_t>(this->width)];
+                            uint32_t* dstRow = &blitBuffer[static_cast<size_t>(dy) * static_cast<size_t>(targetW)];
+                            for (int dx = 0; dx < targetW; ++dx) {
+                                int sx = std::min(this->width - 1, static_cast<int>(dx * scaleX));
+                                dstRow[dx] = srcRow[sx];
+                            }
+                        }
+                    }
+                    XPutImage(d, win, gc, ximage, 0, 0, x, y, targetW, targetH);
+                } else {
+                    unsigned long bg = parseHexColor(d, clearColor);
+                    XSetForeground(d, gc, bg);
+                    XFillRectangle(d, win, gc, x, y, targetW, targetH);
+                }
 
                 for (const auto& cmd : commands) {
                     unsigned long col = parseHexColor(d, cmd.color);
                     XSetForeground(d, gc, col);
                     
                     if (cmd.type == "line") {
-                        float scaleX = (float)width / this->width;
-                        float scaleY = (float)height / this->height;
+                        float scaleX = (float)targetW / this->width;
+                        float scaleY = (float)targetH / this->height;
                         int lx1 = x + (int)(cmd.x1 * scaleX);
                         int ly1 = y + (int)(cmd.y1 * scaleY);
                         int lx2 = x + (int)(cmd.x2 * scaleX);
@@ -2495,8 +3857,8 @@ namespace Horizon {
                         XDrawLine(d, win, gc, lx1, ly1, lx2, ly2);
                     }
                     else if (cmd.type == "circle") {
-                        float scaleX = (float)width / this->width;
-                        float scaleY = (float)height / this->height;
+                        float scaleX = (float)targetW / this->width;
+                        float scaleY = (float)targetH / this->height;
                         int cx = x + (int)(cmd.cx * scaleX);
                         int cy = y + (int)(cmd.cy * scaleY);
                         int r = (int)(cmd.r * (scaleX + scaleY) / 2.0f);
@@ -2506,9 +3868,24 @@ namespace Horizon {
                             XDrawArc(d, win, gc, cx - r, cy - r, r * 2, r * 2, 0, 360 * 64);
                         }
                     }
+                    else if (cmd.type == "rect") {
+                        float scaleX = (float)targetW / this->width;
+                        float scaleY = (float)targetH / this->height;
+                        int rx = x + (int)(cmd.x * scaleX);
+                        int ry = y + (int)(cmd.y * scaleY);
+                        int rw = std::max(0, (int)(cmd.w * scaleX));
+                        int rh = std::max(0, (int)(cmd.h * scaleY));
+                        if (rw > 0 && rh > 0) {
+                            if (cmd.fill) {
+                                XFillRectangle(d, win, gc, rx, ry, static_cast<unsigned int>(rw), static_cast<unsigned int>(rh));
+                            } else {
+                                XDrawRectangle(d, win, gc, rx, ry, static_cast<unsigned int>(rw), static_cast<unsigned int>(rh));
+                            }
+                        }
+                    }
                     else if (cmd.type == "pixel") {
-                        float scaleX = (float)width / this->width;
-                        float scaleY = (float)height / this->height;
+                        float scaleX = (float)targetW / this->width;
+                        float scaleY = (float)targetH / this->height;
                         int px = x + (int)(cmd.x * scaleX);
                         int py = y + (int)(cmd.y * scaleY);
                         XDrawPoint(d, win, gc, px, py);
@@ -2517,16 +3894,16 @@ namespace Horizon {
 
                 for (auto* s : sprites) {
                     if (s) {
-                        float scaleX = (float)width / this->width;
-                        float scaleY = (float)height / this->height;
+                        float scaleX = (float)targetW / this->width;
+                        float scaleY = (float)targetH / this->height;
                         
                         if (s->unitName == "Sprite") {
                             auto pos = s->getPosition();
                             int spx = x + (int)(pos.x * scaleX);
                             int spy = y + (int)(pos.y * scaleY);
-                            s->drawLayout(d, win, gc, spx, spy, width, height);
+                            s->drawLayout(d, win, gc, spx, spy, targetW, targetH);
                         } else {
-                            s->drawLayout(d, win, gc, x, y, width, height);
+                            s->drawLayout(d, win, gc, x, y, targetW, targetH);
                         }
                     }
                 }
@@ -2591,6 +3968,10 @@ namespace Horizon {
             std::mutex mtx;
             Text(std::string t = "", float x = 0, float y = 0) : System::Distributed::BaseUnit("Text"), text(t) {}
             void set_text(std::string t) { std::lock_guard<std::mutex> lock(mtx); text = t; }
+            void setText(std::string t) { set_text(std::move(t)); }
+            void setContent(std::string t) { set_text(std::move(t)); }
+            void setValue(float v) { set_text(std::to_string(v)); }
+            void update(std::string t) { set_text(std::move(t)); }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
 
@@ -2610,6 +3991,7 @@ namespace Horizon {
                 std::lock_guard<std::mutex> lock(mtx);
                 label = l; 
             }
+            void setLabel(std::string l) { set_label(std::move(l)); }
             void show() { std::lock_guard<std::mutex> lock(mtx); visible = true; }
             void hide() { std::lock_guard<std::mutex> lock(mtx); visible = false; }
             void draw(Display* d, ::Window win, GC gc) override {
@@ -2648,7 +4030,9 @@ namespace Horizon {
             
             void update(float _x, float _y) { std::lock_guard<std::mutex> lock(mtx); x = _x; y = _y; }
             void set_color(uint32_t c) { std::lock_guard<std::mutex> lock(mtx); color = c; }
+            void setColor(uint32_t c) { set_color(c); }
             void set_label(std::string l) { std::lock_guard<std::mutex> lock(mtx); label = l; }
+            void setLabel(std::string l) { set_label(std::move(l)); }
             void show() { std::lock_guard<std::mutex> lock(mtx); visible = true; }
             void hide() { std::lock_guard<std::mutex> lock(mtx); visible = false; }
             
@@ -2680,8 +4064,31 @@ namespace Horizon {
             Image::Image lastImg;
             std::mutex mtx;
 
-            Sprite() : BaseUnit("Sprite"), position(0.0f, 0.0f), scale(1.0f, 1.0f), rotation(0.0f) {}
+            bool visible = true;
+            std::vector<uint32_t> local_buffer;
+            std::vector<XPoint> opaque_points;
+            Pixmap mask_pixmap = 0;
+            GC temp_mask_gc = nullptr;
+            Pixmap sprite_pixmap = 0;
+            GC sprite_gc = nullptr;
+            Display* mask_display = nullptr;
+            int maskW = 0, maskH = 0;
+            bool sprite_dirty = true;
 
+            Sprite() : BaseUnit("Sprite"), position(0.0f, 0.0f), scale(1.0f, 1.0f), rotation(0.0f) {}
+            ~Sprite() {
+                if (mask_display) {
+                    if (temp_mask_gc) XFreeGC(mask_display, temp_mask_gc);
+                    if (mask_pixmap) XFreePixmap(mask_display, mask_pixmap);
+                    if (sprite_gc) XFreeGC(mask_display, sprite_gc);
+                    if (sprite_pixmap) XFreePixmap(mask_display, sprite_pixmap);
+                }
+            }
+
+            void setVisible(bool v) {
+                std::lock_guard<std::mutex> lock(mtx);
+                visible = v;
+            }
             void set_position(float x, float y) {
                 std::lock_guard<std::mutex> lock(mtx);
                 position.x = x;
@@ -2690,18 +4097,27 @@ namespace Horizon {
             void setPosition(float x, float y) { set_position(x, y); }
             void set_scale(float sx, float sy) {
                 std::lock_guard<std::mutex> lock(mtx);
-                scale.x = sx;
-                scale.y = sy;
+                if (scale.x != sx || scale.y != sy) {
+                    scale.x = sx;
+                    scale.y = sy;
+                    sprite_dirty = true;
+                }
             }
             void setScale(float sx, float sy) { set_scale(sx, sy); }
             void set_rotation(float r) {
                 std::lock_guard<std::mutex> lock(mtx);
-                rotation = r;
+                if (rotation != r) {
+                    rotation = r;
+                    sprite_dirty = true;
+                }
             }
             void setRotation(float r) { set_rotation(r); }
             void set_image(const Image::Image& img) {
                 std::lock_guard<std::mutex> lock(mtx);
-                lastImg = img;
+                if (lastImg.data != img.data || lastImg.width != img.width || lastImg.height != img.height || lastImg.channels != img.channels) {
+                    lastImg = img;
+                    sprite_dirty = true;
+                }
             }
             void setImage(const Image::Image& img) { set_image(img); }
 
@@ -2710,6 +4126,7 @@ namespace Horizon {
             
             void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int width, int height) override {
                 std::lock_guard<std::mutex> lock(mtx);
+                if (!visible) return;
                 int px = x + (int)position.x;
                 int py = y + (int)position.y;
                 
@@ -2734,75 +4151,142 @@ namespace Horizon {
                 int dstH = (int)(srcH * std::abs(scale.y));
                 if (dstW <= 0 || dstH <= 0) return;
 
-                std::vector<uint32_t> local_buffer(dstW * dstH, 0);
-                std::vector<XPoint> opaque_points;
-                opaque_points.reserve(dstW * dstH);
+                bool needRebuild = sprite_dirty || !sprite_pixmap || !mask_pixmap || mask_display != d || maskW != dstW || maskH != dstH;
+                if (needRebuild) {
+                    local_buffer.assign(dstW * dstH, 0);
+                    opaque_points.clear();
+                    opaque_points.reserve(dstW * dstH);
 
-                float cos_r = std::cos(-rotation);
-                float sin_r = std::sin(-rotation);
+                    float cos_r = std::cos(-rotation);
+                    float sin_r = std::sin(-rotation);
 
-                float srcCX = srcW / 2.0f;
-                float srcCY = srcH / 2.0f;
-                float dstCX = dstW / 2.0f;
-                float dstCY = dstH / 2.0f;
+                    float srcCX = srcW / 2.0f;
+                    float srcCY = srcH / 2.0f;
+                    float dstCX = dstW / 2.0f;
+                    float dstCY = dstH / 2.0f;
 
-                float scX = scale.x != 0.0f ? scale.x : 1.0f;
-                float scY = scale.y != 0.0f ? scale.y : 1.0f;
+                    float scX = scale.x != 0.0f ? scale.x : 1.0f;
+                    float scY = scale.y != 0.0f ? scale.y : 1.0f;
 
-                for (int dy = 0; dy < dstH; ++dy) {
-                    for (int dx = 0; dx < dstW; ++dx) {
-                        float tx = (dx - dstCX) / scX;
-                        float ty = (dy - dstCY) / scY;
-                        float sx = tx * cos_r - ty * sin_r + srcCX;
-                        float sy = tx * sin_r + ty * cos_r + srcCY;
+                    for (int dy = 0; dy < dstH; ++dy) {
+                        for (int dx = 0; dx < dstW; ++dx) {
+                            float tx = (dx - dstCX) / scX;
+                            float ty = (dy - dstCY) / scY;
+                            float sx = tx * cos_r - ty * sin_r + srcCX;
+                            float sy = tx * sin_r + ty * cos_r + srcCY;
 
-                        int isx = (int)std::round(sx);
-                        int isy = (int)std::round(sy);
+                            int isx = (int)std::round(sx);
+                            int isy = (int)std::round(sy);
 
-                        if (isx >= 0 && isx < srcW && isy >= 0 && isy < srcH) {
-                            int srcIdx = (isy * srcW + isx) * srcC;
-                            uint8_t r_col = lastImg.data[srcIdx];
-                            uint8_t g_col = lastImg.data[srcIdx + 1];
-                            uint8_t b_col = lastImg.data[srcIdx + 2];
-                            uint8_t a_col = (srcC >= 4) ? lastImg.data[srcIdx + 3] : 255;
+                            if (isx >= 0 && isx < srcW && isy >= 0 && isy < srcH) {
+                                int srcIdx = (isy * srcW + isx) * srcC;
+                                uint8_t r_col = lastImg.data[srcIdx];
+                                uint8_t g_col = lastImg.data[srcIdx + 1];
+                                uint8_t b_col = lastImg.data[srcIdx + 2];
+                                uint8_t a_col = (srcC >= 4) ? lastImg.data[srcIdx + 3] : 255;
 
-                            if (a_col > 127) {
-                                local_buffer[dy * dstW + dx] = (255 << 24) | (r_col << 16) | (g_col << 8) | b_col;
-                                opaque_points.push_back({ (short)dx, (short)dy });
+                                if (a_col > 127) {
+                                    local_buffer[dy * dstW + dx] = (255 << 24) | (r_col << 16) | (g_col << 8) | b_col;
+                                    opaque_points.push_back({ (short)dx, (short)dy });
+                                }
                             }
                         }
                     }
-                }
 
-                int depth = DefaultDepth(d, DefaultScreen(d));
-                XImage* ximg = XCreateImage(d, DefaultVisual(d, DefaultScreen(d)), depth, ZPixmap, 0,
-                                            (char*)local_buffer.data(), dstW, dstH, 32, 0);
+                    int depth = DefaultDepth(d, DefaultScreen(d));
+                    if (!mask_pixmap || !sprite_pixmap || mask_display != d || maskW != dstW || maskH != dstH) {
+                        if (mask_display) {
+                            if (temp_mask_gc) XFreeGC(mask_display, temp_mask_gc);
+                            if (mask_pixmap) XFreePixmap(mask_display, mask_pixmap);
+                            if (sprite_gc) XFreeGC(mask_display, sprite_gc);
+                            if (sprite_pixmap) XFreePixmap(mask_display, sprite_pixmap);
+                        }
+                        mask_pixmap = XCreatePixmap(d, win, dstW, dstH, 1);
+                        temp_mask_gc = XCreateGC(d, mask_pixmap, 0, NULL);
+                        sprite_pixmap = XCreatePixmap(d, win, dstW, dstH, depth);
+                        sprite_gc = XCreateGC(d, sprite_pixmap, 0, NULL);
+                        mask_display = d;
+                        maskW = dstW;
+                        maskH = dstH;
+                    }
 
-                Pixmap mask_pixmap = XCreatePixmap(d, win, dstW, dstH, 1);
-                GC temp_mask_gc = XCreateGC(d, mask_pixmap, 0, NULL);
+                    XImage* ximg = XCreateImage(d, DefaultVisual(d, DefaultScreen(d)), depth, ZPixmap, 0,
+                                                (char*)local_buffer.data(), dstW, dstH, 32, 0);
+                    XPutImage(d, sprite_pixmap, sprite_gc, ximg, 0, 0, 0, 0, dstW, dstH);
+                    ximg->data = nullptr;
+                    XDestroyImage(ximg);
 
-                XSetForeground(d, temp_mask_gc, 0);
-                XFillRectangle(d, mask_pixmap, temp_mask_gc, 0, 0, dstW, dstH);
+                    XSetForeground(d, temp_mask_gc, 0);
+                    XFillRectangle(d, mask_pixmap, temp_mask_gc, 0, 0, dstW, dstH);
 
-                if (!opaque_points.empty()) {
-                    XSetForeground(d, temp_mask_gc, 1);
-                    XDrawPoints(d, mask_pixmap, temp_mask_gc, opaque_points.data(), opaque_points.size(), CoordModeOrigin);
+                    if (!opaque_points.empty()) {
+                        XSetForeground(d, temp_mask_gc, 1);
+                        XDrawPoints(d, mask_pixmap, temp_mask_gc, opaque_points.data(), opaque_points.size(), CoordModeOrigin);
+                    }
+                    sprite_dirty = false;
                 }
 
                 int ipx = px - dstW / 2;
                 int ipy = py - dstH / 2;
                 XSetClipMask(d, gc, mask_pixmap);
                 XSetClipOrigin(d, gc, ipx, ipy);
-
-                XPutImage(d, win, gc, ximg, 0, 0, ipx, ipy, dstW, dstH);
-
+                XCopyArea(d, sprite_pixmap, win, gc, 0, 0, dstW, dstH, ipx, ipy);
                 XSetClipMask(d, gc, None);
+            }
+            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+        };
 
-                ximg->data = nullptr;
-                XDestroyImage(ximg);
+        class Label : public System::Distributed::BaseUnit {
+        public:
+            std::string text;
+            int posX = 16;
+            int posY = 24;
+            unsigned long fgColor = 0xF0F4FF;
+            unsigned long bgColor = 0x161D2F;
+            bool drawBg = true;
+            std::mutex mtx;
 
-                XFreeGC(d, temp_mask_gc);
-                XFreePixmap(d, mask_pixmap);
+            Label(std::string initialText = "") : BaseUnit("Label"), text(std::move(initialText)) {}
+
+            Label* setText(const std::string& t) {
+                std::lock_guard<std::mutex> lock(mtx);
+                text = t;
+                return this;
+            }
+            Label* setPosition(int x, int y) {
+                std::lock_guard<std::mutex> lock(mtx);
+                posX = x;
+                posY = y;
+                return this;
+            }
+            Label* setColor(int r, int g, int b) {
+                std::lock_guard<std::mutex> lock(mtx);
+                fgColor = ((unsigned long)(r & 0xFF) << 16) | ((unsigned long)(g & 0xFF) << 8) | (unsigned long)(b & 0xFF);
+                return this;
+            }
+            Label* setBackground(int r, int g, int b) {
+                std::lock_guard<std::mutex> lock(mtx);
+                bgColor = ((unsigned long)(r & 0xFF) << 16) | ((unsigned long)(g & 0xFF) << 8) | (unsigned long)(b & 0xFF);
+                drawBg = true;
+                return this;
+            }
+
+            void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) override {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (text.empty()) return;
+                int rx = x + posX;
+                int ry = y + posY;
+                if (drawBg) {
+                    int padX = 8;
+                    int boxW = static_cast<int>(text.size()) * 6 + padX * 2;
+                    int boxH = 22;
+                    XSetForeground(d, gc, bgColor);
+                    XFillRectangle(d, w, gc, rx - padX, ry - 15, boxW, boxH);
+                    XSetForeground(d, gc, 0x3A4A6B);
+                    XDrawRectangle(d, w, gc, rx - padX, ry - 15, boxW, boxH);
+                }
+                XSetForeground(d, gc, fgColor);
+                XDrawString(d, w, gc, rx, ry, text.c_str(), static_cast<int>(text.size()));
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -2814,6 +4298,8 @@ namespace Horizon {
             float value = 0.0f;
             bool isDragging = false;
             int lastX = 0, lastY = 0, lastW = 0, lastH = 0;
+            bool customBounds = false;
+            int bx = 0, by = 0, bw = 0, bh = 0;
             std::mutex mtx;
 
             System::Dataflow::Outlet<float> output;
@@ -2821,6 +4307,13 @@ namespace Horizon {
             Slider(float min = 0.0f, float max = 100.0f) 
                 : BaseUnit("Slider"), minVal(min), maxVal(max), value(min) {
                 output = value;
+            }
+
+            Slider* setBounds(int x, int y, int width, int height) {
+                std::lock_guard<std::mutex> lock(mtx);
+                bx = x; by = y; bw = width; bh = height;
+                customBounds = true;
+                return this;
             }
 
             void setRange(float min, float max) {
@@ -2847,6 +4340,12 @@ namespace Horizon {
 
             void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) override {
                 std::lock_guard<std::mutex> lock(mtx);
+                if (customBounds) {
+                    x += bx;
+                    y += by;
+                    width = bw;
+                    height = bh;
+                }
                 lastX = x; lastY = y; lastW = width; lastH = height;
 
                 // Draw background track (light gray)
@@ -2917,6 +4416,7 @@ namespace Horizon {
     template<typename T>
     inline T horizon_from_string(const std::string& s) {
         if constexpr (std::is_same_v<T, std::string>) return s;
+        else if constexpr (std::is_same_v<T, char>) return s.empty() ? '\0' : s[0];
         else if constexpr (std::is_same_v<T, bool>) return s == "true" || s == "1";
         else if constexpr (std::is_floating_point_v<T>) return s.empty() ? 0.0f : static_cast<T>(std::stof(s));
         else if constexpr (std::is_integral_v<T>) {
@@ -2929,7 +4429,17 @@ namespace Horizon {
         return T();
     }
 
-    template<typename T> std::string horizon_to_string(const T& val) { return "obj"; }
+    template<typename T> std::string horizon_to_string(const T& val) {
+        if constexpr (std::is_pointer_v<T>) {
+            if (!val) return "null";
+            if constexpr (requires { val->toString(); }) {
+                return val->toString();
+            }
+        } else if constexpr (requires { val.toString(); }) {
+            return val.toString();
+        }
+        return "obj";
+    }
     inline std::string horizon_to_string(char v) { return std::string(1, v); }
     inline std::string horizon_to_string(bool v) { return v ? "true" : "false"; }
     template<typename T> inline std::string horizon_to_string(const HorizonList<T>& val) { return val.toString(); }
@@ -2944,6 +4454,7 @@ namespace Horizon {
     inline std::string horizon_to_string(float v) { return std::to_string(v); }
     inline std::string horizon_to_string(double v) { return std::to_string(v); }
     inline std::string horizon_to_string(const System::Type& v) { return v.toString(); }
+    inline std::string horizon_to_string(const System::State& v) { return v.toString(); }
 
     template<typename T>
     inline std::string horizon_to_string(const std::complex<T>& v) {
@@ -2990,6 +4501,18 @@ namespace Horizon {
             else if constexpr (std::is_same_v<T, System::Math::Linalg::Matrix>) return System::Type("Matrix");
             else if constexpr (std::is_same_v<T, System::Math::Linalg::EigsResult>) return System::Type("EigsResult");
             else return System::Type("unknown");
+        }
+    }
+
+    namespace System {
+        namespace Env {
+            inline std::string get(const std::string& name, const std::string& defaultVal = "") {
+                const char* v = std::getenv(name.c_str());
+                return v ? std::string(v) : defaultVal;
+            }
+            inline bool has(const std::string& name) {
+                return std::getenv(name.c_str()) != nullptr;
+            }
         }
     }
 }

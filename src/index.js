@@ -9,6 +9,7 @@
  */
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
@@ -17,7 +18,6 @@ import HorizonLexer from './parser/HorizonLexer.js';
 import HorizonParser from './parser/HorizonParser.js';
 import { HorizonErrorListener } from './compiler/errors.js';
 import { ASTBuilder } from './compiler/ASTBuilder.js';
-import { NodeInterpreter } from './targets/node/NodeInterpreter.js';
 import { CppEmitter } from './targets/cpp/CppEmitter.js';
 import { WasmEmitter } from './targets/wasm/WasmEmitter.js';
 import { NodeWasmRuntime } from './runtime/wasm/node_runtime.js';
@@ -74,8 +74,10 @@ function main() {
                 console.error('Error: No input file specified.');
                 process.exit(1);
             }
-            if (args[1].endsWith('.hzc') || target === 'wasm') {
+            if (args[1].endsWith('.hzc')) {
                 runWasm(args[1]);
+            } else if (target === 'wasm' || target === 'bytecode') {
+                runHzInWasm(args[1], metaOverrides);
             } else {
                 runFile(args[1], metaOverrides);
             }
@@ -118,16 +120,16 @@ function main() {
 
 function printUsage() {
     console.log(`
-🌅 Horizon Language Compiler v0.1.0
+🌅 Horizon Language Compiler v0.2.0
 
 Usage:
-  hzc run <file.hz>                     Interpret a Horizon file
-  hzc build <file.hz> [-o output]       Transpile to C++ (default) or WASM
+  hzc run <file.hz|file.hzc>            Compile & run a Horizon file (or run .hzc bytecode)
+  hzc build <file.hz> [-o output]       Compile to native C++ binary (default) or WASM
   hzc compile-wasm <file.hz> [-o out]   Compile to WASM bytecode (.hzc)
 
 Options:
   --target <target>                     Compilation target:
-                                          - cpp (default), transpiler
+                                          - cpp (default)
                                           - wasm, bytecode
   --plugin <path>                       Path to dynamic plugin manifest.json
   --load-plugin <name>                  Force load a discovered plugin (even if loadByDefault is false)
@@ -135,7 +137,7 @@ Options:
 
 Examples:
   hzc run hello.hz
-  hzc build hello.hz -o hello.cpp
+  hzc build hello.hz -o hello
   hzc build hello.hz --target wasm -o hello.hzc
   hzc compile-wasm hello.hz -o hello.hzc
 `);
@@ -143,15 +145,13 @@ Examples:
 
 const fileToSource = new Map();
 
-async function runFile(filePath, metaOverrides = {}) {
+async function runHzInWasm(filePath, metaOverrides = {}) {
     const ast = loadAst(filePath);
-    // Overwrite metadata from CLI
     if (ast.metadata) {
         Object.assign(ast.metadata.entries, metaOverrides);
     } else if (Object.keys(metaOverrides).length > 0) {
         ast.metadata = { type: 'MetaDeclaration', entries: metaOverrides };
     }
-
     const analyzer = new SemanticAnalyzer();
     try {
         analyzer.analyze(ast, fileToSource);
@@ -160,13 +160,20 @@ async function runFile(filePath, metaOverrides = {}) {
         else console.error('Semantic Error:', e.message);
         process.exit(1);
     }
+    const emitter = new WasmEmitter();
+    const wasmBytes = emitter.emit(ast);
+    const runtime = new NodeWasmRuntime();
+    await runtime.run(Buffer.from(wasmBytes));
+}
 
-    const interpreter = new NodeInterpreter();
+function runFile(filePath, metaOverrides = {}) {
+    const tmpBase = path.join(os.tmpdir(), `hzc_run_${process.pid}_${Date.now()}`);
     try {
-        await interpreter.run(ast);
-    } catch (e) {
-        console.error('Runtime error:', e.message);
-        process.exit(1);
+        buildFile(filePath, tmpBase, metaOverrides);
+        execSync(`"${tmpBase}"`, { stdio: 'inherit' });
+    } finally {
+        try { if (fs.existsSync(tmpBase)) fs.unlinkSync(tmpBase); } catch (_) {}
+        try { if (fs.existsSync(`${tmpBase}.cpp`)) fs.unlinkSync(`${tmpBase}.cpp`); } catch (_) {}
     }
 }
 
@@ -253,8 +260,15 @@ function loadAst(filePath, loadedFiles = new Set(), statements = []) {
                     let anyFound = false;
                     for (const imp of stmt.imports) {
                         const impPath = path.join(projectRoot, 'lib', libRelativePath, imp.name);
-                        if (fs.existsSync(impPath) || fs.existsSync(impPath + '.hz')) {
-                            loadAst(impPath, loadedFiles, statements);
+                        const resolvedImpPath = fs.existsSync(impPath) ? impPath : (fs.existsSync(impPath + '.hz') ? impPath + '.hz' : null);
+                        if (resolvedImpPath && !fs.lstatSync(resolvedImpPath).isDirectory()) {
+                            stmt._hzNamespaceImports = stmt._hzNamespaceImports || [];
+                            stmt._hzNamespaceImports.push({
+                                alias: imp.alias || imp.name,
+                                name: imp.name,
+                                filePath: path.resolve(resolvedImpPath)
+                            });
+                            loadAst(resolvedImpPath, loadedFiles, statements);
                             anyFound = true;
                         }
                     }
@@ -263,6 +277,7 @@ function loadAst(filePath, loadedFiles = new Set(), statements = []) {
                         if (fs.existsSync(modHz)) loadAst(modHz, loadedFiles, statements);
                     }
                 } else if (found && !isDir) {
+                    stmt._hzLoadedFile = path.resolve(fs.existsSync(importPath) ? importPath : importPath + '.hz');
                     loadAst(importPath, loadedFiles, statements);
                 }
             }
@@ -271,7 +286,7 @@ function loadAst(filePath, loadedFiles = new Set(), statements = []) {
         statements.push(stmt);
     }
 
-    return { type: 'Program', statements, metadata: ast.metadata };
+    return { type: 'Program', statements, metadata: ast.metadata, catchClauses: ast.catchClauses || [] };
 }
 
 function buildFile(filePath, outputPath, metaOverrides = {}) {
@@ -289,9 +304,11 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
     const emitter = new CppEmitter(metaOverrides);
     const cppCode = emitter.emit(ast);
 
-    const cppOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath : `${outputPath}.cpp`) : 'out.cpp';
-    const binaryOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath.slice(0, -4) : outputPath) : 'out';
+    const defaultBase = path.join('build', path.basename(filePath, path.extname(filePath)));
+    const cppOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath : `${outputPath}.cpp`) : `${defaultBase}.cpp`;
+    const binaryOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath.slice(0, -4) : outputPath) : defaultBase;
 
+    fs.mkdirSync(path.dirname(path.resolve(cppOutputPath)), { recursive: true });
     fs.writeFileSync(cppOutputPath, cppCode);
     console.log(`[hzc] Generated C++ source -> ${cppOutputPath}`);
 
@@ -345,9 +362,10 @@ function buildWasm(filePath, outputPath, metaOverrides = {}) {
         process.exit(1);
     }
 
+    const defaultHzc = path.join('build', `${path.basename(filePath, path.extname(filePath))}.hzc`);
     const hzcOutputPath = outputPath
         ? (outputPath.endsWith('.hzc') ? outputPath : `${outputPath}.hzc`)
-        : filePath.replace(/\.hz$/, '.hzc');
+        : defaultHzc;
 
     const emitter = new WasmEmitter();
     let wasmBytes;
@@ -358,6 +376,7 @@ function buildWasm(filePath, outputPath, metaOverrides = {}) {
         process.exit(1);
     }
 
+    fs.mkdirSync(path.dirname(path.resolve(hzcOutputPath)), { recursive: true });
     fs.writeFileSync(hzcOutputPath, Buffer.from(wasmBytes));
     console.log(`[hzc] Generated WASM bytecode -> ${hzcOutputPath} (${wasmBytes.length} bytes)`);
 }

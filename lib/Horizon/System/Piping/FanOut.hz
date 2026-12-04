@@ -3,13 +3,13 @@ unit FanOut<T> {
     outputs: [outlet T] = []
 
     constructor(n: int32) {
-        for (let i: int32 = 0; i < n; i = i + 1) {
-            outputs.append(new outlet T())
+        for i: int32 in 0..n {
+            this.outputs.append(new outlet T())
         }
 
-        input.onUpdate = (v: T) {
-            for (let i: int32 = 0; i < outputs.length; i = i + 1) {
-                outputs[i] = v
+        this.input.onUpdate = (v: T) {
+            for i: int32 in 0..this.outputs.length {
+                this.outputs[i] = v
             }
         }
     }

@@ -1,0 +1,4 @@
+module Iris.Storage
+
+// Storage API stubs
+// The implementation is provided by the iris-runtime WASM imports.
