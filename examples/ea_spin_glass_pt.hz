@@ -72,106 +72,58 @@ unit SimSpinner {
     }
 }
 
-unit SpinGlassPTApp {
-    win: Window = new Window("Horizon 3D EA Spin Glass (±J) — Parallel Tempering on @gpu dfor")
-    root: StackLayout = new StackLayout()
-    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 500)
-    hudLabel: Label = new Label("Initializing 3D EA Parallel Tempering...")
-    tempLabel: Label = new Label("T = -- | <E>/N = -- | Cv = --")
-    clusterLabel: Label = new Label("Cluster: --")
-    helpLabel: Label = new Label("Drag Mouse / Right Stick: Rotate 3D | Wheel: Zoom | L1/R1: Temp | Select/Space: @gpu <-> @gpu dfor | Esc: Quit")
-    spinner: SimSpinner
-    gp: Gamepad
-
-    // 3D EA ±J lattice & PT parameters (8x8x8 = 512 spins)
+unit SimWorker {
     L: int32 = 8
     N: int32 = 512
-    R: int32 = 20                // 20 PT temperatures from T=0.45 to T=2.35 (crosses Tc ~ 1.102)
-    numSamples: int32 = 128      // 128 independent disorder realizations
+    R: int32 = 20
+    numSamples: int32 = 128
     thermSweeps: int32 = 250
     measSweeps: int32 = 350
     swapEvery: int32 = 5
     traceEvery: int32 = 10
-    numBins: int32 = 60          // (250 + 350) / 10 = 60 MC time bins
+    numBins: int32 = 60
 
-    temps: [float32] = []
     betas: [float32] = []
-    spins: [int32] = []
-    eOut: [float32] = []
-    e2Out: [float32] = []
-    accOut: [float32] = []
-    eTrace: [float32] = []
+    wSpins: [int32] = []
+    wEOut: [float32] = []
+    wE2Out: [float32] = []
+    wAccOut: [float32] = []
+    wETrace: [float32] = []
 
-    // Averaged observables per temperature
-    avgE: [float64] = []
-    avgCv: [float64] = []
-    avgAcc: [float64] = []
-    avgTrace: [float64] = []
+    hasRequest: bool = false
+    reqDistributed: bool = false
+    running: bool = false
+    resultReady: bool = false
+    lastDt: int64 = 0
+    lastDistributed: bool = false
 
-    selectedTemp: int32 = 0      // Starts at lowest T=0.45 to inspect low-T thermalization
-    distributedMode: bool = false
-    localBaselineMs: int64 = 0
+    constructor(lDim: int32, nSites: int32, nReps: int32, nSamples: int32, nTherm: int32, nMeas: int32, nSwap: int32, nTrace: int32, nBins: int32, betasIn: [float32]) {
+        this.L = lDim
+        this.N = nSites
+        this.R = nReps
+        this.numSamples = nSamples
+        this.thermSweeps = nTherm
+        this.measSweeps = nMeas
+        this.swapEvery = nSwap
+        this.traceEvery = nTrace
+        this.numBins = nBins
+        this.betas = betasIn
 
-    // 3D translucent voxel viewer orbital camera state
-    camAz: float64 = 0.68
-    camPitch: float64 = 0.42
-    camDist: float64 = 2.35
-    dragging: bool = false
-    lastMouseX: int32 = 0
-    lastMouseY: int32 = 0
-
-    prevToggle: bool = false
-    prevL1: bool = false
-    prevR1: bool = false
-    prevStart: bool = false
-
-    constructor() {
-        this.win.setBackground(10, 14, 24)
-        this.canvas.clear("#0c111d")
-        this.gp = new Gamepad(0)
-        this.spinner = new SimSpinner(this.hudLabel)
-
-        // Geometric temperature ladder from T=0.45 to T=2.35 (crosses 3D EA Tc ~ 1.102)
-        tMin: float64 = 0.45
-        tMax: float64 = 2.35
-        ratio: float64 = exp((1.0 / (this.R - 1)) * 1.652923) // ln(2.35 / 0.45) = 1.652923
-        curT: float64 = tMin
-        for r: int32 in 0..this.R {
-            tf: float32 = curT
-            bf: float32 = 1.0 / curT
-            this.temps.append(tf)
-            this.betas.append(bf)
-            this.avgE.append(0.0)
-            this.avgCv.append(0.0)
-            this.avgAcc.append(0.0)
-            curT = curT * ratio
-        }
-
-        this.spins = [int32].alloc(this.numSamples * this.R * this.N)
-        this.eOut = [float32].alloc(this.numSamples * this.R)
-        this.e2Out = [float32].alloc(this.numSamples * this.R)
-        this.accOut = [float32].alloc(this.numSamples * this.R)
-        this.eTrace = [float32].alloc(this.numSamples * this.R * this.numBins)
-        this.avgTrace = [float64].alloc(this.R * this.numBins)
-
-        this.hudLabel.setPosition(16, 22).setColor(251, 191, 36)
-        this.tempLabel.setPosition(16, 44).setColor(56, 189, 248)
-        this.clusterLabel.setPosition(16, 66).setColor(167, 139, 250)
-        this.helpLabel.setPosition(16, 484).setColor(186, 204, 235)
-
-        this.root.add(this.canvas)
-        this.root.add(this.hudLabel)
-        this.root.add(this.tempLabel)
-        this.root.add(this.clusterLabel)
-        this.root.add(this.helpLabel)
-        this.win.root = this.root
-
-        Cluster.setChunkSize(16)
-        Console.log($"3D EA ±J Spin Glass PT ready | L={this.L} (N={this.N}) | R={this.R} temps | Samples={this.numSamples} | Sweeps={this.thermSweeps + this.measSweeps}")
-        Console.log($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) | {Info.summary()}")
+        this.wSpins = [int32].alloc(nSamples * nReps * nSites)
+        this.wEOut = [float32].alloc(nSamples * nReps)
+        this.wE2Out = [float32].alloc(nSamples * nReps)
+        this.wAccOut = [float32].alloc(nSamples * nReps)
+        this.wETrace = [float32].alloc(nSamples * nReps * nBins)
     }
 
-    runSimulationTask(): Future<int64> {
+    requestRun(distributed: bool) {
+        this.reqDistributed = distributed
+        this.resultReady = false
+        this.running = true
+        this.hasRequest = true
+    }
+
+    computeTask(): Future<int64> {
         lDim: int32 = this.L
         nSites: int32 = this.N
         nReps: int32 = this.R
@@ -183,11 +135,11 @@ unit SpinGlassPTApp {
         nTraceEvery: int32 = this.traceEvery
         nBins: int32 = this.numBins
         betasArr: [float32] = this.betas
-        spinsArr: [int32] = this.spins
-        eRes: [float32] = this.eOut
-        e2Res: [float32] = this.e2Out
-        accRes: [float32] = this.accOut
-        eTraceArr: [float32] = this.eTrace
+        spinsArr: [int32] = this.wSpins
+        eRes: [float32] = this.wEOut
+        e2Res: [float32] = this.wE2Out
+        accRes: [float32] = this.wAccOut
+        eTraceArr: [float32] = this.wETrace
 
         t0: int64 = getTimestamp()
 
@@ -364,12 +316,157 @@ unit SpinGlassPTApp {
         }
 
         dt: int64 = getTimestamp() - t0
-        this.spins = spinsArr
-        this.eOut = eRes
-        this.e2Out = e2Res
-        this.accOut = accRes
-        this.eTrace = eTraceArr
+        this.wSpins = spinsArr
+        this.wEOut = eRes
+        this.wE2Out = e2Res
+        this.wAccOut = accRes
+        this.wETrace = eTraceArr
         return dt
+    }
+
+    behavior {
+        loop {
+            if (this.hasRequest) {
+                dist: bool = this.reqDistributed
+                this.hasRequest = false
+                if (dist) {
+                    Cluster.discover()
+                    Cluster.setDistributedEnabled(true)
+                } else {
+                    Cluster.setDistributedEnabled(false)
+                }
+                dt: int64 .= this.computeTask()
+                this.lastDt = dt
+                this.lastDistributed = dist
+                this.running = false
+                this.resultReady = true
+            } else {
+                .= Async.delay(0.02)
+            }
+        }
+    } catch (KilledException) {
+        this.running = false
+    }
+}
+
+unit SpinGlassPTApp {
+    win: Window = new Window("Horizon 3D EA Spin Glass (±J) — Parallel Tempering on @gpu dfor")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 500)
+    hudLabel: Label = new Label("Initializing 3D EA Parallel Tempering...")
+    tempLabel: Label = new Label("T = -- | <E>/N = -- | Cv = --")
+    clusterLabel: Label = new Label("Cluster: --")
+    helpLabel: Label = new Label("Drag Mouse / Right Stick: Rotate 3D | Wheel: Zoom | L1/R1: Temp | Select/Space: @gpu <-> @gpu dfor | Esc: Quit")
+    yLbl0: Label = new Label("-0.4")
+    yLbl1: Label = new Label("-0.8")
+    yLbl2: Label = new Label("-1.2")
+    yLbl3: Label = new Label("-1.6")
+    yLbl4: Label = new Label("-2.0")
+    spinner: SimSpinner
+    worker: SimWorker
+    gp: Gamepad
+
+    // 3D EA ±J lattice & PT parameters (8x8x8 = 512 spins)
+    L: int32 = 8
+    N: int32 = 512
+    R: int32 = 20                // 20 PT temperatures from T=0.45 to T=2.35 (crosses Tc ~ 1.102)
+    numSamples: int32 = 128      // 128 independent disorder realizations
+    thermSweeps: int32 = 250
+    measSweeps: int32 = 350
+    swapEvery: int32 = 5
+    traceEvery: int32 = 10
+    numBins: int32 = 60          // (250 + 350) / 10 = 60 MC time bins
+
+    temps: [float32] = []
+    betas: [float32] = []
+    spins: [int32] = []
+    eOut: [float32] = []
+    e2Out: [float32] = []
+    accOut: [float32] = []
+    eTrace: [float32] = []
+
+    // Averaged observables per temperature
+    avgE: [float64] = []
+    avgCv: [float64] = []
+    avgAcc: [float64] = []
+    avgTrace: [float64] = []
+
+    selectedTemp: int32 = 0      // Starts at lowest T=0.45 to inspect low-T thermalization
+    distributedMode: bool = false
+    pendingRerun: bool = false
+    hasData: bool = false
+    localBaselineMs: int64 = 0
+
+    // 3D translucent voxel viewer orbital camera state
+    camAz: float64 = 0.68
+    camPitch: float64 = 0.42
+    camDist: float64 = 2.35
+    dragging: bool = false
+    lastMouseX: int32 = 0
+    lastMouseY: int32 = 0
+
+    prevToggle: bool = false
+    prevL1: bool = false
+    prevR1: bool = false
+    prevStart: bool = false
+
+    constructor() {
+        this.win.setBackground(10, 14, 24)
+        this.canvas.clear("#0c111d")
+        this.gp = new Gamepad(0)
+        this.spinner = new SimSpinner(this.hudLabel)
+
+        // Geometric temperature ladder from T=0.45 to T=2.35 (crosses 3D EA Tc ~ 1.102)
+        tMin: float64 = 0.45
+        tMax: float64 = 2.35
+        ratio: float64 = exp((1.0 / (this.R - 1)) * 1.652923) // ln(2.35 / 0.45) = 1.652923
+        curT: float64 = tMin
+        for r: int32 in 0..this.R {
+            tf: float32 = curT
+            bf: float32 = 1.0 / curT
+            this.temps.append(tf)
+            this.betas.append(bf)
+            this.avgE.append(0.0)
+            this.avgCv.append(0.0)
+            this.avgAcc.append(0.0)
+            curT = curT * ratio
+        }
+
+        this.spins = [int32].alloc(this.numSamples * this.R * this.N)
+        this.eOut = [float32].alloc(this.numSamples * this.R)
+        this.e2Out = [float32].alloc(this.numSamples * this.R)
+        this.accOut = [float32].alloc(this.numSamples * this.R)
+        this.eTrace = [float32].alloc(this.numSamples * this.R * this.numBins)
+        this.avgTrace = [float64].alloc(this.R * this.numBins)
+
+        this.worker = new SimWorker(this.L, this.N, this.R, this.numSamples, this.thermSweeps, this.measSweeps, this.swapEvery, this.traceEvery, this.numBins, this.betas)
+
+        this.hudLabel.setPosition(16, 22).setColor(251, 191, 36)
+        this.tempLabel.setPosition(16, 44).setColor(56, 189, 248)
+        this.clusterLabel.setPosition(16, 66).setColor(167, 139, 250)
+        this.helpLabel.setPosition(16, 484).setColor(186, 204, 235)
+
+        this.yLbl0.setPosition(8, 105).setColor(148, 163, 184)
+        this.yLbl1.setPosition(8, 190).setColor(148, 163, 184)
+        this.yLbl2.setPosition(8, 275).setColor(148, 163, 184)
+        this.yLbl3.setPosition(8, 360).setColor(148, 163, 184)
+        this.yLbl4.setPosition(8, 443).setColor(148, 163, 184)
+
+        this.root.add(this.canvas)
+        this.root.add(this.hudLabel)
+        this.root.add(this.tempLabel)
+        this.root.add(this.clusterLabel)
+        this.root.add(this.helpLabel)
+        this.root.add(this.yLbl0)
+        this.root.add(this.yLbl1)
+        this.root.add(this.yLbl2)
+        this.root.add(this.yLbl3)
+        this.root.add(this.yLbl4)
+        this.win.root = this.root
+
+        Cluster.setChunkSize(16)
+        Console.log($"3D EA ±J Spin Glass PT ready | L={this.L} (N={this.N}) | R={this.R} temps | Samples={this.numSamples} | Sweeps={this.thermSweeps + this.measSweeps}")
+        Console.log($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) | {Info.summary()}")
     }
 
     aggregateResults() {
@@ -783,29 +880,49 @@ unit SpinGlassPTApp {
         this.tempLabel.setText($"E(t)/N vs MC Sweeps (0..{this.thermSweeps + this.measSweeps}) | T[{rSel}]={this.temps[rSel]} | <E>/N={this.avgE[rSel]} | Cv={this.avgCv[rSel]} | PT={this.avgAcc[rSel]}%")
     }
 
-    runSimulation() {
-        if (this.distributedMode) {
-            Cluster.discover()
-            Cluster.setDistributedEnabled(true)
-            this.hudLabel.setColor(74, 222, 128)
-            this.clusterLabel.setText($"Cluster: {Cluster.summary()}")
-            this.spinner.start($"Running @gpu dfor 3D EA PT ({this.numSamples} samples x {this.R} temps | Nodes={Cluster.nodeCount()} GPUs={Cluster.totalGpus()})")
-        } else {
-            Cluster.setDistributedEnabled(false)
-            this.hudLabel.setColor(251, 191, 36)
-            this.clusterLabel.setText($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) — Press Select/Space for Distributed @gpu dfor")
-            this.spinner.start($"Running LOCAL @gpu 3D EA PT ({this.numSamples} samples x {this.R} temps)")
+    requestSimulation() {
+        if (this.worker.running) {
+            this.pendingRerun = true
+            if (this.distributedMode) {
+                this.clusterLabel.setText("Queued: DISTRIBUTED @gpu dfor (will start when current run finishes)")
+            } else {
+                this.clusterLabel.setText("Queued: LOCAL @gpu (will start when current run finishes)")
+            }
+            return
         }
+        this.pendingRerun = false
+        if (this.distributedMode) {
+            this.hudLabel.setColor(74, 222, 128)
+            this.clusterLabel.setText("Discovering cluster & running @gpu dfor in background (UI stays live!)")
+            this.spinner.start($"Running @gpu dfor 3D EA 8x8x8 PT ({this.numSamples} samples x {this.R}T)")
+        } else {
+            this.hudLabel.setColor(251, 191, 36)
+            this.clusterLabel.setText($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) — Select/Space: Distributed @gpu dfor")
+            this.spinner.start($"Running LOCAL @gpu 3D EA 8x8x8 PT ({this.numSamples} samples x {this.R}T)")
+        }
+        this.worker.requestRun(this.distributedMode)
+    }
 
-        dt: int64 .= this.runSimulationTask()
+    finishSimulation() {
+        this.worker.resultReady = false
+        dt: int64 = this.worker.lastDt
+        wasDist: bool = this.worker.lastDistributed
+
+        this.spins = this.worker.wSpins
+        this.eOut = this.worker.wEOut
+        this.e2Out = this.worker.wE2Out
+        this.accOut = this.worker.wAccOut
+        this.eTrace = this.worker.wETrace
+        this.hasData = true
+
         this.spinner.stop()
         this.aggregateResults()
         this.drawView()
 
-        if (!this.distributedMode) {
+        if (!wasDist) {
             this.localBaselineMs = dt
             this.hudLabel.setText($"[LOCAL @gpu] {dt} ms | {this.numSamples} samples x {this.R}T x {this.N} spins | {GPU.deviceName()}")
-            this.win.setTitle($"3D EA ±J Spin Glass PT — LOCAL @gpu: {dt} ms")
+            this.win.setTitle($"3D EA ±J Spin Glass 8x8x8 PT — LOCAL @gpu: {dt} ms")
             Console.log($"[LOCAL @gpu] {dt} ms | {GPU.deviceName()} ({GPU.backend()})")
         } else {
             nodes: int32 = Cluster.nodeCount()
@@ -817,25 +934,37 @@ unit SpinGlassPTApp {
             }
             this.hudLabel.setText($"[DISTRIBUTED @gpu dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus}")
             this.clusterLabel.setText($"Chunks: {Cluster.lastStats()}")
-            this.win.setTitle($"3D EA ±J Spin Glass PT — DISTRIBUTED @gpu dfor: {dt} ms ({nodes} nodes, {gpus} GPUs)")
+            this.win.setTitle($"3D EA ±J Spin Glass 8x8x8 PT — DISTRIBUTED @gpu dfor: {dt} ms ({nodes} nodes, {gpus} GPUs)")
             Console.log($"[DISTRIBUTED @gpu dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus} | {Cluster.lastStats()}")
+        }
+
+        if (this.pendingRerun) {
+            this.requestSimulation()
         }
     }
 
     behavior {
-        // Initial simulation on local @gpu
-        this.runSimulation()
+        // Draw initial empty frame and kick off first simulation asynchronously
+        this.drawView()
+        this.requestSimulation()
 
         loop {
             if (this.win.isKeyDown("Escape")) {
+                this.worker.kill()
+                this.spinner.kill()
                 this.gp.kill()
                 this.kill()
                 break
             }
 
+            // Pick up completed background simulation without blocking the UI
+            if (this.worker.resultReady) {
+                this.finishSimulation()
+            }
+
             camDirty: bool = false
 
-            // Mouse click-and-drag 3D orbital rotation
+            // Mouse click-and-drag 3D orbital rotation (live even during simulation!)
             mx: int32 = this.win.mouseX()
             my: int32 = this.win.mouseY()
             if (this.win.isMouseDown()) {
@@ -899,20 +1028,22 @@ unit SpinGlassPTApp {
             tog: bool = this.gp.select() || this.win.isKeyDown("Space") || this.win.isKeyDown("Return")
             if (tog && !this.prevToggle) {
                 this.distributedMode = !this.distributedMode
-                this.runSimulation()
+                this.requestSimulation()
             }
             this.prevToggle = tog
 
             // Re-run with Start / R
             st: bool = this.gp.start() || this.win.isKeyDown("r")
             if (st && !this.prevStart) {
-                this.runSimulation()
+                this.requestSimulation()
             }
             this.prevStart = st
 
             .= this.win.frameManager.waitNextFrame()
         }
     } catch (KilledException) {
+        this.worker.kill()
+        this.spinner.kill()
         this.gp.kill()
     }
 }
