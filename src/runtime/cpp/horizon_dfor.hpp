@@ -624,6 +624,7 @@ struct RemoteNode {
     int cores = 1;
     bool hasGpu = false;
     bool binSynced = false;
+    std::string activeHash;
 };
 
 class DforRunner {
@@ -632,6 +633,7 @@ public:
     static constexpr uint8_t CMD_HAS_BIN    = 0x02;
     static constexpr uint8_t CMD_PUT_BIN    = 0x03;
     static constexpr uint8_t CMD_EXEC_CHUNK = 0x04;
+    static constexpr uint8_t CMD_PUT_SRC    = 0x05;
 
     std::mutex mtx;
     std::vector<RemoteNode> remotes;
@@ -643,12 +645,21 @@ public:
     std::string lastStatsStr;
     std::string selfHash;
     std::vector<uint8_t> selfBin;
+    std::string workerSrc;
+    std::string workerSrcHash;
 
     static DforRunner& instance() {
         static DforRunner inst;
         return inst;
     }
     static DforRunner& get() { return instance(); }
+
+    void setWorkerSource(const char* src) {
+        if (src && src[0] != '\0') {
+            workerSrc = src;
+            workerSrcHash = sha256Hex(reinterpret_cast<const uint8_t*>(workerSrc.data()), workerSrc.size());
+        }
+    }
 
     std::string hostArch() const {
 #if defined(__linux__) && defined(__x86_64__)
@@ -763,7 +774,7 @@ public:
         }
 #endif
 
-        // 3) TCP ping each candidate and filter by matching hostArch()
+        // 3) TCP ping each candidate; accept matching hostArch() or any arch when workerSrc is embedded
         std::string myArch = hostArch();
         std::vector<RemoteNode> found;
 
@@ -792,7 +803,7 @@ public:
             if (!readU32(rep.data(), rep.size(), off, cores)) continue;
             if (!readU8(rep.data(), rep.size(), off, hasGpu)) continue;
 
-            if (arch != myArch) continue;
+            if (arch != myArch && workerSrc.empty()) continue;
 
             RemoteNode node;
             node.host = cand.first;
@@ -824,8 +835,54 @@ public:
         (void)node;
         return false;
 #else
-        if (node.binSynced) return true;
+        const char* forceSrc = std::getenv("HZ_DFOR_FORCE_SRC");
+        bool useSrc = (node.arch != hostArch()) || (forceSrc && std::string(forceSrc) == "1");
+
+        if (useSrc) {
+            if (workerSrc.empty() || workerSrcHash.empty()) return false;
+            node.activeHash = workerSrcHash;
+            if (node.binSynced) return true;
+
+            int fd = connectTcpWithTimeout(node.host, node.port, 1500, 60000);
+            if (fd < 0) return false;
+
+            // CMD_HAS_BIN(workerSrcHash)
+            std::vector<uint8_t> req;
+            writeU8(req, CMD_HAS_BIN);
+            writeU16(req, static_cast<uint16_t>(workerSrcHash.size()));
+            req.insert(req.end(), workerSrcHash.begin(), workerSrcHash.end());
+
+            std::vector<uint8_t> rep;
+            if (!sendFrameSock(fd, req) || !recvFrameSock(fd, rep) || rep.empty()) {
+                ::close(fd);
+                return false;
+            }
+
+            if (rep[0] == 1) {
+                ::close(fd);
+                node.binSynced = true;
+                return true;
+            }
+
+            // CMD_PUT_SRC: [uint16 hashLen][workerSrcHash][uint64 srcLen][workerSrc bytes]
+            std::vector<uint8_t> putReq;
+            putReq.reserve(1 + 2 + workerSrcHash.size() + 8 + workerSrc.size());
+            writeU8(putReq, CMD_PUT_SRC);
+            writeU16(putReq, static_cast<uint16_t>(workerSrcHash.size()));
+            putReq.insert(putReq.end(), workerSrcHash.begin(), workerSrcHash.end());
+            writeU64(putReq, static_cast<uint64_t>(workerSrc.size()));
+            putReq.insert(putReq.end(), workerSrc.begin(), workerSrc.end());
+
+            rep.clear();
+            bool ok = sendFrameSock(fd, putReq) && recvFrameSock(fd, rep) && !rep.empty() && rep[0] == 1;
+            ::close(fd);
+            if (ok) node.binSynced = true;
+            return ok;
+        }
+
         if (!ensureSelfBinaryLoaded()) return false;
+        node.activeHash = selfHash;
+        if (node.binSynced) return true;
 
         int fd = connectTcpWithTimeout(node.host, node.port, 1000, 15000);
         if (fd < 0) return false;
@@ -865,19 +922,19 @@ public:
 #endif
     }
 
-    bool execRemoteChunkOnSock(int fd, const std::string& kernelId, int32_t cStart, int32_t cEnd,
+    bool execRemoteChunkOnSock(int fd, const std::string& binHash, const std::string& kernelId, int32_t cStart, int32_t cEnd,
                                std::vector<DforArg>& args, std::mutex& mergeMtx,
                                std::atomic<int>* chunkState = nullptr, bool* didMerge = nullptr) {
         if (didMerge) *didMerge = false;
 #ifdef _WIN32
-        (void)fd; (void)kernelId; (void)cStart; (void)cEnd; (void)args; (void)mergeMtx; (void)chunkState;
+        (void)fd; (void)binHash; (void)kernelId; (void)cStart; (void)cEnd; (void)args; (void)mergeMtx; (void)chunkState;
         return false;
 #else
         std::vector<uint8_t> req;
-        req.reserve(64 + kernelId.size() + selfHash.size());
+        req.reserve(64 + kernelId.size() + binHash.size());
         writeU8(req, CMD_EXEC_CHUNK);
-        writeU16(req, static_cast<uint16_t>(selfHash.size()));
-        req.insert(req.end(), selfHash.begin(), selfHash.end());
+        writeU16(req, static_cast<uint16_t>(binHash.size()));
+        req.insert(req.end(), binHash.begin(), binHash.end());
 
         // Worker payload: [uint16 kernelIdLen][kernelId][int32 start][int32 end][uint32 numArgs]
         writeU16(req, static_cast<uint16_t>(kernelId.size()));
@@ -970,7 +1027,8 @@ public:
 #else
         int fd = connectTcpWithTimeout(node.host, node.port, 1000, 30000);
         if (fd < 0) return false;
-        bool ok = execRemoteChunkOnSock(fd, kernelId, cStart, cEnd, args, mergeMtx);
+        const std::string& binHash = node.activeHash.empty() ? selfHash : node.activeHash;
+        bool ok = execRemoteChunkOnSock(fd, binHash, kernelId, cStart, cEnd, args, mergeMtx);
         ::close(fd);
         return ok;
 #endif
@@ -1020,14 +1078,15 @@ public:
 
         // Cache self binary + SHA-256 once per process (fast in-memory read on subsequent dfor calls)
         if (selfHash.empty()) {
-            if (!readSelfBinary(selfBin) || selfBin.empty()) {
+            if (readSelfBinary(selfBin) && !selfBin.empty()) {
+                selfHash = sha256Hex(selfBin.data(), selfBin.size());
+            } else if (workerSrc.empty()) {
                 localRangeFn(start, end);
                 fillOwners(start, end, 0);
                 std::lock_guard<std::mutex> lock(mtx);
                 lastStatsStr = "local: 1 chunk";
                 return;
             }
-            selfHash = sha256Hex(selfBin.data(), selfBin.size());
         }
 
         std::vector<RemoteNode> activeRemotes = remotes;
@@ -1109,7 +1168,7 @@ public:
 
                     bool didMerge = false;
                     bool ok = execRemoteChunkOnSock(
-                        fd, kernelId, chunks[claimed].first, chunks[claimed].second,
+                        fd, activeRemotes[idx].activeHash, kernelId, chunks[claimed].first, chunks[claimed].second,
                         args, mergeMtx, &chunkStates[claimed], &didMerge);
                     if (!ok) {
                         // Fault tolerance: revert IN_FLIGHT_REMOTE -> PENDING if not already stolen/done
@@ -1184,10 +1243,11 @@ public:
             if (t.joinable()) t.join();
         }
 
-        // Persist updated binSynced flags back to remotes
+        // Persist updated binSynced flags and activeHash back to remotes
         for (size_t i = 0; i < activeRemotes.size() && i < remotes.size(); ++i) {
             if (activeRemotes[i].binSynced) {
                 remotes[i].binSynced = true;
+                remotes[i].activeHash = activeRemotes[i].activeHash;
             }
         }
 
@@ -1268,6 +1328,7 @@ public:
             << " | " << cores << (cores == 1 ? " core" : " cores")
             << " | " << gpus << (gpus == 1 ? " GPU" : " GPUs")
             << " (";
+        const std::string myArch = hostArch();
         bool first = true;
         if (localEnabled) {
             oss << "local " << localCores() << "c";
@@ -1276,6 +1337,13 @@ public:
         for (const auto& r : remotes) {
             if (!first) oss << " + ";
             oss << r.name << " " << std::max(1, r.cores) << "c";
+            if (!r.arch.empty() && r.arch != myArch) {
+                size_t dash = r.arch.find('-');
+                size_t myDash = myArch.find('-');
+                bool sameOs = (dash != std::string::npos && myDash != std::string::npos &&
+                               r.arch.compare(0, dash, myArch, 0, myDash) == 0);
+                oss << "/" << (sameOs ? r.arch.substr(dash + 1) : r.arch);
+            }
             first = false;
         }
         oss << ")";

@@ -38,6 +38,7 @@ export class CppEmitter {
         this.usedPlugins = new Set();
         this._gpuKernelCounter = 0;
         this._dforKernels = [];
+        this._dforHelperDecls = [];
     }
 
     _splitTopLevel(str, sepChar = ',') {
@@ -200,6 +201,7 @@ export class CppEmitter {
         this.ast = ast;
         this._gpuKernelCounter = 0;
         this._dforKernels = [];
+        this._dforHelperDecls = [];
         this.output = '#include "src/runtime/cpp/horizon_runtime.hpp"\n';
         const hasGpuLoop = this._hasGpuLoop(ast);
         if (hasGpuLoop) {
@@ -249,6 +251,38 @@ export class CppEmitter {
         Object.assign(this.metadata, this.metaOverrides);
         this.visit(ast);
         return this.output;
+    }
+
+    _buildDforWorkerSource() {
+        const lines = [
+            '#define HORIZON_NO_X11',
+            '#include "horizon_runtime.hpp"',
+            '#include "horizon_dfor.hpp"',
+            '#include <iostream>',
+            '#include <string>',
+            '#include <vector>',
+            '#include <thread>',
+            '#include <atomic>',
+            'using namespace Horizon;',
+            '',
+        ];
+        if (this._dforHelperDecls && this._dforHelperDecls.length > 0) {
+            lines.push(this._dforHelperDecls.join(''));
+        }
+        for (const k of this._dforKernels) {
+            lines.push(k.code);
+        }
+        lines.push('int main(int argc, char** argv) {');
+        for (const k of this._dforKernels) {
+            lines.push(`    Horizon::Distributed::registerKernel("${k.id}", ${k.fnName});`);
+        }
+        lines.push('    return Horizon::Distributed::runWorkerLoop(argc, argv);');
+        lines.push('}');
+        let src = lines.join('\n') + '\n';
+        if (src.includes('HZDFORSRC')) {
+            src = src.replace(/HZDFORSRC/g, 'HZDFOR_SRC');
+        }
+        return src;
     }
 
     _extractBaseClassName(objType) {
@@ -903,7 +937,11 @@ export class CppEmitter {
                 for (const s of node.statements) {
                     if (s.type === 'StructDeclaration' || s.type === 'UnitDeclaration') {
                         const gp = s.genericParams?.length ? `template<${s.genericParams.map(p => `typename ${p}`).join(', ')}> ` : '';
-                        this.output += `${gp}struct ${s.name};\n`;
+                        const fwd = `${gp}struct ${s.name};\n`;
+                        this.output += fwd;
+                        if (s.type === 'StructDeclaration') {
+                            this._dforHelperDecls.push(fwd);
+                        }
                     } else if (s.type === 'ClassDeclaration') {
                         const gp = s.genericParams?.length ? `template<${s.genericParams.map(p => `typename ${p}`).join(', ')}> ` : '';
                         this.output += `${gp}class ${s.name};\n`;
@@ -922,7 +960,13 @@ export class CppEmitter {
                 }
                 if (topLevelConsts.length > 0) this.output += '\n';
 
-                for (const decl of topLevelDecls) this.visit(decl);
+                for (const decl of topLevelDecls) {
+                    const startPos = this.output.length;
+                    this.visit(decl);
+                    if (decl.type === 'StructDeclaration' || decl.type === 'FunctionDeclaration') {
+                        this._dforHelperDecls.push(this.output.slice(startPos));
+                    }
+                }
 
                 if (this.isPlugin) {
                     this.output += `\nextern "C" Horizon::System::Distributed::BaseUnit* horizon_hzp_spawn(const char* unitName, void* hostCanvas, void* hostVfs) {\n`;
@@ -1005,6 +1049,8 @@ export class CppEmitter {
                         for (const k of this._dforKernels) {
                             this.output += k.code + '\n';
                         }
+                        const workerSrc = this._buildDforWorkerSource();
+                        this.output += `static const char* _HZ_DFOR_WORKER_SRC = R"HZDFORSRC(${workerSrc})HZDFORSRC";\n`;
                     }
 
                     this.output += `\nint main(int argc, char** argv) {\n`;
@@ -1013,6 +1059,7 @@ export class CppEmitter {
                         for (const k of this._dforKernels) {
                             this.output += `    Horizon::Distributed::registerKernel("${k.id}", ${k.fnName});\n`;
                         }
+                        this.output += `    Horizon::Distributed::DforRunner::get().setWorkerSource(_HZ_DFOR_WORKER_SRC);\n`;
                         this.output += `    if (argc >= 2 && std::string(argv[1]) == "--hz-dfor-worker") {\n`;
                         this.output += `        return Horizon::Distributed::runWorkerLoop(argc, argv);\n`;
                         this.output += `    }\n`;
@@ -1067,6 +1114,8 @@ export class CppEmitter {
                         for (const k of this._dforKernels) {
                             this.output += k.code + '\n';
                         }
+                        const workerSrc = this._buildDforWorkerSource();
+                        this.output += `static const char* _HZ_DFOR_WORKER_SRC = R"HZDFORSRC(${workerSrc})HZDFORSRC";\n`;
                     }
                     let dforPreamble = '';
                     if (this._dforKernels.length > 0) {
@@ -1074,6 +1123,7 @@ export class CppEmitter {
                         for (const k of this._dforKernels) {
                             dforPreamble += `    Horizon::Distributed::registerKernel("${k.id}", ${k.fnName});\n`;
                         }
+                        dforPreamble += `    Horizon::Distributed::DforRunner::get().setWorkerSource(_HZ_DFOR_WORKER_SRC);\n`;
                         dforPreamble += `    if (argc >= 2 && std::string(argv[1]) == "--hz-dfor-worker") {\n`;
                         dforPreamble += `        return Horizon::Distributed::runWorkerLoop(argc, argv);\n`;
                         dforPreamble += `    }\n`;

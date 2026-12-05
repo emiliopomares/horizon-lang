@@ -4,6 +4,9 @@ import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
+import { fileURLToPath } from 'url';
+
+const runtimeCppDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../runtime/cpp');
 
 const MULTICAST_ADDR = '239.255.42.99';
 const MULTICAST_PORT = 42990;
@@ -12,6 +15,7 @@ const CMD_PING       = 0x01;
 const CMD_HAS_BIN    = 0x02;
 const CMD_PUT_BIN    = 0x03;
 const CMD_EXEC_CHUNK = 0x04;
+const CMD_PUT_SRC    = 0x05;
 
 function isValidHash(hash) {
     return typeof hash === 'string' && /^[0-9a-fA-F]{16,128}$/.test(hash);
@@ -195,6 +199,79 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
             } catch (err) {
                 try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
                 console.error(`[hzd] Failed to store binary ${hash}:`, err.message);
+                return Buffer.from([0]);
+            }
+        }
+
+        if (cmd === CMD_PUT_SRC) {
+            if (body.length < 3) return Buffer.from([0]);
+            const hashLen = body.readUInt16LE(1);
+            if (body.length < 3 + hashLen + 8) return Buffer.from([0]);
+            const hash = body.subarray(3, 3 + hashLen).toString('utf8');
+            if (!isValidHash(hash)) return Buffer.from([0]);
+            const srcLen = Number(body.readBigUInt64LE(3 + hashLen));
+            const dataStart = 3 + hashLen + 8;
+            if (body.length < dataStart + srcLen) return Buffer.from([0]);
+            const srcBytes = body.subarray(dataStart, dataStart + srcLen);
+
+            const binPath = getBinPath(hash);
+            const tmpCpp = path.join(cacheDir, `${hash}.cpp`);
+            const tmpBin = `${binPath}.tmp.${process.pid}.${Date.now()}`;
+            const compiler = process.platform === 'darwin' ? 'clang++' : 'g++';
+            const startMs = Date.now();
+
+            try {
+                fs.writeFileSync(tmpCpp, srcBytes);
+            } catch (err) {
+                console.error(`[hzd] Failed to write source ${hash.slice(0, 12)}:`, err.message);
+                return Buffer.from([0]);
+            }
+
+            console.log(`[hzd] Compiling remote worker ${hash.slice(0, 12)} for ${arch}...`);
+
+            const ok = await new Promise((resolve) => {
+                let stderr = '';
+                const proc = spawn(
+                    compiler,
+                    ['-std=c++20', '-O3', '-DHORIZON_NO_X11', `-I${runtimeCppDir}`, tmpCpp, '-o', tmpBin, '-lpthread'],
+                    { stdio: ['ignore', 'pipe', 'pipe'] }
+                );
+                proc.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+                proc.on('error', (err) => {
+                    console.error(`[hzd] Compiler spawn error for ${hash.slice(0, 12)}:`, err.message);
+                    resolve(false);
+                });
+                proc.on('close', (code) => {
+                    if (code === 0) {
+                        resolve(true);
+                    } else {
+                        console.error(`[hzd] Compilation failed for ${hash.slice(0, 12)} (exit ${code}):\n${stderr}`);
+                        resolve(false);
+                    }
+                });
+            });
+
+            try { if (fs.existsSync(tmpCpp)) fs.unlinkSync(tmpCpp); } catch (_) {}
+
+            if (!ok) {
+                try { if (fs.existsSync(tmpBin)) fs.unlinkSync(tmpBin); } catch (_) {}
+                return Buffer.from([0]);
+            }
+
+            try {
+                fs.chmodSync(tmpBin, 0o755);
+                fs.renameSync(tmpBin, binPath);
+                const old = workers.get(hash);
+                if (old) {
+                    old.kill();
+                    workers.delete(hash);
+                }
+                const elapsedMs = Date.now() - startMs;
+                console.log(`[hzd] Compiled & cached ${hash.slice(0, 12)} (${elapsedMs} ms)`);
+                return Buffer.from([1]);
+            } catch (err) {
+                try { if (fs.existsSync(tmpBin)) fs.unlinkSync(tmpBin); } catch (_) {}
+                console.error(`[hzd] Failed to finalize compiled binary ${hash.slice(0, 12)}:`, err.message);
                 return Buffer.from([0]);
             }
         }
