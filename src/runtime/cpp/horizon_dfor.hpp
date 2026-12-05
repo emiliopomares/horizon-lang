@@ -421,7 +421,10 @@ inline int connectTcpWithTimeout(const std::string& host, int port, int connectT
         pollfd pfd{};
         pfd.fd = fd;
         pfd.events = POLLOUT;
-        int pr = ::poll(&pfd, 1, connectTimeoutMs);
+        int pr = 0;
+        do {
+            pr = ::poll(&pfd, 1, connectTimeoutMs);
+        } while (pr < 0 && errno == EINTR);
         if (pr <= 0) {
             ::close(fd);
             return -1;
@@ -747,6 +750,7 @@ public:
                         pfd.fd = sock;
                         pfd.events = POLLIN;
                         int pr = ::poll(&pfd, 1, remMs);
+                        if (pr < 0 && errno == EINTR) continue;
                         if (pr <= 0) break;
 
                         char buf[1024];
@@ -842,6 +846,7 @@ public:
                             if (remMs <= 0) break;
 
                             int pr = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), remMs);
+                            if (pr < 0 && errno == EINTR) continue;
                             if (pr <= 0) break;
 
                             for (size_t i = pfds.size(); i-- > 0; ) {
@@ -866,6 +871,14 @@ public:
             }
         }
 #endif
+
+        // Also re-probe any previously known remotes so transient WiFi hiccups don't drop them
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            for (const auto& prev : remotes) {
+                addCandidate(prev.host, prev.port);
+            }
+        }
 
         // 3) TCP ping each candidate; accept matching hostArch() or any arch when workerSrc is embedded
         std::string myArch = hostArch();
@@ -913,6 +926,10 @@ public:
         std::lock_guard<std::mutex> lock(mtx);
         remotes = std::move(found);
         discovered = true;
+        if (std::getenv("HZ_DFOR_DEBUG")) {
+            std::cerr << "[dfor] discover: candidates=" << candidates.size()
+                      << " remotes=" << remotes.size() << "\n";
+        }
         return static_cast<int32_t>(remotes.size()) + (localEnabled ? 1 : 0);
     }
 
