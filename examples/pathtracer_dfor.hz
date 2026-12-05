@@ -3,7 +3,7 @@ from Horizon.UI import Window, StackLayout, Label
 from Horizon.UI2D import FrameBufferCanvas
 from Horizon.System.IO import Console
 from Horizon.System.Time import getTimestamp
-from Horizon.System import Info
+from Horizon.System import Info, Async
 from Horizon.System.GPU import GPU
 from Horizon.System.Cluster import Cluster
 from Horizon.System.Devices.Gamepad import Gamepad
@@ -278,6 +278,48 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32): uint32 {
     return 4278190080 + ri * 65536 + gi * 256 + bi
 }
 
+unit RenderSpinner {
+    lbl: Label
+    active: bool = false
+    prefix: string = "Rendering"
+    step: int32 = 0
+    startMs: int64 = 0
+
+    constructor(lbl: Label) {
+        this.lbl = lbl
+    }
+
+    start(prefix: string) {
+        this.prefix = prefix
+        this.step = 0
+        this.startMs = getTimestamp()
+        this.active = true
+    }
+
+    stop() {
+        this.active = false
+    }
+
+    behavior {
+        loop {
+            if (this.active) {
+                dots: string = "."
+                if (this.step == 1) {
+                    dots = ".."
+                } else if (this.step == 2) {
+                    dots = "..."
+                }
+                elapsedSec: int64 = (getTimestamp() - this.startMs) / 1000
+                this.lbl.setText($"{this.prefix} {dots}  ({elapsedSec}s)")
+                this.step = (this.step + 1) % 3
+            }
+            .= Async.delay(0.35)
+        }
+    } catch (KilledException) {
+        this.active = false
+    }
+}
+
 unit PathTracerApp {
     win: Window = new Window("Horizon Path Tracer 3D — 1-Node vs Distributed dfor")
     root: StackLayout = new StackLayout()
@@ -285,11 +327,12 @@ unit PathTracerApp {
     hudLabel: Label = new Label("Initializing Path Tracer 3D...")
     clusterLabel: Label = new Label("Cluster: scanning...")
     helpLabel: Label = new Label("Select / Space: Toggle 1-Node <-> Distributed dfor | L1/R1: Samples | Esc: Quit")
+    spinner: RenderSpinner
     gp: Gamepad
 
     width: int32 = 640
     height: int32 = 400
-    samples: int32 = 48
+    samples: int32 = 1024
     distributedMode: bool = false
     localBaselineMs: int64 = 0
     pixels: [uint32] = []
@@ -302,6 +345,7 @@ unit PathTracerApp {
     constructor() {
         this.win.setBackground(10, 14, 24)
         this.gp = new Gamepad(0)
+        this.spinner = new RenderSpinner(this.hudLabel)
         this.pixels = [uint32].alloc(this.width * this.height)
         this.rowOwners = [int32].alloc(this.height)
 
@@ -354,27 +398,12 @@ unit PathTracerApp {
         this.canvas.present()
     }
 
-    renderScene() {
+    runRenderTask(): Future<int64> {
         w: int32 = this.width
         h: int32 = this.height
         spp: int32 = this.samples
         outPixels: [uint32] = this.pixels
         owners: [int32] = this.rowOwners
-
-        if (this.distributedMode) {
-            Cluster.discover()
-            Cluster.setDistributedEnabled(true)
-            this.hudLabel.setColor(74, 222, 128)
-            this.hudLabel.setText($"Rendering DISTRIBUTED (dfor) | {spp} spp | Nodes={Cluster.nodeCount()} Cores={Cluster.totalCores()} GPUs={Cluster.totalGpus()}...")
-            this.clusterLabel.setText($"Cluster: {Cluster.summary()}")
-        } else {
-            Cluster.setDistributedEnabled(false)
-            this.hudLabel.setColor(251, 191, 36)
-            localGpuInit: int32 = 0
-            if (GPU.isAvailable()) { localGpuInit = 1 }
-            this.hudLabel.setText($"Rendering LOCAL (1 node) | {spp} spp | Cores={Info.parallelWorkers()} GPUs={localGpuInit}...")
-            this.clusterLabel.setText($"Cluster: 1 local node ({Info.parallelWorkers()} cores) — press Select/Space for Distributed dfor")
-        }
 
         Cluster.bindRowOwners(owners)
         t0: int64 = getTimestamp()
@@ -388,6 +417,29 @@ unit PathTracerApp {
         dt: int64 = getTimestamp() - t0
         this.pixels = outPixels
         this.rowOwners = owners
+        return dt
+    }
+
+    renderScene() {
+        spp: int32 = this.samples
+
+        if (this.distributedMode) {
+            Cluster.discover()
+            Cluster.setDistributedEnabled(true)
+            this.hudLabel.setColor(74, 222, 128)
+            this.clusterLabel.setText($"Cluster: {Cluster.summary()}")
+            this.spinner.start($"Rendering DISTRIBUTED ({spp} spp | Nodes={Cluster.nodeCount()} Cores={Cluster.totalCores()} GPUs={Cluster.totalGpus()})")
+        } else {
+            Cluster.setDistributedEnabled(false)
+            this.hudLabel.setColor(251, 191, 36)
+            localGpuInit: int32 = 0
+            if (GPU.isAvailable()) { localGpuInit = 1 }
+            this.clusterLabel.setText($"Cluster: 1 local node ({Info.parallelWorkers()} cores) — press Select/Space for Distributed dfor")
+            this.spinner.start($"Rendering LOCAL 1-NODE ({spp} spp | Cores={Info.parallelWorkers()} GPUs={localGpuInit})")
+        }
+
+        dt: int64 .= this.runRenderTask()
+        this.spinner.stop()
         this.presentBuffer()
 
         if (!this.distributedMode) {
@@ -433,11 +485,11 @@ unit PathTracerApp {
 
             bL1: bool = this.gp.l1() || this.win.isKeyDown("minus")
             bR1: bool = this.gp.r1() || this.win.isKeyDown("equal")
-            if (bL1 && !this.prevL1 && this.samples > 16) {
+            if (bL1 && !this.prevL1 && this.samples > 64) {
                 this.samples = this.samples / 2
                 this.renderScene()
             }
-            if (bR1 && !this.prevR1 && this.samples < 256) {
+            if (bR1 && !this.prevR1 && this.samples < 4096) {
                 this.samples = this.samples * 2
                 this.renderScene()
             }

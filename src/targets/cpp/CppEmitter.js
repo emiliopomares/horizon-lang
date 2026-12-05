@@ -2632,7 +2632,10 @@ export class CppEmitter {
         this.indentLevel++;
 
         if (isAsync) {
-            const inner = isVoid ? 'void' : this.mapType(m.returnType);
+            const mappedRet = isVoid ? 'void' : this.mapType(m.returnType);
+            const inner = mappedRet.startsWith('std::future<') && mappedRet.endsWith('>')
+                ? mappedRet.slice(12, -1)
+                : mappedRet;
             this.output += this.indent() + `return std::async(std::launch::async, [=, this]() mutable -> ${inner} {\n`;
             this.indentLevel++;
             this.output += this.indent() + `Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
