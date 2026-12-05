@@ -704,7 +704,6 @@ public:
             std::stringstream ss(envNodes);
             std::string item;
             while (std::getline(ss, item, ',')) {
-                // trim whitespace
                 size_t a = item.find_first_not_of(" \t\r\n");
                 size_t b = item.find_last_not_of(" \t\r\n");
                 if (a == std::string::npos) continue;
@@ -714,6 +713,28 @@ public:
                     std::string h = trimmed.substr(0, colon);
                     int p = std::atoi(trimmed.substr(colon + 1).c_str());
                     addCandidate(h, p);
+                }
+            }
+        }
+
+        // 1.5) Load recently seen LAN peers from ~/.cache/hzd/known_peers.txt as fast priority hints
+        auto getPeersFilePath = []() -> std::string {
+            const char* home = std::getenv("HOME");
+            if (!home || !home[0]) return "";
+            return std::string(home) + "/.cache/hzd/known_peers.txt";
+        };
+        {
+            std::string peersPath = getPeersFilePath();
+            if (!peersPath.empty()) {
+                std::ifstream pf(peersPath);
+                std::string line;
+                while (std::getline(pf, line)) {
+                    size_t colon = line.rfind(':');
+                    if (colon != std::string::npos) {
+                        std::string h = line.substr(0, colon);
+                        int p = std::atoi(line.substr(colon + 1).c_str());
+                        addCandidate(h, p);
+                    }
                 }
             }
         }
@@ -806,7 +827,7 @@ public:
                 }
                 ::freeifaddrs(ifa);
 
-                const size_t batchSz = 128;
+                const size_t batchSz = 32;
                 for (size_t off = 0; off < scanIps.size(); off += batchSz) {
                     size_t endIdx = std::min(scanIps.size(), off + batchSz);
                     std::vector<pollfd> pfds;
@@ -838,7 +859,7 @@ public:
                     }
 
                     if (!pfds.empty()) {
-                        auto batchDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(450);
+                        auto batchDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
                         while (!pfds.empty()) {
                             auto now = std::chrono::steady_clock::now();
                             if (now >= batchDeadline) break;
@@ -886,7 +907,7 @@ public:
 
 #ifndef _WIN32
         for (const auto& cand : candidates) {
-            int fd = connectTcpWithTimeout(cand.first, cand.second, 800, 1500);
+            int fd = connectTcpWithTimeout(cand.first, cand.second, 1200, 1500);
             if (fd < 0) continue;
 
             std::vector<uint8_t> req;
@@ -922,6 +943,19 @@ public:
             found.push_back(std::move(node));
         }
 #endif
+
+        // Persist discovered LAN peers for instant reconnection on future runs
+        if (!found.empty()) {
+            std::string peersPath = getPeersFilePath();
+            if (!peersPath.empty()) {
+                std::ofstream pf(peersPath, std::ios::trunc);
+                for (const auto& n : found) {
+                    if (n.host != "127.0.0.1") {
+                        pf << n.host << ":" << n.port << "\n";
+                    }
+                }
+            }
+        }
 
         std::lock_guard<std::mutex> lock(mtx);
         remotes = std::move(found);
