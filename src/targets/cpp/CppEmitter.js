@@ -202,6 +202,7 @@ export class CppEmitter {
         this._gpuKernelCounter = 0;
         this._dforKernels = [];
         this._dforHelperDecls = [];
+        this._dforUsesGpu = false;
         this.output = '#include "src/runtime/cpp/horizon_runtime.hpp"\n';
         const hasGpuLoop = this._hasGpuLoop(ast);
         if (hasGpuLoop) {
@@ -258,14 +259,19 @@ export class CppEmitter {
             '#define HORIZON_NO_X11',
             '#include "horizon_runtime.hpp"',
             '#include "horizon_dfor.hpp"',
+        ];
+        if (this._dforUsesGpu) {
+            lines.push('#include "horizon_gpu.hpp"');
+        }
+        lines.push(
             '#include <iostream>',
             '#include <string>',
             '#include <vector>',
             '#include <thread>',
             '#include <atomic>',
             'using namespace Horizon;',
-            '',
-        ];
+            ''
+        );
         if (this._dforHelperDecls && this._dforHelperDecls.length > 0) {
             lines.push(this._dforHelperDecls.join(''));
         }
@@ -2058,10 +2064,130 @@ export class CppEmitter {
                 this.varTypeMap.set(node.id, cppVarType);
                 const startCode = this.visit(node.start);
                 const endCode = this.visit(node.end);
+                const oldUnitName = this.currentUnitName;
+                const oldOwnerKind = this.currentOwnerKind;
+                if (node.isDistributed) {
+                    this.currentUnitName = null;
+                    this.currentOwnerKind = null;
+                }
                 this.indentLevel++;
                 const bodyCode = this.visit(node.body);
                 this.indentLevel--;
+                this.currentUnitName = oldUnitName;
+                this.currentOwnerKind = oldOwnerKind;
                 this.declaredVars = oldDeclared;
+
+                if (node.isDistributed && node._dforMeta) {
+                    const meta = node._dforMeta;
+                    const iterVar = meta.iterVar || node.id;
+                    const kernelId = `_hz_dfor_${this._dforKernels.length}`;
+                    const fnName = `${kernelId}_fn`;
+                    const ind = this.indent();
+                    const ind1 = ind + '    ';
+                    const ind2 = ind1 + '    ';
+
+                    const unpackLines = [];
+                    const packBackLines = [];
+                    const argLines = [];
+                    let argIdx = 0;
+
+                    for (const b of meta.buffers) {
+                        const elemCpp = this.mapType(b.elemType);
+                        unpackLines.push(`    auto ${b.name} = _hz_args[${argIdx}].toList<${elemCpp}>();`);
+                        if (b.write) {
+                            packBackLines.push(`    _hz_args[${argIdx}].fromList(${b.name});`);
+                        }
+                        argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::buffer(${b.name}, ${!b.write}, ${b.write}));`);
+                        argIdx++;
+                    }
+                    for (const s of meta.scalars) {
+                        if (s.type === 'string') {
+                            unpackLines.push(`    std::string ${s.name} = _hz_args[${argIdx}].strVal;`);
+                            argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::str(${s.name}));`);
+                        } else {
+                            const cppT = this.mapType(s.type);
+                            unpackLines.push(`    ${cppT} ${s.name} = _hz_args[${argIdx}].asScalar<${cppT}>();`);
+                            argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::scalar(${s.name}));`);
+                        }
+                        argIdx++;
+                    }
+
+                    let workerExecBlock =
+                        `    Horizon::System::parallel_for_range<int32_t>(_hz_s, _hz_e, false, [&](int32_t ${iterVar}) {\n` +
+                        `${bodyCode}` +
+                        `    });\n`;
+                    let localExecBlock =
+                        `${ind2}Horizon::System::parallel_for_range<int32_t>(_hz_ls, _hz_le, false, [&](int32_t ${iterVar}) {\n` +
+                        `${bodyCode}` +
+                        `${ind2}});\n`;
+
+                    if (node._gpuMeta) {
+                        this._dforUsesGpu = true;
+                        const gpuId = `_hz_gpu_${this._gpuKernelCounter++}`;
+                        const openclSrc = this._buildGpuKernelSource(node, 'opencl', gpuId);
+                        const cudaSrc = this._buildGpuKernelSource(node, 'cuda', gpuId);
+                        const metalSrc = this._buildGpuKernelSource(node, 'metal', gpuId);
+                        const gmeta = node._gpuMeta;
+
+                        const buildGpuArgLines = (prefix, sVar, eVar) => {
+                            const out = [];
+                            for (const b of gmeta.buffers) {
+                                out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::buffer(${b.name}, ${!b.write}, ${b.write}));`);
+                            }
+                            for (const s of gmeta.scalars) {
+                                out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(${s.name}));`);
+                            }
+                            out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(${sVar}));`);
+                            out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(${eVar}));`);
+                            return out.join('\n');
+                        };
+
+                        workerExecBlock =
+                            `    int _hz_gn = static_cast<int>(_hz_e - _hz_s);\n` +
+                            `    if (_hz_gn > 0) {\n` +
+                            `        Horizon::GPU::KernelSources _hz_gsrc{"${gpuId}", R"HZGPU(${openclSrc})HZGPU", R"HZGPU(${cudaSrc})HZGPU", R"HZGPU(${metalSrc})HZGPU"};\n` +
+                            `        std::vector<Horizon::GPU::KernelArg> _hz_gargs;\n` +
+                            `${buildGpuArgLines('        ', '_hz_s', '_hz_e')}\n` +
+                            `        if (!Horizon::GPU::Runner::get().launch(_hz_gsrc, static_cast<size_t>(_hz_gn), _hz_gargs)) {\n` +
+                            `            Horizon::System::parallel_for_range<int32_t>(_hz_s, _hz_e, false, [&](int32_t ${iterVar}) {\n` +
+                            `${bodyCode}` +
+                            `            });\n` +
+                            `        }\n` +
+                            `    }\n`;
+
+                        localExecBlock =
+                            `${ind2}int _hz_gn = static_cast<int>(_hz_le - _hz_ls);\n` +
+                            `${ind2}if (_hz_gn > 0) {\n` +
+                            `${ind2}    Horizon::GPU::KernelSources _hz_gsrc{"${gpuId}", R"HZGPU(${openclSrc})HZGPU", R"HZGPU(${cudaSrc})HZGPU", R"HZGPU(${metalSrc})HZGPU"};\n` +
+                            `${ind2}    std::vector<Horizon::GPU::KernelArg> _hz_gargs;\n` +
+                            `${buildGpuArgLines(ind2 + '    ', '_hz_ls', '_hz_le')}\n` +
+                            `${ind2}    if (!Horizon::GPU::Runner::get().launch(_hz_gsrc, static_cast<size_t>(_hz_gn), _hz_gargs)) {\n` +
+                            `${ind2}        Horizon::System::parallel_for_range<int32_t>(_hz_ls, _hz_le, false, [&](int32_t ${iterVar}) {\n` +
+                            `${bodyCode}` +
+                            `${ind2}        });\n` +
+                            `${ind2}    }\n` +
+                            `${ind2}}\n`;
+                    }
+
+                    const kernelFnCode =
+                        `static void ${fnName}(int32_t _hz_s, int32_t _hz_e, std::vector<Horizon::Distributed::DforArg>& _hz_args) {\n` +
+                        (unpackLines.length ? unpackLines.join('\n') + '\n' : '') +
+                        workerExecBlock +
+                        (packBackLines.length ? packBackLines.join('\n') + '\n' : '') +
+                        `}\n`;
+
+                    this._dforKernels.push({ id: kernelId, fnName, code: kernelFnCode });
+
+                    return `{\n` +
+                        `${ind1}int32_t _hz_ds = static_cast<int32_t>(${startCode});\n` +
+                        `${ind1}int32_t _hz_de = static_cast<int32_t>(${endCode})${node.inclusive ? ' + 1' : ''};\n` +
+                        `${ind1}std::vector<Horizon::Distributed::DforArg> _hz_dargs;\n` +
+                        (argLines.length ? argLines.join('\n') + '\n' : '') +
+                        `${ind1}Horizon::Distributed::DforRunner::get().dispatch("${kernelId}", _hz_ds, _hz_de, std::move(_hz_dargs), [&](int32_t _hz_ls, int32_t _hz_le) {\n` +
+                        localExecBlock +
+                        `${ind1}});\n` +
+                        `${ind}}`;
+                }
 
                 if (node._gpuMeta) {
                     const kernelId = `_hz_gpu_${this._gpuKernelCounter++}`;
@@ -2108,65 +2234,6 @@ export class CppEmitter {
                         `${ind2}    ${cpuFallback};\n` +
                         `${ind2}}\n` +
                         `${ind1}}\n` +
-                        `${ind}}`;
-                }
-
-                if (node.isDistributed && node._dforMeta) {
-                    const meta = node._dforMeta;
-                    const iterVar = meta.iterVar || node.id;
-                    const kernelId = `_hz_dfor_${this._dforKernels.length}`;
-                    const fnName = `${kernelId}_fn`;
-                    const ind = this.indent();
-                    const ind1 = ind + '    ';
-                    const ind2 = ind1 + '    ';
-
-                    const unpackLines = [];
-                    const packBackLines = [];
-                    const argLines = [];
-                    let argIdx = 0;
-
-                    for (const b of meta.buffers) {
-                        const elemCpp = this.mapType(b.elemType);
-                        unpackLines.push(`    auto ${b.name} = _hz_args[${argIdx}].toList<${elemCpp}>();`);
-                        if (b.write) {
-                            packBackLines.push(`    _hz_args[${argIdx}].fromList(${b.name});`);
-                        }
-                        argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::buffer(${b.name}, ${!b.write}, ${b.write}));`);
-                        argIdx++;
-                    }
-                    for (const s of meta.scalars) {
-                        if (s.type === 'string') {
-                            unpackLines.push(`    std::string ${s.name} = _hz_args[${argIdx}].strVal;`);
-                            argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::str(${s.name}));`);
-                        } else {
-                            const cppT = this.mapType(s.type);
-                            unpackLines.push(`    ${cppT} ${s.name} = _hz_args[${argIdx}].asScalar<${cppT}>();`);
-                            argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::scalar(${s.name}));`);
-                        }
-                        argIdx++;
-                    }
-
-                    const kernelFnCode =
-                        `static void ${fnName}(int32_t _hz_s, int32_t _hz_e, std::vector<Horizon::Distributed::DforArg>& _hz_args) {\n` +
-                        (unpackLines.length ? unpackLines.join('\n') + '\n' : '') +
-                        `    Horizon::System::parallel_for_range<int32_t>(_hz_s, _hz_e, false, [&](int32_t ${iterVar}) {\n` +
-                        `${bodyCode}` +
-                        `    });\n` +
-                        (packBackLines.length ? packBackLines.join('\n') + '\n' : '') +
-                        `}\n`;
-
-                    this._dforKernels.push({ id: kernelId, fnName, code: kernelFnCode });
-
-                    return `{\n` +
-                        `${ind1}int32_t _hz_ds = static_cast<int32_t>(${startCode});\n` +
-                        `${ind1}int32_t _hz_de = static_cast<int32_t>(${endCode})${node.inclusive ? ' + 1' : ''};\n` +
-                        `${ind1}std::vector<Horizon::Distributed::DforArg> _hz_dargs;\n` +
-                        (argLines.length ? argLines.join('\n') + '\n' : '') +
-                        `${ind1}Horizon::Distributed::DforRunner::get().dispatch("${kernelId}", _hz_ds, _hz_de, std::move(_hz_dargs), [&](int32_t _hz_ls, int32_t _hz_le) {\n` +
-                        `${ind2}Horizon::System::parallel_for_range<int32_t>(_hz_ls, _hz_le, false, [&](int32_t ${iterVar}) {\n` +
-                        `${bodyCode}` +
-                        `${ind2}});\n` +
-                        `${ind1}});\n` +
                         `${ind}}`;
                 }
 

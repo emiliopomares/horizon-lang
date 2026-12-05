@@ -236,6 +236,8 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
             ];
             if (process.platform === 'win32') {
                 compilerArgs.push('-lws2_32');
+            } else if (process.platform === 'darwin') {
+                compilerArgs.push('-lobjc');
             }
 
             const ok = await new Promise((resolve) => {

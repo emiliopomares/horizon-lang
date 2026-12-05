@@ -1,0 +1,542 @@
+#meta = {appid = "com.axioma.ea_spin_glass_pt"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.IO import Console
+from Horizon.System.Time import getTimestamp
+from Horizon.System import Info, Async
+from Horizon.System.GPU import GPU
+from Horizon.System.Cluster import Cluster
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Math import exp, sqrt
+
+// Fast deterministic LCG PRNG (GPU + CPU device function)
+@gpu
+eaNextRng(s: uint32): uint32 {
+    x: uint32 = s * 1664525 + 1013904223
+    if (x == 0) { x = 2463534242 }
+    return x
+}
+
+@gpu
+eaRand01(s: uint32): float32 {
+    return (1.0 * (s % 16777216)) / 16777216.0
+}
+
+// Deterministic binary J_ij in {-1, +1} for bond (site -> dir in {0:+x, 1:+y, 2:+z})
+@gpu
+eaBondJ(sampleId: int32, site: int32, dir: int32): int32 {
+    h: uint32 = (sampleId + 1) * 2654435761 + (site + 1) * 2246822519 + (dir + 1) * 3266489917
+    h = h * 1664525 + 1013904223
+    if ((h / 65536) % 2 == 0) {
+        return 1
+    }
+    return -1
+}
+
+unit SimSpinner {
+    lbl: Label
+    active: bool = false
+    prefix: string = "Simulating"
+    step: int32 = 0
+    startMs: int64 = 0
+
+    constructor(lbl: Label) {
+        this.lbl = lbl
+    }
+
+    start(prefix: string) {
+        this.prefix = prefix
+        this.step = 0
+        this.startMs = getTimestamp()
+        this.active = true
+    }
+
+    stop() {
+        this.active = false
+    }
+
+    behavior {
+        loop {
+            if (this.active) {
+                dots: string = "."
+                if (this.step == 1) { dots = ".." }
+                else if (this.step == 2) { dots = "..." }
+                elapsedSec: int64 = (getTimestamp() - this.startMs) / 1000
+                this.lbl.setText($"{this.prefix} ({elapsedSec}s) {dots}")
+                this.step = (this.step + 1) % 3
+            }
+            .= Async.delay(0.30)
+        }
+    } catch (KilledException) {
+        this.active = false
+    }
+}
+
+unit SpinGlassPTApp {
+    win: Window = new Window("Horizon 3D EA Spin Glass (±J) — Parallel Tempering on @gpu dfor")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 500)
+    hudLabel: Label = new Label("Initializing 3D EA Parallel Tempering...")
+    tempLabel: Label = new Label("T = -- | <E>/N = -- | Cv = --")
+    clusterLabel: Label = new Label("Cluster: --")
+    helpLabel: Label = new Label("L1/R1 (or Left/Right): Select Temp | Select/Space: Local @gpu <-> Distributed @gpu dfor | Esc: Quit")
+    spinner: SimSpinner
+    gp: Gamepad
+
+    // 3D EA ±J lattice & PT parameters
+    L: int32 = 6                 // 6x6x6 = 216 spins per replica
+    N: int32 = 216
+    R: int32 = 16                // 16 PT temperatures spanning Tc ~ 1.102
+    numSamples: int32 = 256      // 256 independent disorder realizations
+    thermSweeps: int32 = 200
+    measSweeps: int32 = 300
+    swapEvery: int32 = 5
+
+    temps: [float32] = []
+    betas: [float32] = []
+    spins: [int32] = []
+    eOut: [float32] = []
+    e2Out: [float32] = []
+    accOut: [float32] = []
+
+    // Averaged observables per temperature
+    avgE: [float64] = []
+    avgCv: [float64] = []
+    avgAcc: [float64] = []
+
+    selectedTemp: int32 = 7      // Starts near Tc ~ 1.10
+    distributedMode: bool = false
+    localBaselineMs: int64 = 0
+
+    prevToggle: bool = false
+    prevL1: bool = false
+    prevR1: bool = false
+    prevStart: bool = false
+
+    constructor() {
+        this.win.setBackground(10, 14, 24)
+        this.gp = new Gamepad(0)
+        this.spinner = new SimSpinner(this.hudLabel)
+
+        // Geometric temperature ladder from T=0.55 to T=2.45 (crosses 3D EA Tc ~ 1.102)
+        tMin: float64 = 0.55
+        tMax: float64 = 2.45
+        ratio: float64 = exp((1.0 / (this.R - 1)) * 1.493925) // ln(2.45 / 0.55) = 1.493925
+        curT: float64 = tMin
+        for r: int32 in 0..this.R {
+            tf: float32 = curT
+            bf: float32 = 1.0 / curT
+            this.temps.append(tf)
+            this.betas.append(bf)
+            this.avgE.append(0.0)
+            this.avgCv.append(0.0)
+            this.avgAcc.append(0.0)
+            curT = curT * ratio
+        }
+
+        this.spins = [int32].alloc(this.numSamples * this.R * this.N)
+        this.eOut = [float32].alloc(this.numSamples * this.R)
+        this.e2Out = [float32].alloc(this.numSamples * this.R)
+        this.accOut = [float32].alloc(this.numSamples * this.R)
+
+        this.hudLabel.setPosition(16, 22).setColor(251, 191, 36)
+        this.tempLabel.setPosition(16, 44).setColor(56, 189, 248)
+        this.clusterLabel.setPosition(16, 66).setColor(167, 139, 250)
+        this.helpLabel.setPosition(16, 484).setColor(186, 204, 235)
+
+        this.root.add(this.canvas)
+        this.root.add(this.hudLabel)
+        this.root.add(this.tempLabel)
+        this.root.add(this.clusterLabel)
+        this.root.add(this.helpLabel)
+        this.win.root = this.root
+
+        Cluster.setChunkSize(32)
+        Console.log($"3D EA ±J Spin Glass PT ready | L={this.L} (N={this.N}) | R={this.R} temps | Samples={this.numSamples}")
+        Console.log($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) | {Info.summary()}")
+    }
+
+    runSimulationTask(): Future<int64> {
+        lDim: int32 = this.L
+        nSites: int32 = this.N
+        nReps: int32 = this.R
+        nSamples: int32 = this.numSamples
+        nTherm: int32 = this.thermSweeps
+        nMeas: int32 = this.measSweeps
+        nTotalSweeps: int32 = nTherm + nMeas
+        nSwapEvery: int32 = this.swapEvery
+        betasArr: [float32] = this.betas
+        spinsArr: [int32] = this.spins
+        eRes: [float32] = this.eOut
+        e2Res: [float32] = this.e2Out
+        accRes: [float32] = this.accOut
+
+        t0: int64 = getTimestamp()
+
+        @gpu
+        dfor s: int32 in 0..nSamples {
+            rng: uint32 = (s + 1) * 747796405 + 2891336453
+            strideS: int32 = nReps * nSites
+            sBase: int32 = s * strideS
+            l2: int32 = lDim * lDim
+
+            // Initialize random ±1 spins for all R temperature replicas of sample s
+            for r: int32 in 0..nReps {
+                for site: int32 in 0..nSites {
+                    rng = eaNextRng(rng)
+                    if ((rng / 65536) % 2 == 0) {
+                        spinsArr[s * strideS + r * nSites + site] = 1
+                    } else {
+                        spinsArr[s * strideS + r * nSites + site] = -1
+                    }
+                }
+            }
+
+            // Clear accumulators
+            for r: int32 in 0..nReps {
+                eRes[s * nReps + r] = 0.0
+                e2Res[s * nReps + r] = 0.0
+                accRes[s * nReps + r] = 0.0
+            }
+
+            // Monte Carlo Metropolis sweeps + Parallel Tempering replica exchanges
+            for sw: int32 in 0..nTotalSweeps {
+                // 1) Metropolis sweep on each replica r
+                for r: int32 in 0..nReps {
+                    beta: float32 = betasArr[r]
+                    p4: float32 = exp(-4.0 * beta)
+                    p8: float32 = exp(-8.0 * beta)
+                    p12: float32 = exp(-12.0 * beta)
+
+                    for site: int32 in 0..nSites {
+                        z: int32 = site / l2
+                        rem: int32 = site % l2
+                        y: int32 = rem / lDim
+                        x: int32 = rem % lDim
+
+                        xp: int32 = (x + 1) % lDim
+                        xm: int32 = (x + lDim - 1) % lDim
+                        yp: int32 = (y + 1) % lDim
+                        ym: int32 = (y + lDim - 1) % lDim
+                        zp: int32 = (z + 1) % lDim
+                        zm: int32 = (z + lDim - 1) % lDim
+
+                        nxp: int32 = z * l2 + y * lDim + xp
+                        nxm: int32 = z * l2 + y * lDim + xm
+                        nyp: int32 = z * l2 + yp * lDim + x
+                        nym: int32 = z * l2 + ym * lDim + x
+                        nzp: int32 = zp * l2 + y * lDim + x
+                        nzm: int32 = zm * l2 + y * lDim + x
+
+                        field: int32 = eaBondJ(s, site, 0) * spinsArr[s * strideS + r * nSites + nxp]
+                        field = field + eaBondJ(s, nxm, 0) * spinsArr[s * strideS + r * nSites + nxm]
+                        field = field + eaBondJ(s, site, 1) * spinsArr[s * strideS + r * nSites + nyp]
+                        field = field + eaBondJ(s, nym, 1) * spinsArr[s * strideS + r * nSites + nym]
+                        field = field + eaBondJ(s, site, 2) * spinsArr[s * strideS + r * nSites + nzp]
+                        field = field + eaBondJ(s, nzm, 2) * spinsArr[s * strideS + r * nSites + nzm]
+
+                        curSpin: int32 = spinsArr[s * strideS + r * nSites + site]
+                        dE: int32 = 2 * curSpin * field
+
+                        if (dE <= 0) {
+                            spinsArr[s * strideS + r * nSites + site] = -curSpin
+                        } else {
+                            rng = eaNextRng(rng)
+                            u: float32 = eaRand01(rng)
+                            if (dE == 4 && u < p4) {
+                                spinsArr[s * strideS + r * nSites + site] = -curSpin
+                            } else if (dE == 8 && u < p8) {
+                                spinsArr[s * strideS + r * nSites + site] = -curSpin
+                            } else if (dE == 12 && u < p12) {
+                                spinsArr[s * strideS + r * nSites + site] = -curSpin
+                            }
+                        }
+                    }
+                }
+
+                // 2) Parallel Tempering replica exchange every `nSwapEvery` sweeps
+                if ((sw + 1) % nSwapEvery == 0) {
+                    parity: int32 = ((sw + 1) / nSwapEvery) % 2
+                    rPair: int32 = parity
+                    while (rPair + 1 < nReps) {
+                        eA: int32 = 0
+                        eB: int32 = 0
+                        for site: int32 in 0..nSites {
+                            z: int32 = site / l2
+                            rem: int32 = site % l2
+                            y: int32 = rem / lDim
+                            x: int32 = rem % lDim
+                            nxp: int32 = z * l2 + y * lDim + ((x + 1) % lDim)
+                            nyp: int32 = z * l2 + ((y + 1) % lDim) * lDim + x
+                            nzp: int32 = ((z + 1) % lDim) * l2 + y * lDim + x
+
+                            jx: int32 = eaBondJ(s, site, 0)
+                            jy: int32 = eaBondJ(s, site, 1)
+                            jz: int32 = eaBondJ(s, site, 2)
+
+                            sa: int32 = spinsArr[s * strideS + rPair * nSites + site]
+                            sb: int32 = spinsArr[s * strideS + (rPair + 1) * nSites + site]
+                            eA = eA - sa * (jx * spinsArr[s * strideS + rPair * nSites + nxp] + jy * spinsArr[s * strideS + rPair * nSites + nyp] + jz * spinsArr[s * strideS + rPair * nSites + nzp])
+                            eB = eB - sb * (jx * spinsArr[s * strideS + (rPair + 1) * nSites + nxp] + jy * spinsArr[s * strideS + (rPair + 1) * nSites + nyp] + jz * spinsArr[s * strideS + (rPair + 1) * nSites + nzp])
+                        }
+
+                        delta: float32 = (betasArr[rPair] - betasArr[rPair + 1]) * (1.0 * (eA - eB))
+                        doSwap: bool = false
+                        if (delta >= 0.0) {
+                            doSwap = true
+                        } else {
+                            rng = eaNextRng(rng)
+                            if (eaRand01(rng) < exp(delta)) {
+                                doSwap = true
+                            }
+                        }
+
+                        if (doSwap) {
+                            for site: int32 in 0..nSites {
+                                tmpSpin: int32 = spinsArr[s * strideS + rPair * nSites + site]
+                                spinsArr[s * strideS + rPair * nSites + site] = spinsArr[s * strideS + (rPair + 1) * nSites + site]
+                                spinsArr[s * strideS + (rPair + 1) * nSites + site] = tmpSpin
+                            }
+                            if (sw >= nTherm) {
+                                accRes[s * nReps + rPair] = accRes[s * nReps + rPair] + 1.0
+                            }
+                        }
+                        rPair = rPair + 2
+                    }
+                }
+
+                // 3) Measure energy per spin during measurement phase
+                if (sw >= nTherm) {
+                    invN: float32 = 1.0 / (1.0 * nSites)
+                    for r: int32 in 0..nReps {
+                        en: int32 = 0
+                        for site: int32 in 0..nSites {
+                            z: int32 = site / l2
+                            rem: int32 = site % l2
+                            y: int32 = rem / lDim
+                            x: int32 = rem % lDim
+                            nxp: int32 = z * l2 + y * lDim + ((x + 1) % lDim)
+                            nyp: int32 = z * l2 + ((y + 1) % lDim) * lDim + x
+                            nzp: int32 = ((z + 1) % lDim) * l2 + y * lDim + x
+                            spVal: int32 = spinsArr[s * strideS + r * nSites + site]
+                            en = en - spVal * (eaBondJ(s, site, 0) * spinsArr[s * strideS + r * nSites + nxp] + eaBondJ(s, site, 1) * spinsArr[s * strideS + r * nSites + nyp] + eaBondJ(s, site, 2) * spinsArr[s * strideS + r * nSites + nzp])
+                        }
+                        ePerSpin: float32 = (1.0 * en) * invN
+                        eRes[s * nReps + r] = eRes[s * nReps + r] + ePerSpin
+                        e2Res[s * nReps + r] = e2Res[s * nReps + r] + ePerSpin * ePerSpin
+                    }
+                }
+            }
+
+            // Normalize per-sample measurement averages
+            invMeas: float32 = 1.0 / (1.0 * nMeas)
+            swapAttempts: float32 = (1.0 * nMeas) / (2.0 * nSwapEvery)
+            for r: int32 in 0..nReps {
+                eRes[s * nReps + r] = eRes[s * nReps + r] * invMeas
+                e2Res[s * nReps + r] = e2Res[s * nReps + r] * invMeas
+                accRes[s * nReps + r] = accRes[s * nReps + r] / swapAttempts
+            }
+        }
+
+        dt: int64 = getTimestamp() - t0
+        this.spins = spinsArr
+        this.eOut = eRes
+        this.e2Out = e2Res
+        this.accOut = accRes
+        return dt
+    }
+
+    aggregateResults() {
+        invS: float64 = 1.0 / (1.0 * this.numSamples)
+        Console.log("---------------------------------------------------------------")
+        Console.log("   Idx |    T    |  <E>/N   |    Cv    |  PT Swap Accept")
+        Console.log("---------------------------------------------------------------")
+        for r: int32 in 0..this.R {
+            sumE: float64 = 0.0
+            sumE2: float64 = 0.0
+            sumAcc: float64 = 0.0
+            for s: int32 in 0..this.numSamples {
+                idx: int32 = s * this.R + r
+                sumE = sumE + this.eOut[idx]
+                sumE2 = sumE2 + this.e2Out[idx]
+                sumAcc = sumAcc + this.accOut[idx]
+            }
+            mE: float64 = sumE * invS
+            mE2: float64 = sumE2 * invS
+            mAcc: float64 = sumAcc * invS * 100.0
+            b: float64 = this.betas[r]
+            cv: float64 = b * b * (1.0 * this.N) * (mE2 - mE * mE)
+            if (cv < 0.0) { cv = 0.0 }
+
+            this.avgE[r] = mE
+            this.avgCv[r] = cv
+            this.avgAcc[r] = mAcc
+            Console.log($"   {r}   | {this.temps[r]} | {mE} | {cv} | {mAcc}%")
+        }
+        Console.log("---------------------------------------------------------------")
+    }
+
+    drawView() {
+        this.canvas.beginFrame()
+        this.canvas.clear("#0c111d")
+
+        // Left chart: Expected Energy <E(T)>/N vs Temperature T
+        px0: int32 = 56
+        py0: int32 = 100
+        pw: int32 = 460
+        ph: int32 = 340
+
+        // Chart frame
+        this.canvas.drawRect(px0, py0, pw, ph, "#141d30", 1)
+        this.canvas.drawLine(px0, py0 + ph, px0 + pw, py0 + ph, "#5a6e91", 2.0)
+        this.canvas.drawLine(px0, py0, px0, py0 + ph, "#5a6e91", 2.0)
+
+        // Horizontal grid lines for E/N = -2.0, -1.5, -1.0, -0.5
+        for g: int32 in 0..4 {
+            gy: int32 = py0 + (g * ph) / 4
+            this.canvas.drawLine(px0, gy, px0 + pw, gy, "#22304a", 1.0)
+        }
+
+        // Critical temperature vertical guide line Tc ~ 1.102
+        tMin: float64 = this.temps[0]
+        tMax: float64 = this.temps[this.R - 1]
+        tcX: int32 = px0 + ((1.102 - tMin) / (tMax - tMin)) * pw
+        this.canvas.drawLine(tcX, py0, tcX, py0 + ph, "#ef4444", 2.0)
+
+        // Plot <E>/N curve (range [-2.0, -0.4])
+        eMin: float64 = -2.0
+        eMax: float64 = -0.4
+        prevX: int32 = -1
+        prevY: int32 = -1
+        for r: int32 in 0..this.R {
+            tx: int32 = px0 + ((this.temps[r] - tMin) / (tMax - tMin)) * pw
+            normE: float64 = (this.avgE[r] - eMin) / (eMax - eMin)
+            if (normE < 0.0) { normE = 0.0 }
+            if (normE > 1.0) { normE = 1.0 }
+            ty: int32 = py0 + ph - normE * ph
+
+            if (prevX >= 0) {
+                this.canvas.drawLine(prevX, prevY, tx, ty, "#38bdf8", 2.0)
+            }
+            if (r == this.selectedTemp) {
+                this.canvas.drawLine(tx, py0, tx, py0 + ph, "#fbbf24", 1.0)
+                this.canvas.drawCircle(tx, ty, 7, "#fbbf24", 1)
+            } else {
+                this.canvas.drawCircle(tx, ty, 4, "#4ade80", 1)
+            }
+            prevX = tx
+            prevY = ty
+        }
+
+        // Right panel: 2D spin slice (z = 0) of sample 0 at selected temperature
+        sx0: int32 = 555
+        sy0: int32 = 125
+        cell: int32 = 34
+        rBase: int32 = this.selectedTemp * this.N
+        for y: int32 in 0..this.L {
+            for x: int32 in 0..this.L {
+                spVal: int32 = this.spins[rBase + y * this.L + x]
+                cx: int32 = sx0 + x * cell
+                cy: int32 = sy0 + y * cell
+                if (spVal > 0) {
+                    this.canvas.drawRect(cx, cy, cell - 3, cell - 3, "#fbbf24", 1)
+                } else {
+                    this.canvas.drawRect(cx, cy, cell - 3, cell - 3, "#1e40af", 1)
+                }
+            }
+        }
+
+        this.canvas.present()
+
+        rSel: int32 = this.selectedTemp
+        this.tempLabel.setText($"Temp [{rSel}/{this.R - 1}] T={this.temps[rSel]} | <E>/N={this.avgE[rSel]} | Cv={this.avgCv[rSel]} | PT Accept={this.avgAcc[rSel]}% (Red line: Tc=1.102)")
+    }
+
+    runSimulation() {
+        if (this.distributedMode) {
+            Cluster.discover()
+            Cluster.setDistributedEnabled(true)
+            this.hudLabel.setColor(74, 222, 128)
+            this.clusterLabel.setText($"Cluster: {Cluster.summary()}")
+            this.spinner.start($"Running @gpu dfor 3D EA PT ({this.numSamples} samples x {this.R} temps | Nodes={Cluster.nodeCount()} GPUs={Cluster.totalGpus()})")
+        } else {
+            Cluster.setDistributedEnabled(false)
+            this.hudLabel.setColor(251, 191, 36)
+            this.clusterLabel.setText($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) — Press Select/Space for Distributed @gpu dfor")
+            this.spinner.start($"Running LOCAL @gpu 3D EA PT ({this.numSamples} samples x {this.R} temps)")
+        }
+
+        dt: int64 .= this.runSimulationTask()
+        this.spinner.stop()
+        this.aggregateResults()
+        this.drawView()
+
+        if (!this.distributedMode) {
+            this.localBaselineMs = dt
+            this.hudLabel.setText($"[LOCAL @gpu] {dt} ms | {this.numSamples} samples x {this.R}T x {this.N} spins | {GPU.deviceName()}")
+            this.win.setTitle($"3D EA ±J Spin Glass PT — LOCAL @gpu: {dt} ms")
+            Console.log($"[LOCAL @gpu] {dt} ms | {GPU.deviceName()} ({GPU.backend()})")
+        } else {
+            nodes: int32 = Cluster.nodeCount()
+            cores: int32 = Cluster.totalCores()
+            gpus: int32 = Cluster.totalGpus()
+            speedup: float64 = 1.0
+            if (this.localBaselineMs > 0 && dt > 0) {
+                speedup = (1.0 * this.localBaselineMs) / (1.0 * dt)
+            }
+            this.hudLabel.setText($"[DISTRIBUTED @gpu dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus}")
+            this.clusterLabel.setText($"Chunks: {Cluster.lastStats()}")
+            this.win.setTitle($"3D EA ±J Spin Glass PT — DISTRIBUTED @gpu dfor: {dt} ms ({nodes} nodes, {gpus} GPUs)")
+            Console.log($"[DISTRIBUTED @gpu dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus} | {Cluster.lastStats()}")
+        }
+    }
+
+    behavior {
+        // Initial simulation on local @gpu
+        this.runSimulation()
+
+        loop {
+            if (this.win.isKeyDown("Escape")) {
+                this.gp.kill()
+                this.kill()
+                break
+            }
+
+            // Change inspected temperature with L1/R1 (or Left/Right)
+            bL1: bool = this.gp.l1() || this.win.isKeyDown("Left")
+            bR1: bool = this.gp.r1() || this.win.isKeyDown("Right")
+            if (bL1 && !this.prevL1 && this.selectedTemp > 0) {
+                this.selectedTemp = this.selectedTemp - 1
+                this.drawView()
+            }
+            if (bR1 && !this.prevR1 && this.selectedTemp + 1 < this.R) {
+                this.selectedTemp = this.selectedTemp + 1
+                this.drawView()
+            }
+            this.prevL1 = bL1
+            this.prevR1 = bR1
+
+            // Toggle Local @gpu <-> Distributed @gpu dfor with Select / Space
+            tog: bool = this.gp.select() || this.win.isKeyDown("Space") || this.win.isKeyDown("Return")
+            if (tog && !this.prevToggle) {
+                this.distributedMode = !this.distributedMode
+                this.runSimulation()
+            }
+            this.prevToggle = tog
+
+            // Re-run with Start / R
+            st: bool = this.gp.start() || this.win.isKeyDown("r")
+            if (st && !this.prevStart) {
+                this.runSimulation()
+            }
+            this.prevStart = st
+
+            .= this.win.frameManager.waitNextFrame()
+        }
+    } catch (KilledException) {
+        this.gp.kill()
+    }
+}
+
+app: SpinGlassPTApp = new SpinGlassPTApp()
+.= app.waitUntilKilled()

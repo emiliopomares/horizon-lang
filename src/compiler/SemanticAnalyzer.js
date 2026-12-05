@@ -2750,11 +2750,21 @@ class SemanticAnalyzer {
 
         (forNode.body || []).forEach(stmt => walk(stmt, false));
 
+        // Helper: extract shared per-iteration strided partition prefix e.g. "(s * strideS)"
+        const extractStridePartition = (key) => {
+            if (!loopVarName) return null;
+            const escaped = loopVarName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const m = key.match(new RegExp(`^\\(+(${escaped} \\* [a-zA-Z0-9_]+)\\)`));
+            return m ? m[1] : null;
+        };
+
         // Check loop-carried dependencies on every written outer array
         for (const [arrName, writes] of arrayWrites.entries()) {
             const firstKey = writes[0].key;
+            const firstPartition = extractStridePartition(firstKey);
             for (let k = 1; k < writes.length; k++) {
-                if (writes[k].key !== firstKey) {
+                const samePartition = firstPartition && extractStridePartition(writes[k].key) === firstPartition;
+                if (writes[k].key !== firstKey && !samePartition) {
                     this.error(
                         `Loop-carried write conflict on outer array '${arrName}' inside 'parallel for': written at conflicting indices '${firstKey}' and '${writes[k].key}'. Use a sequential 'for' loop instead.`,
                         writes[k].node,
@@ -2764,7 +2774,8 @@ class SemanticAnalyzer {
             }
             const reads = arrayReads.get(arrName) || [];
             for (const r of reads) {
-                if (r.key !== firstKey) {
+                const samePartition = firstPartition && extractStridePartition(r.key) === firstPartition;
+                if (r.key !== firstKey && !samePartition) {
                     this.error(
                         `Loop-carried data dependency on outer array '${arrName}' inside 'parallel for': written at index '${firstKey}' and read at different index '${r.key}'. Use a sequential 'for' loop instead.`,
                         r.node,
