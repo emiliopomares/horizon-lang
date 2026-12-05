@@ -5,14 +5,15 @@ from Horizon.UI2D.Palettes import Palette, ColorRGB
 from Horizon.System.IO import Console
 from Horizon.System.Time import getTimestamp
 from Horizon.System import Info
+from Horizon.System.GPU import GPU
 from Horizon.System.Devices.Gamepad import Gamepad
 
 unit MandelbrotApp {
-    win: Window = new Window("Horizon Mandelbrot C64 — FOR vs PFOR")
+    win: Window = new Window("Horizon Mandelbrot C64 — FOR vs PFOR vs @gpu")
     root: StackLayout = new StackLayout()
     canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
     hudLabel: Label = new Label("Starting Mandelbrot...")
-    helpLabel: Label = new Label("L-Stick: Pan | R-Stick Y: Zoom | Start/Space: 1 / Half / All cores | L/R: MaxIter")
+    helpLabel: Label = new Label("L-Stick: Pan | R-Stick Y: Zoom | Start/Space: 1 / Half / All / GPU | L/R: MaxIter")
     gp: Gamepad
     pal: Palette
     black: ColorRGB
@@ -24,9 +25,11 @@ unit MandelbrotApp {
     centerY: float64 = 0.0
     scale: float64 = 3.2         // Complex plane width across 400 px
     maxIter: int32 = 256
-    renderMode: int32 = 0        // 0 = 1 core, 1 = half cores, 2 = all cores
+    renderMode: int32 = 0        // 0 = 1 core, 1 = half cores, 2 = all cores, 3 = @gpu
     numCores: int32 = 1
     halfCores: int32 = 1
+    gpuIters: [int32] = []
+    gpuLabel: string = "GPU"
 
     // Toggle edge detection
     prevToggle: bool = false
@@ -42,6 +45,8 @@ unit MandelbrotApp {
         this.numCores = Info.parallelWorkers()
         this.halfCores = this.numCores / 2
         if (this.halfCores < 1) { this.halfCores = 1 }
+        this.gpuIters = [int32].alloc(this.width * this.height)
+        this.gpuLabel = $"@gpu {GPU.backend()} ({GPU.deviceName()})"
 
         this.hudLabel.setPosition(14, 24).setColor(251, 191, 36)
         this.helpLabel.setPosition(14, 578).setColor(186, 204, 235)
@@ -52,6 +57,7 @@ unit MandelbrotApp {
         this.win.root = this.root
 
         Console.log($"System: {Info.summary()}")
+        Console.log($"GPU: {this.gpuLabel}")
         if (this.gp.isConnected()) {
             Console.log($"Mandelbrot C64 ready | Gamepad [{this.gp.getProfileName()}]: {this.gp.getName()}")
         } else {
@@ -60,18 +66,18 @@ unit MandelbrotApp {
     }
 
     pollControls() {
-        // Cycle 1 core -> half cores -> all cores with Start (+) or Space
+        // Cycle 1 core -> half cores -> all cores -> @gpu with Start (+) or Space
         tog: bool = this.gp.start() || this.win.isKeyDown("Space")
         if (tog && !this.prevToggle) {
-            this.renderMode = (this.renderMode + 1) % 3
+            this.renderMode = (this.renderMode + 1) % 4
             if (this.renderMode == 0) {
                 this.hudLabel.setColor(251, 191, 36)
+            } else if (this.renderMode == 1) {
+                this.hudLabel.setColor(56, 189, 248)
+            } else if (this.renderMode == 2) {
+                this.hudLabel.setColor(74, 222, 128)
             } else {
-                if (this.renderMode == 1) {
-                    this.hudLabel.setColor(56, 189, 248)
-                } else {
-                    this.hudLabel.setColor(74, 222, 128)
-                }
+                this.hudLabel.setColor(244, 114, 182)
             }
         }
         this.prevToggle = tog
@@ -219,6 +225,52 @@ unit MandelbrotApp {
         }
     }
 
+    renderGpu() {
+        w: int32 = this.width
+        h: int32 = this.height
+        total: int32 = w * h
+        halfW: float64 = w * 0.5
+        halfH: float64 = h * 0.5
+        step: float64 = this.scale / w
+        cx0: float64 = this.centerX
+        cy0: float64 = this.centerY
+        limit: int32 = this.maxIter
+        pal: Palette = this.pal
+        blk: ColorRGB = this.black
+        outBuf: [int32] = this.gpuIters
+
+        @gpu
+        pfor idx: int32 in 0..total {
+            px: int32 = idx % w
+            py: int32 = idx / w
+            cr: float64 = cx0 + (px - halfW) * step
+            ci: float64 = cy0 + (py - halfH) * step
+            zr: float64 = 0.0
+            zi: float64 = 0.0
+            iter: int32 = 0
+            while (zr * zr + zi * zi <= 4.0 && iter < limit) {
+                nr: float64 = zr * zr - zi * zi + cr
+                zi = 2.0 * zr * zi + ci
+                zr = nr
+                iter = iter + 1
+            }
+            outBuf[idx] = iter
+        }
+
+        // Fast parallel palette blit to FrameBufferCanvas
+        pfor [:] y: int32 in 0..h {
+            rowOff: int32 = y * w
+            for x: int32 in 0..w {
+                it: int32 = outBuf[rowOff + x]
+                if (it >= limit) {
+                    this.canvas.setPixel(x, y, blk)
+                } else {
+                    this.canvas.setPixel(x, y, pal[(it % 15 + 1)%])
+                }
+            }
+        }
+    }
+
     behavior {
         goto running
 
@@ -235,12 +287,12 @@ unit MandelbrotApp {
                 t0: uint64 = getTimestamp()
                 if (this.renderMode == 0) {
                     this.renderSerial()
+                } else if (this.renderMode == 1) {
+                    this.renderHalfParallel()
+                } else if (this.renderMode == 2) {
+                    this.renderParallel()
                 } else {
-                    if (this.renderMode == 1) {
-                        this.renderHalfParallel()
-                    } else {
-                        this.renderParallel()
-                    }
+                    this.renderGpu()
                 }
                 t1: uint64 = getTimestamp()
 
@@ -256,6 +308,7 @@ unit MandelbrotApp {
                 modeStr: string = "FOR  (1 core)"
                 if (this.renderMode == 1) { modeStr = $"PFOR [0:{this.halfCores}] ({this.halfCores} cores)" }
                 if (this.renderMode == 2) { modeStr = $"PFOR [:] ({this.numCores} cores)" }
+                if (this.renderMode == 3) { modeStr = this.gpuLabel }
                 this.hudLabel.setText($"[{modeStr}]  {elapsedMs} ms/frame (~{fps} FPS)  |  maxIter={this.maxIter}  |  zoom={zoomLevel}x")
             }
         }

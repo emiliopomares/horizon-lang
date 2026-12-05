@@ -36,6 +36,7 @@ export class CppEmitter {
         this._deferCounter = 0;
         this.hzNamespaceAliases = new Set();
         this.usedPlugins = new Set();
+        this._gpuKernelCounter = 0;
     }
 
     _splitTopLevel(str, sepChar = ',') {
@@ -196,7 +197,12 @@ export class CppEmitter {
 
     emit(ast) {
         this.ast = ast;
+        this._gpuKernelCounter = 0;
         this.output = '#include "src/runtime/cpp/horizon_runtime.hpp"\n';
+        const hasGpuLoop = this._hasGpuLoop(ast);
+        if (hasGpuLoop) {
+            this.output += '#include "horizon_gpu.hpp"\n';
+        }
         const optionalHeaders = new Set();
         for (const stmt of (ast?.statements || [])) {
             if (stmt.type === 'ImportDeclaration') {
@@ -217,6 +223,9 @@ export class CppEmitter {
             }
         }
         for (const hdr of optionalHeaders) {
+            if (hasGpuLoop && (hdr === 'horizon_gpu.hpp' || hdr.endsWith('/horizon_gpu.hpp'))) {
+                continue;
+            }
             this.output += `#include "${hdr}"\n`;
         }
         this.output += '#include <iostream>\n#include <string>\n#include <vector>\n#include <thread>\n#include <atomic>\n\n';
@@ -1945,6 +1954,54 @@ export class CppEmitter {
                 this.indentLevel--;
                 this.declaredVars = oldDeclared;
 
+                if (node._gpuMeta) {
+                    const kernelId = `_hz_gpu_${this._gpuKernelCounter++}`;
+                    const openclSrc = this._buildGpuKernelSource(node, 'opencl', kernelId);
+                    const cudaSrc = this._buildGpuKernelSource(node, 'cuda', kernelId);
+                    const metalSrc = this._buildGpuKernelSource(node, 'metal', kernelId);
+                    const meta = node._gpuMeta;
+                    const ind = this.indent();
+                    const ind1 = ind + '    ';
+                    const ind2 = ind1 + '    ';
+                    const hostVar = (name) => {
+                        if (this.currentCtorParams?.has(name)) return `_${name}`;
+                        if (this.currentUnitName && this._memberVars.has(name) && !this.declaredVars.has(name)) {
+                            const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                            return `${prefix}->${name}`;
+                        }
+                        return name;
+                    };
+
+                    const argLines = [];
+                    for (const b of meta.buffers) {
+                        argLines.push(`${ind2}_hz_args.push_back(Horizon::GPU::KernelArg::buffer(${hostVar(b.name)}, ${!b.write}, ${b.write}));`);
+                    }
+                    for (const s of meta.scalars) {
+                        argLines.push(`${ind2}_hz_args.push_back(Horizon::GPU::KernelArg::scalar(${hostVar(s.name)}));`);
+                    }
+                    argLines.push(`${ind2}_hz_args.push_back(Horizon::GPU::KernelArg::scalar(_hz_s));`);
+                    argLines.push(`${ind2}_hz_args.push_back(Horizon::GPU::KernelArg::scalar(_hz_e));`);
+
+                    const aff = this._emitAffinity(node.affinity);
+                    const cpuFallback = aff
+                        ? `Horizon::System::parallel_for_range<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, ${aff}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${ind2}    })`
+                        : `Horizon::System::parallel_for_range<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${ind2}    })`;
+
+                    return `{\n` +
+                        `${ind1}int _hz_s = static_cast<int>(${startCode});\n` +
+                        `${ind1}int _hz_e = static_cast<int>(${endCode})${node.inclusive ? ' + 1' : ''};\n` +
+                        `${ind1}int _hz_n = _hz_e - _hz_s;\n` +
+                        `${ind1}if (_hz_n > 0) {\n` +
+                        `${ind2}Horizon::GPU::KernelSources _hz_src{"${kernelId}", R"HZGPU(${openclSrc})HZGPU", R"HZGPU(${cudaSrc})HZGPU", R"HZGPU(${metalSrc})HZGPU"};\n` +
+                        `${ind2}std::vector<Horizon::GPU::KernelArg> _hz_args;\n` +
+                        `${argLines.join('\n')}\n` +
+                        `${ind2}if (!Horizon::GPU::Runner::get().launch(_hz_src, static_cast<size_t>(_hz_n), _hz_args)) {\n` +
+                        `${ind2}    ${cpuFallback};\n` +
+                        `${ind2}}\n` +
+                        `${ind1}}\n` +
+                        `${ind}}`;
+                }
+
                 if (node.isParallel) {
                     const aff = this._emitAffinity(node.affinity);
                     if (aff) {
@@ -2955,5 +3012,326 @@ export class CppEmitter {
             }
         }
         return 'std::string';
+    }
+
+    _hasGpuLoop(node) {
+        if (!node || typeof node !== 'object') return false;
+        if (node._gpuMeta) return true;
+        if (node.type === 'ForRangeStatement' && (node.decorators || []).some(d => d.name === 'gpu' || d.name === 'GPU')) {
+            return true;
+        }
+        for (const key of Object.keys(node)) {
+            if (key === '_sourceFile') continue;
+            const val = node[key];
+            if (Array.isArray(val)) {
+                if (val.some(v => this._hasGpuLoop(v))) return true;
+            } else if (val && typeof val === 'object' && val.type) {
+                if (this._hasGpuLoop(val)) return true;
+            }
+        }
+        return false;
+    }
+
+    _mapGpuType(t, lang) {
+        if (t === 'int32' || t === 'int' || t === 'Int32') return 'int';
+        if (t === 'uint32') return lang === 'metal' ? 'uint' : 'unsigned int';
+        if (t === 'int64') return 'long';
+        if (t === 'float32' || t === 'float' || t === 'Float32') return 'float';
+        if (t === 'float64' || t === 'double') return lang === 'metal' ? 'float' : 'double';
+        if (t === 'bool' || t === 'Bool') return 'bool';
+        return t;
+    }
+
+    _cloneGpuTypes(localTypes) {
+        const cloned = new Map(localTypes);
+        cloned._hasFp64 = Boolean(localTypes?._hasFp64);
+        return cloned;
+    }
+
+    _inferGpuExprType(node, localTypes) {
+        if (!node) return null;
+        switch (node.type) {
+            case 'IntegerLiteral': return 'int32';
+            case 'FloatLiteral': return localTypes?._hasFp64 ? 'float64' : 'float32';
+            case 'BooleanLiteral': return 'bool';
+            case 'Identifier': {
+                if (node.name === 'PI' || node.name === 'pi' || node.name === 'E' || node.name === 'e') {
+                    return 'float64';
+                }
+                return localTypes?.get(node.name) || null;
+            }
+            case 'MemberAccess': {
+                if (node.object?.type === 'Identifier' && node.object.name === 'Math') {
+                    if (node.member === 'PI' || node.member === 'pi' || node.member === 'E' || node.member === 'e') {
+                        return 'float64';
+                    }
+                }
+                return null;
+            }
+            case 'IndexAccess': {
+                const objT = this._inferGpuExprType(node.object, localTypes);
+                if (typeof objT === 'string' && objT.startsWith('[') && objT.endsWith(']')) {
+                    return objT.slice(1, -1).trim();
+                }
+                return null;
+            }
+            case 'UnaryExpression':
+                return node.operator === '!' ? 'bool' : this._inferGpuExprType(node.operand, localTypes);
+            case 'BinaryExpression': {
+                if (['==', '!=', '<', '<=', '>', '>=', '&&', '||'].includes(node.operator)) {
+                    return 'bool';
+                }
+                const lt = this._inferGpuExprType(node.left, localTypes);
+                const rt = this._inferGpuExprType(node.right, localTypes);
+                if (lt === 'float64' || rt === 'float64' || lt === 'double' || rt === 'double') return 'float64';
+                if (lt === 'float32' || rt === 'float32' || lt === 'float' || rt === 'float') return 'float32';
+                if (lt === 'int64' || rt === 'int64') return 'int64';
+                if (lt === 'uint32' || rt === 'uint32') return 'uint32';
+                return lt || rt || 'int32';
+            }
+            case 'FunctionCall': {
+                const fnName = node.callee?.type === 'Identifier' ? node.callee.name : node.callee?.member;
+                const args = node.args || node.arguments || [];
+                const firstArg = args[0] ? (args[0].value ?? args[0]) : null;
+                const t0 = this._inferGpuExprType(firstArg, localTypes);
+                if (fnName === 'abs') return t0 || 'float32';
+                if (fnName === 'min' || fnName === 'max') {
+                    const secondArg = args[1] ? (args[1].value ?? args[1]) : null;
+                    const t1 = this._inferGpuExprType(secondArg, localTypes);
+                    if (t0 === 'float64' || t1 === 'float64') return 'float64';
+                    if (t0 === 'float32' || t1 === 'float32' || t0 === 'float' || t1 === 'float') return 'float32';
+                    return t0 || t1 || 'int32';
+                }
+                if (t0 === 'float32' || t0 === 'float') return 'float32';
+                return localTypes?._hasFp64 ? 'float64' : 'float32';
+            }
+            default:
+                return null;
+        }
+    }
+
+    _emitGpuExpr(node, lang, localTypes, expectedType = null) {
+        if (!node) return '';
+        switch (node.type) {
+            case 'IntegerLiteral':
+                return String(node.value);
+            case 'FloatLiteral': {
+                let s = node.value.toString();
+                if (!s.includes('.') && !s.includes('e') && !s.includes('E')) s += '.0';
+                if (lang === 'metal' || expectedType === 'float32' || expectedType === 'float' || !localTypes?._hasFp64) {
+                    return s + 'f';
+                }
+                return s;
+            }
+            case 'BooleanLiteral':
+                return node.value ? 'true' : 'false';
+            case 'Identifier': {
+                if (node.name === 'PI' || node.name === 'pi') return '3.14159265358979323846';
+                if (node.name === 'E' || node.name === 'e') return '2.71828182845904523536';
+                return node.name;
+            }
+            case 'MemberAccess': {
+                if (node.object?.type === 'Identifier' && node.object.name === 'Math') {
+                    if (node.member === 'PI' || node.member === 'pi') return '3.14159265358979323846';
+                    if (node.member === 'E' || node.member === 'e') return '2.71828182845904523536';
+                }
+                return node.member || '';
+            }
+            case 'IndexAccess':
+                return `${this._emitGpuExpr(node.object, lang, localTypes)}[${this._emitGpuExpr(node.index, lang, localTypes)}]`;
+            case 'UnaryExpression':
+                return `(${node.operator}${this._emitGpuExpr(node.operand, lang, localTypes, expectedType)})`;
+            case 'UpdateExpression':
+                return `${this._emitGpuExpr(node.argument, lang, localTypes)}${node.operator}`;
+            case 'BinaryExpression': {
+                const leftExpr = this._emitGpuExpr(node.left, lang, localTypes, expectedType);
+                const rightExpr = this._emitGpuExpr(node.right, lang, localTypes, expectedType);
+                return `(${leftExpr} ${node.operator} ${rightExpr})`;
+            }
+            case 'Assignment':
+            case 'AssignmentExpression': {
+                const target = node.target || node.left;
+                const rhs = node.value || node.right;
+                const targetType = this._inferGpuExprType(target, localTypes) || expectedType;
+                return `${this._emitGpuExpr(target, lang, localTypes)} ${node.operator || '='} ${this._emitGpuExpr(rhs, lang, localTypes, targetType)}`;
+            }
+            case 'FunctionCall': {
+                const fnName = node.callee?.type === 'Identifier' ? node.callee.name : node.callee?.member;
+                const rawArgs = (node.args || node.arguments || []).map(a => a.value ?? a);
+                const args = rawArgs.map(a => this._emitGpuExpr(a, lang, localTypes, expectedType));
+                if (fnName === 'abs' && rawArgs.length >= 1) {
+                    const argT = this._inferGpuExprType(rawArgs[0], localTypes);
+                    const isInt = argT === 'int32' || argT === 'uint32' || argT === 'int64' || argT === 'int';
+                    if (isInt) {
+                        return `abs(${args[0]})`;
+                    }
+                    if (lang === 'metal' || argT === 'float32' || argT === 'float' || !localTypes?._hasFp64) {
+                        return `fabs(${args[0]})`;
+                    }
+                    return `fabs((double)(${args[0]}))`;
+                }
+                if ((fnName === 'min' || fnName === 'max') && rawArgs.length >= 2) {
+                    const t0 = this._inferGpuExprType(rawArgs[0], localTypes);
+                    const t1 = this._inferGpuExprType(rawArgs[1], localTypes);
+                    const isFloat = (t) => t === 'float32' || t === 'float64' || t === 'float' || t === 'double';
+                    if ((lang === 'opencl' || lang === 'cuda') && (isFloat(t0) || isFloat(t1))) {
+                        return `f${fnName}(${args.join(', ')})`;
+                    }
+                }
+                return `${fnName}(${args.join(', ')})`;
+            }
+            default:
+                return '';
+        }
+    }
+
+    _emitGpuStmt(node, lang, localTypes, indentStr = '    ') {
+        if (!node) return '';
+        if (Array.isArray(node)) {
+            return node.map(s => this._emitGpuStmt(s, lang, localTypes, indentStr)).join('');
+        }
+        switch (node.type) {
+            case 'VariableDeclaration': {
+                const hzType = (node.varType && node.varType !== 'auto')
+                    ? node.varType
+                    : (this._inferGpuExprType(node.value, localTypes) || 'int32');
+                localTypes.set(node.name, hzType);
+                const cType = this._mapGpuType(hzType, lang);
+                const constKw = node.constant ? 'const ' : '';
+                if (node.value) {
+                    const valCode = this._emitGpuExpr(node.value, lang, localTypes, hzType);
+                    return `${indentStr}${constKw}${cType} ${node.name} = ${valCode};\n`;
+                }
+                return `${indentStr}${constKw}${cType} ${node.name};\n`;
+            }
+            case 'Assignment':
+            case 'AssignmentExpression':
+            case 'UpdateExpression':
+                return `${indentStr}${this._emitGpuExpr(node, lang, localTypes)};\n`;
+            case 'ExpressionStatement':
+                return `${indentStr}${this._emitGpuExpr(node.expression, lang, localTypes)};\n`;
+            case 'IfStatement': {
+                let code = `${indentStr}if (${this._emitGpuExpr(node.test, lang, localTypes)}) {\n`;
+                code += this._emitGpuStmt(node.consequent, lang, this._cloneGpuTypes(localTypes), indentStr + '    ');
+                code += `${indentStr}}`;
+                if (node.alternate && node.alternate.length > 0) {
+                    code += ' else {\n';
+                    code += this._emitGpuStmt(node.alternate, lang, this._cloneGpuTypes(localTypes), indentStr + '    ');
+                    code += `${indentStr}}\n`;
+                } else {
+                    code += '\n';
+                }
+                return code;
+            }
+            case 'WhileStatement': {
+                let code = `${indentStr}while (${this._emitGpuExpr(node.test, lang, localTypes)}) {\n`;
+                code += this._emitGpuStmt(node.body, lang, this._cloneGpuTypes(localTypes), indentStr + '    ');
+                code += `${indentStr}}\n`;
+                return code;
+            }
+            case 'ForRangeStatement': {
+                const iterName = node.id || node.iterator;
+                const hzType = node.varType || 'int32';
+                const cType = this._mapGpuType(hzType, lang);
+                const cmp = node.inclusive ? '<=' : '<';
+                const startExpr = this._emitGpuExpr(node.start, lang, localTypes, hzType);
+                const endExpr = this._emitGpuExpr(node.end, lang, localTypes, hzType);
+                const innerTypes = this._cloneGpuTypes(localTypes);
+                innerTypes.set(iterName, hzType);
+                let code = `${indentStr}for (${cType} ${iterName} = ${startExpr}; ${iterName} ${cmp} ${endExpr}; ++${iterName}) {\n`;
+                code += this._emitGpuStmt(node.body, lang, innerTypes, indentStr + '    ');
+                code += `${indentStr}}\n`;
+                return code;
+            }
+            case 'BreakStatement':
+                return `${indentStr}break;\n`;
+            case 'ContinueStatement':
+                return `${indentStr}continue;\n`;
+            case 'BlockStatement':
+            case 'DoStatement': {
+                let code = `${indentStr}{\n`;
+                code += this._emitGpuStmt(node.body, lang, this._cloneGpuTypes(localTypes), indentStr + '    ');
+                code += `${indentStr}}\n`;
+                return code;
+            }
+            default: {
+                const exprCode = this._emitGpuExpr(node, lang, localTypes);
+                return exprCode ? `${indentStr}${exprCode};\n` : '';
+            }
+        }
+    }
+
+    _buildGpuKernelSource(node, lang, kernelName) {
+        const meta = node._gpuMeta;
+        const iter = meta.iterVar;
+        const hasFp64Var = (stmts) => {
+            if (!Array.isArray(stmts)) return false;
+            return stmts.some(s => {
+                if (!s || typeof s !== 'object') return false;
+                if (s.type === 'VariableDeclaration' && (s.varType === 'float64' || s.varType === 'double')) return true;
+                if (s.body && hasFp64Var(s.body)) return true;
+                if (s.consequent && hasFp64Var(s.consequent)) return true;
+                if (s.alternate && hasFp64Var(s.alternate)) return true;
+                return false;
+            });
+        };
+        const usesFp64 =
+            meta.buffers.some(b => b.elemType === 'float64' || b.elemType === 'double') ||
+            meta.scalars.some(s => s.type === 'float64' || s.type === 'double') ||
+            hasFp64Var(node.body);
+
+        const localTypes = new Map();
+        localTypes._hasFp64 = usesFp64;
+        localTypes.set(iter, node.varType || 'int32');
+        for (const b of meta.buffers) {
+            localTypes.set(b.name, `[${b.elemType}]`);
+        }
+        for (const s of meta.scalars) {
+            localTypes.set(s.name, s.type);
+        }
+
+        const bodyCode = this._emitGpuStmt(node.body, lang, localTypes, '    ');
+
+        if (lang === 'opencl') {
+            const params = [
+                ...meta.buffers.map(b => `__global ${b.write ? '' : 'const '}${this._mapGpuType(b.elemType, 'opencl')}* ${b.name}`),
+                ...meta.scalars.map(s => `${this._mapGpuType(s.type, 'opencl')} ${s.name}`),
+                'int _hz_start',
+                'int _hz_end'
+            ];
+            const pragma = usesFp64 ? '#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n' : '';
+            return `${pragma}__kernel void ${kernelName}(${params.join(', ')}) {\n` +
+                `    int ${iter} = _hz_start + (int)get_global_id(0);\n` +
+                `    if (${iter} >= _hz_end) return;\n` +
+                `${bodyCode}}\n`;
+        }
+
+        if (lang === 'cuda') {
+            const params = [
+                ...meta.buffers.map(b => `${b.write ? '' : 'const '}${this._mapGpuType(b.elemType, 'cuda')}* ${b.name}`),
+                ...meta.scalars.map(s => `${this._mapGpuType(s.type, 'cuda')} ${s.name}`),
+                'int _hz_start',
+                'int _hz_end'
+            ];
+            return `extern "C" __global__ void ${kernelName}(${params.join(', ')}) {\n` +
+                `    int ${iter} = _hz_start + (int)(blockIdx.x * blockDim.x + threadIdx.x);\n` +
+                `    if (${iter} >= _hz_end) return;\n` +
+                `${bodyCode}}\n`;
+        }
+
+        // metal
+        let bufIdx = 0;
+        const params = [
+            ...meta.buffers.map(b => `device ${b.write ? '' : 'const '}${this._mapGpuType(b.elemType, 'metal')}* ${b.name} [[buffer(${bufIdx++})]]`),
+            ...meta.scalars.map(s => `constant ${this._mapGpuType(s.type, 'metal')}& ${s.name} [[buffer(${bufIdx++})]]`),
+            `constant int& _hz_start [[buffer(${bufIdx++})]]`,
+            `constant int& _hz_end [[buffer(${bufIdx++})]]`,
+            'uint _hz_gid [[thread_position_in_grid]]'
+        ];
+        return `#include <metal_stdlib>\nusing namespace metal;\n` +
+            `kernel void ${kernelName}(${params.join(', ')}) {\n` +
+            `    int ${iter} = _hz_start + (int)_hz_gid;\n` +
+            `    if (${iter} >= _hz_end) return;\n` +
+            `${bodyCode}}\n`;
     }
 }

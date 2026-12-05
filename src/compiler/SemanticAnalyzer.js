@@ -1846,6 +1846,9 @@ class SemanticAnalyzer {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, loopVar);
             }
         } else if (node.type === 'ForRangeStatement') {
+            if (this._hasGpuDecorator(node) && !node.isParallel) {
+                this.error("'@gpu' decorator requires a parallel loop ('pfor' or 'parallel for')", node, ctx);
+            }
             this._checkParallelAffinity(node, node.isParallel, ctx);
             this.checkNode(node.start, ctx);
             this.checkNode(node.end, ctx);
@@ -1861,6 +1864,9 @@ class SemanticAnalyzer {
             this.checkNodeBlock(node.body, forCtx);
             if (node.isParallel) {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
+            }
+            if (this._hasGpuDecorator(node)) {
+                this._analyzeGpuLoop(node, forCtx);
             }
         } else if (node.type === 'ForInStatement') {
             this._checkParallelAffinity(node, node.isParallel, ctx);
@@ -2727,6 +2733,250 @@ class SemanticAnalyzer {
         }
 
         return true;
+    }
+
+    _hasGpuDecorator(node) {
+        return (node?.decorators || []).some(d => d.name === 'gpu' || d.name === 'GPU');
+    }
+
+    _analyzeGpuLoop(node, ctx) {
+        const GPU_SCALAR_TYPES = new Set(['int32', 'uint32', 'int64', 'float32', 'float64', 'bool', 'int', 'float']);
+        const GPU_MATH_FUNCS = new Set(['sin', 'cos', 'sqrt', 'abs', 'pow', 'exp', 'floor', 'ceil', 'min', 'max']);
+        const GPU_MATH_CONSTS = new Set(['PI', 'pi', 'E', 'e']);
+
+        const iterVar = node.id || node.iterator;
+        const buffers = new Map();
+        const scalars = new Map();
+
+        const recordBuffer = (arrNode, isRead, isWrite, errNode) => {
+            const t = this.resolveType(arrNode, ctx);
+            let elemType = null;
+            if (typeof t === 'string' && t.startsWith('[') && t.endsWith(']')) {
+                elemType = t.slice(1, -1).trim();
+            }
+            if (!elemType || !GPU_SCALAR_TYPES.has(elemType)) {
+                this.error(`'@gpu' kernel buffer '${arrNode.name}' must be a numeric list, got '${t}'`, errNode, ctx);
+            }
+            let entry = buffers.get(arrNode.name);
+            if (!entry) {
+                entry = { name: arrNode.name, elemType, read: false, write: false };
+                buffers.set(arrNode.name, entry);
+            }
+            if (isRead) entry.read = true;
+            if (isWrite) entry.write = true;
+        };
+
+        const walkBlock = (stmts, localVars) => {
+            const blockLocals = new Set(localVars);
+            for (const stmt of stmts || []) {
+                walk(stmt, blockLocals);
+            }
+        };
+
+        const walk = (n, localVars) => {
+            if (!n || typeof n !== 'object') return;
+
+            switch (n.type) {
+                case 'NewExpression':
+                    this.error("'@gpu' kernel does not allow 'new' expressions", n, ctx);
+                    return;
+                case 'AwaitExpression':
+                case 'AwaitParallelExpression':
+                case 'AsyncJoinExpression':
+                case 'AsyncRaceExpression':
+                    this.error("'@gpu' kernel does not allow 'await' expressions", n, ctx);
+                    return;
+                case 'ThrowStatement':
+                    this.error("'@gpu' kernel does not allow 'throw' statements", n, ctx);
+                    return;
+                case 'DoStatement':
+                    if (n.catchClauses && n.catchClauses.length > 0) {
+                        this.error("'@gpu' kernel does not allow 'do/catch' statements", n, ctx);
+                        return;
+                    }
+                    walkBlock(n.body, localVars);
+                    return;
+                case 'StringLiteral':
+                    this.error("'@gpu' kernel does not allow string literals", n, ctx);
+                    return;
+                case 'InterpolatedStringLiteral':
+                    this.error("'@gpu' kernel does not allow string interpolation", n, ctx);
+                    return;
+                case 'LambdaExpression':
+                    this.error("'@gpu' kernel does not allow lambda expressions", n, ctx);
+                    return;
+                case 'ReturnStatement':
+                    this.error("'@gpu' kernel does not allow 'return' statements", n, ctx);
+                    return;
+                case 'DeferStatement':
+                    this.error("'@gpu' kernel does not allow 'defer' statements", n, ctx);
+                    return;
+                case 'ListLiteral':
+                case 'ListAllocExpression':
+                case 'DictLiteral':
+                case 'AggregateLiteral':
+                case 'SliceExpression':
+                    this.error(`'@gpu' kernel does not allow ${n.type}`, n, ctx);
+                    return;
+                case 'FunctionCall': {
+                    let allowed = false;
+                    let callName = '';
+                    if (n.callee?.type === 'Identifier') {
+                        callName = n.callee.name;
+                        allowed = GPU_MATH_FUNCS.has(callName);
+                    } else if (n.callee?.type === 'MemberAccess') {
+                        callName = this.getCalleeString(n.callee) || n.callee.member;
+                        if (n.callee.object?.type === 'Identifier' && n.callee.object.name === 'Math' && GPU_MATH_FUNCS.has(n.callee.member)) {
+                            allowed = true;
+                        }
+                    } else {
+                        callName = n.callee?.type || 'expression';
+                    }
+                    if (!allowed) {
+                        this.error(`'@gpu' kernel does not allow calling '${callName}'`, n, ctx);
+                    }
+                    for (const arg of (n.args || n.arguments || [])) {
+                        walk(arg.value ?? arg, localVars);
+                    }
+                    return;
+                }
+                case 'VariableDeclaration': {
+                    if (n.varType && n.varType !== 'auto' && !GPU_SCALAR_TYPES.has(n.varType)) {
+                        this.error(`'@gpu' kernel local variable '${n.name}' must have a numeric or bool type, got '${n.varType}'`, n, ctx);
+                    }
+                    if (n.value) walk(n.value, localVars);
+                    localVars.add(n.name);
+                    return;
+                }
+                case 'Assignment':
+                case 'AssignmentExpression': {
+                    const target = n.target || n.left;
+                    const rhs = n.value || n.right;
+                    if (target?.type === 'IndexAccess' && target.object?.type === 'Identifier' && !localVars.has(target.object.name)) {
+                        const isCompound = Boolean(n.operator && n.operator !== '=' && n.operator !== '.=');
+                        recordBuffer(target.object, isCompound, true, target);
+                        walk(target.index, localVars);
+                    } else if (target?.type === 'Identifier') {
+                        if (!localVars.has(target.name)) {
+                            this.error(`'@gpu' kernel cannot mutate outer variable '${target.name}'`, n, ctx);
+                        }
+                    } else {
+                        walk(target, localVars);
+                    }
+                    walk(rhs, localVars);
+                    return;
+                }
+                case 'UpdateExpression': {
+                    if (n.argument?.type === 'IndexAccess' && n.argument.object?.type === 'Identifier' && !localVars.has(n.argument.object.name)) {
+                        recordBuffer(n.argument.object, true, true, n.argument);
+                        walk(n.argument.index, localVars);
+                    } else if (n.argument?.type === 'Identifier' && !localVars.has(n.argument.name)) {
+                        this.error(`'@gpu' kernel cannot mutate outer variable '${n.argument.name}'`, n, ctx);
+                    } else {
+                        walk(n.argument, localVars);
+                    }
+                    return;
+                }
+                case 'IndexAccess': {
+                    if (n.object?.type === 'Identifier' && !localVars.has(n.object.name)) {
+                        recordBuffer(n.object, true, false, n);
+                        walk(n.index, localVars);
+                        return;
+                    }
+                    walk(n.object, localVars);
+                    walk(n.index, localVars);
+                    return;
+                }
+                case 'MemberAccess': {
+                    if (n.object?.type === 'Identifier' && n.object.name === 'Math' && GPU_MATH_CONSTS.has(n.member)) {
+                        return;
+                    }
+                    this.error(`'@gpu' kernel does not allow member access '${this.getCalleeString(n) || n.member}'`, n, ctx);
+                    return;
+                }
+                case 'Identifier': {
+                    if (localVars.has(n.name) || GPU_MATH_CONSTS.has(n.name) || GPU_MATH_FUNCS.has(n.name)) {
+                        return;
+                    }
+                    const t = this.resolveType(n, ctx);
+                    if (t && GPU_SCALAR_TYPES.has(t)) {
+                        if (!scalars.has(n.name)) {
+                            scalars.set(n.name, { name: n.name, type: t });
+                        }
+                    } else {
+                        this.error(`'@gpu' kernel cannot capture non-numeric variable '${n.name}' of type '${t}'`, n, ctx);
+                    }
+                    return;
+                }
+                case 'IfStatement': {
+                    walk(n.test, localVars);
+                    walkBlock(n.consequent, localVars);
+                    if (n.alternate) walkBlock(n.alternate, localVars);
+                    return;
+                }
+                case 'WhileStatement': {
+                    walk(n.test, localVars);
+                    walkBlock(n.body, localVars);
+                    return;
+                }
+                case 'ForRangeStatement': {
+                    if (n.isParallel || this._hasGpuDecorator(n)) {
+                        this.error("'@gpu' kernel does not allow nested parallel loops", n, ctx);
+                    }
+                    if (n.varType && n.varType !== 'auto' && !GPU_SCALAR_TYPES.has(n.varType)) {
+                        this.error(`'@gpu' kernel local variable '${n.id}' must have a numeric or bool type, got '${n.varType}'`, n, ctx);
+                    }
+                    walk(n.start, localVars);
+                    walk(n.end, localVars);
+                    const innerLocals = new Set(localVars);
+                    innerLocals.add(n.id || n.iterator);
+                    walkBlock(n.body, innerLocals);
+                    return;
+                }
+                case 'BlockStatement': {
+                    walkBlock(n.body, localVars);
+                    return;
+                }
+                case 'ExpressionStatement': {
+                    walk(n.expression, localVars);
+                    return;
+                }
+                case 'BinaryExpression': {
+                    walk(n.left, localVars);
+                    walk(n.right, localVars);
+                    return;
+                }
+                case 'UnaryExpression': {
+                    walk(n.operand, localVars);
+                    return;
+                }
+                case 'IntegerLiteral':
+                case 'FloatLiteral':
+                case 'BooleanLiteral':
+                case 'BreakStatement':
+                case 'ContinueStatement':
+                    return;
+                default: {
+                    for (const key of Object.keys(n)) {
+                        if (key === '_sourceFile') continue;
+                        const val = n[key];
+                        if (Array.isArray(val)) {
+                            for (const item of val) walk(item, localVars);
+                        } else if (val && typeof val === 'object' && val.type) {
+                            walk(val, localVars);
+                        }
+                    }
+                }
+            }
+        };
+
+        walkBlock(node.body, new Set([iterVar]));
+
+        node._gpuMeta = {
+            iterVar,
+            buffers: Array.from(buffers.values()),
+            scalars: Array.from(scalars.values())
+        };
     }
 
     _checkPreconditionGuard(node, ctx) {

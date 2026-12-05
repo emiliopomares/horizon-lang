@@ -305,6 +305,18 @@ const negativeCategories = [
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Loop-invariant write to outer array 'arr\[0\]' inside 'parallel for'/,
                 source: `arr: [int32] = [int32].alloc(10)\npfor i in 0..10 {\n    arr[0] = i\n}\n`
+            },
+            {
+                name: '@gpu on sequential for loop',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /'@gpu' decorator requires a parallel loop/,
+                source: `arr: [int32] = [int32].alloc(10)\n@gpu for i in 0..10 {\n    arr[i] = i\n}\n`
+            },
+            {
+                name: '@gpu pfor calling IO.Console.log',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /'@gpu' kernel does not allow/,
+                source: `arr: [int32] = [int32].alloc(10)\n@gpu pfor i in 0..10 {\n    IO.Console.log(i)\n    arr[i] = i\n}\n`
             }
         ]
     },

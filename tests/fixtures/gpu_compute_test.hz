@@ -1,0 +1,103 @@
+from Horizon.System.IO import Console
+from Horizon.System.GPU import GPU
+from Horizon.System.Time import getTimestamp
+from Horizon.Math import abs
+
+Console.log($"GPU_AVAILABLE={GPU.isAvailable()} BACKEND={GPU.backend()} DEVICE={GPU.deviceName()}")
+
+// ── Test 1: SAXPY (1,000,000 float32 elements) on GPU ───────────────────────
+n: int32 = 1000000
+a: [float32] = [float32].alloc(n)
+b: [float32] = [float32].alloc(n)
+outGpu: [float32] = [float32].alloc(n)
+
+pfor i: int32 in 0..n {
+    a[i] = (i % 100) * 0.5
+    b[i] = (i % 50) * 0.25
+}
+
+scale: float32 = 2.5
+t0: uint64 = getTimestamp()
+@gpu
+pfor i: int32 in 0..n {
+    outGpu[i] = a[i] * scale + b[i]
+}
+t1: uint64 = getTimestamp()
+
+// Second launch uses cached compiled kernel!
+t2: uint64 = getTimestamp()
+@gpu
+pfor i: int32 in 0..n {
+    outGpu[i] = a[i] * scale + b[i]
+}
+t3: uint64 = getTimestamp()
+
+maxErr: float32 = 0.0
+for i: int32 in 0..n {
+    expected: float32 = a[i] * scale + b[i]
+    err: float32 = abs(outGpu[i] - expected)
+    if (err > maxErr) { maxErr = err }
+}
+Console.log($"SAXPY_1M_OK={maxErr < 0.001} COLD_MS={t1 - t0} HOT_MS={t3 - t2}")
+
+// ── Test 2: Mandelbrot 800x600 (480,000 pixels, 200 iters) GPU vs CPU pfor ──
+w: int32 = 800
+h: int32 = 600
+total: int32 = w * h
+itersGpu: [int32] = [int32].alloc(total)
+itersCpu: [int32] = [int32].alloc(total)
+maxIter: int32 = 200
+
+// Run 2 iterations of the SAME @gpu pfor: iter 0 warms up & caches JIT kernel, iter 1 measures hot GPU time!
+tg0: uint64 = 0
+tg1: uint64 = 0
+for runIdx: int32 in 0..2 {
+    tg0 = getTimestamp()
+    @gpu
+    pfor idx: int32 in 0..total {
+        px: int32 = idx % w
+        py: int32 = idx / w
+        cr: float32 = -2.2 + (px * 3.2) / 800.0
+        ci: float32 = -1.2 + (py * 2.4) / 600.0
+        zr: float32 = 0.0
+        zi: float32 = 0.0
+        it: int32 = 0
+        while (it < maxIter && (zr * zr + zi * zi) <= 4.0) {
+            nr: float32 = zr * zr - zi * zi + cr
+            zi = 2.0 * zr * zi + ci
+            zr = nr
+            it = it + 1
+        }
+        itersGpu[idx] = it
+    }
+    tg1 = getTimestamp()
+}
+
+tc0: uint64 = getTimestamp()
+pfor idx: int32 in 0..total {
+    px: int32 = idx % w
+    py: int32 = idx / w
+    cr: float32 = -2.2 + (px * 3.2) / 800.0
+    ci: float32 = -1.2 + (py * 2.4) / 600.0
+    zr: float32 = 0.0
+    zi: float32 = 0.0
+    it: int32 = 0
+    while (it < maxIter && (zr * zr + zi * zi) <= 4.0) {
+        nr: float32 = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = nr
+        it = it + 1
+    }
+    itersCpu[idx] = it
+}
+tc1: uint64 = getTimestamp()
+
+mismatches: int32 = 0
+for i: int32 in 0..total {
+    diff: int32 = itersGpu[i] - itersCpu[i]
+    if (diff < -1 || diff > 1) {
+        mismatches = mismatches + 1
+    }
+}
+// <0.5% boundary ULP difference from GPU FMA vs CPU float32 is expected on fractal boundary
+Console.log($"MANDELBROT_OK={mismatches < 2400} GPU_HOT_MS={tg1 - tg0} CPU_PFOR_MS={tc1 - tc0} MISMATCHES={mismatches}")

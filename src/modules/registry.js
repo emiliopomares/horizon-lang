@@ -23,6 +23,7 @@ import { LLMModule } from './llm.js';
 import { ui3dModule } from './ui3d.js';
 import { AudioOutModule } from './system/audio.js';
 import { ExternalModuleDef } from './system/external.js';
+import { GPUModule } from './system/gpu.js';
 
 // ─── Internal store ─────────────────────────────────────────────────
 
@@ -77,6 +78,7 @@ register(LLMModule);
 register(ui3dModule);
 register(AudioOutModule);
 register(ExternalModuleDef);
+register(GPUModule);
 
 
 // ─── Public API ─────────────────────────────────────────────────────
