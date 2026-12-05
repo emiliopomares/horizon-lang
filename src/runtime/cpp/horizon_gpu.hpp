@@ -633,12 +633,26 @@ public:
 
     void presentGl(Display* dpy, ::Window xwin, int winW, int winH) {
 #if defined(__linux__) && defined(HORIZON_HAS_X11)
-        std::lock_guard<std::mutex> lock(glInteropMtx);
         if (!glSharingActive.load(std::memory_order_acquire) || !glCtx || !pbo || !tex || !dpy || !xwin || winW <= 0 || winH <= 0) {
             return;
         }
 
-        gl.glXMakeCurrent(dpy, xwin, glCtx);
+        if (!gl.glXGetCurrentContext || gl.glXGetCurrentContext() != glCtx) {
+            gl.glXMakeCurrent(dpy, xwin, glCtx);
+        }
+
+        // Hold glInteropMtx ONLY during the VRAM->VRAM PBO-to-texture transfer (<0.1ms),
+        // releasing it BEFORE glXSwapBuffers so VSync never blocks OpenCL compute!
+        {
+            std::lock_guard<std::mutex> lock(glInteropMtx);
+            gl.glBindBuffer(GlApi::GL_PIXEL_UNPACK_BUFFER, pbo);
+            gl.glBindTexture(GlApi::GL_TEXTURE_2D, tex);
+            gl.glTexSubImage2D(GlApi::GL_TEXTURE_2D, 0, 0, 0, surfW, surfH,
+                               GlApi::GL_BGRA, GlApi::GL_UNSIGNED_BYTE, nullptr);
+            gl.glBindBuffer(GlApi::GL_PIXEL_UNPACK_BUFFER, 0);
+            gl.glFinish();
+        }
+
         gl.glViewport(0, 0, winW, winH);
         gl.glMatrixMode(GlApi::GL_PROJECTION);
         gl.glLoadIdentity();
@@ -647,12 +661,7 @@ public:
         gl.glLoadIdentity();
         gl.glDisable(GlApi::GL_DEPTH_TEST);
         gl.glEnable(GlApi::GL_TEXTURE_2D);
-
-        gl.glBindBuffer(GlApi::GL_PIXEL_UNPACK_BUFFER, pbo);
         gl.glBindTexture(GlApi::GL_TEXTURE_2D, tex);
-        gl.glTexSubImage2D(GlApi::GL_TEXTURE_2D, 0, 0, 0, surfW, surfH,
-                           GlApi::GL_BGRA, GlApi::GL_UNSIGNED_BYTE, nullptr);
-        gl.glBindBuffer(GlApi::GL_PIXEL_UNPACK_BUFFER, 0);
 
         gl.glBegin(GlApi::GL_QUADS);
         gl.glTexCoord2f(0.0f, 1.0f); gl.glVertex2f(-1.0f, -1.0f);
@@ -663,7 +672,6 @@ public:
 
         gl.glBindTexture(GlApi::GL_TEXTURE_2D, 0);
         gl.glXSwapBuffers(dpy, xwin);
-        gl.glFinish();
 #else
         (void)dpy; (void)xwin; (void)winW; (void)winH;
 #endif
@@ -723,7 +731,7 @@ public:
         for (size_t i = 0; i < args.size(); ++i) {
             KernelArg& arg = args[i];
             if (arg.isBuffer) {
-                if (canZeroCopy && arg.data == boundDisplayPtr && arg.bytes == boundDisplayBytes) {
+                if (canZeroCopy && arg.data == boundDisplayPtr) {
                     if (!acquiredGl) {
                         err = fnEnqueueAcquireGLObjects(queue, 1, &clPbo, 0, nullptr, nullptr);
                         if (err != CL_SUCCESS) {

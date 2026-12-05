@@ -68,8 +68,11 @@ unit MandelbrotApp {
         this.win.root = this.root
 
         if (GPU.attachWindow(this.win, this.width, this.height)) {
-            GPU.bindDisplayBuffer(this.vramPixels)
             this.zeroCopy = GPU.isZeroCopyActive()
+            GPU.setZeroCopyEnabled(false)
+            if (this.zeroCopy) {
+                this.vramPixels = [uint32].alloc(1)
+            }
         }
         this.gpuRamLabel = $"@gpu RAM-COPY ({GPU.deviceName()})"
         if (this.zeroCopy) {
@@ -310,6 +313,9 @@ unit MandelbrotApp {
         limit: int32 = this.maxIter
         palLut: [uint32] = this.palRgb
         outPixels: [uint32] = this.vramPixels
+        if (this.zeroCopy) {
+            GPU.bindDisplayBuffer(outPixels)
+        }
 
         @gpu
         pfor idx: int32 in 0..total {
