@@ -802,7 +802,7 @@ public:
                 }
                 ::freeifaddrs(ifa);
 
-                const size_t batchSz = 64;
+                const size_t batchSz = 128;
                 for (size_t off = 0; off < scanIps.size(); off += batchSz) {
                     size_t endIdx = std::min(scanIps.size(), off + batchSz);
                     std::vector<pollfd> pfds;
@@ -834,7 +834,7 @@ public:
                     }
 
                     if (!pfds.empty()) {
-                        ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 120);
+                        ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 450);
                         for (size_t i = 0; i < pfds.size(); ++i) {
                             if ((pfds[i].revents & POLLOUT) != 0) {
                                 int err = 0;
@@ -857,7 +857,7 @@ public:
 
 #ifndef _WIN32
         for (const auto& cand : candidates) {
-            int fd = connectTcpWithTimeout(cand.first, cand.second, 300, 1000);
+            int fd = connectTcpWithTimeout(cand.first, cand.second, 800, 1500);
             if (fd < 0) continue;
 
             std::vector<uint8_t> req;
