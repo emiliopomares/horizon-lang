@@ -7,7 +7,7 @@ from Horizon.System import Info, Async
 from Horizon.System.GPU import GPU
 from Horizon.System.Cluster import Cluster
 from Horizon.System.Devices.Gamepad import Gamepad
-from Horizon.Math import exp, sqrt
+from Horizon.Math import exp, sqrt, sin, cos, abs
 
 // Fast deterministic LCG PRNG (GPU + CPU device function)
 @gpu
@@ -79,7 +79,7 @@ unit SpinGlassPTApp {
     hudLabel: Label = new Label("Initializing 3D EA Parallel Tempering...")
     tempLabel: Label = new Label("T = -- | <E>/N = -- | Cv = --")
     clusterLabel: Label = new Label("Cluster: --")
-    helpLabel: Label = new Label("L1/R1 (or Left/Right): Select Temp | Select/Space: Local @gpu <-> Distributed @gpu dfor | Esc: Quit")
+    helpLabel: Label = new Label("Drag Mouse / Right Stick: Rotate 3D | Wheel: Zoom | L1/R1: Temp | Select/Space: @gpu <-> @gpu dfor | Esc: Quit")
     spinner: SimSpinner
     gp: Gamepad
 
@@ -108,6 +108,14 @@ unit SpinGlassPTApp {
     distributedMode: bool = false
     localBaselineMs: int64 = 0
 
+    // 3D translucent voxel viewer orbital camera state
+    camAz: float64 = 0.68
+    camPitch: float64 = 0.42
+    camDist: float64 = 2.35
+    dragging: bool = false
+    lastMouseX: int32 = 0
+    lastMouseY: int32 = 0
+
     prevToggle: bool = false
     prevL1: bool = false
     prevR1: bool = false
@@ -115,6 +123,7 @@ unit SpinGlassPTApp {
 
     constructor() {
         this.win.setBackground(10, 14, 24)
+        this.canvas.clear("#0c111d")
         this.gp = new Gamepad(0)
         this.spinner = new SimSpinner(this.hudLabel)
 
@@ -376,20 +385,291 @@ unit SpinGlassPTApp {
         Console.log("---------------------------------------------------------------")
     }
 
+    renderVolume3D() {
+        vx0: int32 = 480
+        vy0: int32 = 100
+        vw: int32 = 300
+        vh: int32 = 340
+        lDim: int32 = this.L
+        l2: int32 = lDim * lDim
+        rBase: int32 = this.selectedTemp * this.N
+        spinsArr: [int32] = this.spins
+        cv: FrameBufferCanvas = this.canvas
+
+        // Orbital camera basis around [-0.5, 0.5]^3
+        cp: float64 = cos(this.camPitch)
+        sp: float64 = sin(this.camPitch)
+        ca: float64 = cos(this.camAz)
+        sa: float64 = sin(this.camAz)
+        roX: float64 = this.camDist * cp * ca
+        roY: float64 = this.camDist * sp
+        roZ: float64 = this.camDist * cp * sa
+
+        // Forward = normalize(-ro)
+        invLenF: float64 = 1.0 / sqrt(roX * roX + roY * roY + roZ * roZ)
+        fwdX: float64 = -roX * invLenF
+        fwdY: float64 = -roY * invLenF
+        fwdZ: float64 = -roZ * invLenF
+
+        // Right = normalize(cross(fwd, (0, 1, 0))) = normalize((-fwdZ, 0, fwdX))
+        rLen: float64 = sqrt(fwdZ * fwdZ + fwdX * fwdX)
+        if (rLen < 0.0001) { rLen = 0.0001 }
+        rightX: float64 = -fwdZ / rLen
+        rightY: float64 = 0.0
+        rightZ: float64 = fwdX / rLen
+
+        // Up = cross(right, fwd)
+        upX: float64 = rightY * fwdZ - rightZ * fwdY
+        upY: float64 = rightZ * fwdX - rightX * fwdZ
+        upZ: float64 = rightX * fwdY - rightY * fwdX
+
+        aspect: float64 = (1.0 * vw) / (1.0 * vh)
+        fovScale: float64 = 0.52
+        gridF: float64 = 1.0 * lDim
+
+        pfor py: int32 in 0..vh {
+            ny: float64 = 1.0 - (2.0 * (py + 0.5)) / (1.0 * vh)
+            for px: int32 in 0..vw {
+                nx: float64 = ((2.0 * (px + 0.5)) / (1.0 * vw) - 1.0) * aspect
+
+                // Subtle viewport background vignette
+                rad2: float64 = nx * nx + ny * ny
+                bgR: float64 = 16.0 - 4.0 * rad2
+                bgG: float64 = 24.0 - 6.0 * rad2
+                bgB: float64 = 42.0 - 10.0 * rad2
+                if (bgR < 10.0) { bgR = 10.0 }
+                if (bgG < 15.0) { bgG = 15.0 }
+                if (bgB < 26.0) { bgB = 26.0 }
+
+                // Ray direction
+                rdX: float64 = fwdX + nx * fovScale * rightX + ny * fovScale * upX
+                rdY: float64 = fwdY + nx * fovScale * rightY + ny * fovScale * upY
+                rdZ: float64 = fwdZ + nx * fovScale * rightZ + ny * fovScale * upZ
+                invRd: float64 = 1.0 / sqrt(rdX * rdX + rdY * rdY + rdZ * rdZ)
+                rdX = rdX * invRd
+                rdY = rdY * invRd
+                rdZ = rdZ * invRd
+
+                // Ray-box intersection with [-0.5, 0.5]^3
+                invX: float64 = 1000000000.0
+                if (abs(rdX) > 0.00000001) { invX = 1.0 / rdX }
+                invY: float64 = 1000000000.0
+                if (abs(rdY) > 0.00000001) { invY = 1.0 / rdY }
+                invZ: float64 = 1000000000.0
+                if (abs(rdZ) > 0.00000001) { invZ = 1.0 / rdZ }
+
+                t0x: float64 = (-0.5 - roX) * invX
+                t1x: float64 = (0.5 - roX) * invX
+                if (t0x > t1x) {
+                    tmpX: float64 = t0x
+                    t0x = t1x
+                    t1x = tmpX
+                }
+
+                t0y: float64 = (-0.5 - roY) * invY
+                t1y: float64 = (0.5 - roY) * invY
+                if (t0y > t1y) {
+                    tmpY: float64 = t0y
+                    t0y = t1y
+                    t1y = tmpY
+                }
+
+                t0z: float64 = (-0.5 - roZ) * invZ
+                t1z: float64 = (0.5 - roZ) * invZ
+                if (t0z > t1z) {
+                    tmpZ: float64 = t0z
+                    t0z = t1z
+                    t1z = tmpZ
+                }
+
+                tEnter: float64 = t0x
+                if (t0y > tEnter) { tEnter = t0y }
+                if (t0z > tEnter) { tEnter = t0z }
+
+                tExit: float64 = t1x
+                if (t1y < tExit) { tExit = t1y }
+                if (t1z < tExit) { tExit = t1z }
+
+                accR: float64 = 0.0
+                accG: float64 = 0.0
+                accB: float64 = 0.0
+                trans: float64 = 1.0
+
+                if (tExit > tEnter && tExit > 0.0) {
+                    tCur: float64 = tEnter
+                    if (tCur < 0.0) { tCur = 0.0 }
+                    tStart: float64 = tCur + 0.0002
+
+                    // Subtle glowing wireframe on front bounding cube edges
+                    ex: float64 = abs(roX + rdX * tStart)
+                    ey: float64 = abs(roY + rdY * tStart)
+                    ez: float64 = abs(roZ + rdZ * tStart)
+                    nearEdgeCount: int32 = 0
+                    if (ex > 0.482) { nearEdgeCount = nearEdgeCount + 1 }
+                    if (ey > 0.482) { nearEdgeCount = nearEdgeCount + 1 }
+                    if (ez > 0.482) { nearEdgeCount = nearEdgeCount + 1 }
+                    if (nearEdgeCount >= 2) {
+                        accR = accR + trans * 0.45 * 148.0
+                        accG = accG + trans * 0.45 * 163.0
+                        accB = accB + trans * 0.45 * 184.0
+                        trans = trans * 0.55
+                    }
+
+                    // Initial grid coordinates in [0, L)
+                    gx: float64 = (roX + rdX * tStart + 0.5) * gridF
+                    gy: float64 = (roY + rdY * tStart + 0.5) * gridF
+                    gz: float64 = (roZ + rdZ * tStart + 0.5) * gridF
+                    ix: int32 = gx
+                    iy: int32 = gy
+                    iz: int32 = gz
+                    if (ix < 0) { ix = 0 }
+                    if (ix >= lDim) { ix = lDim - 1 }
+                    if (iy < 0) { iy = 0 }
+                    if (iy >= lDim) { iy = lDim - 1 }
+                    if (iz < 0) { iz = 0 }
+                    if (iz >= lDim) { iz = lDim - 1 }
+
+                    stepX: int32 = 1
+                    tMaxX: float64 = 1000000000.0
+                    tDeltaX: float64 = 1000000000.0
+                    if (rdX > 0.00000001) {
+                        stepX = 1
+                        tMaxX = ((-0.5 + ((ix + 1) * 1.0) / gridF) - roX) / rdX
+                        tDeltaX = (1.0 / gridF) / rdX
+                    } else if (rdX < -0.00000001) {
+                        stepX = -1
+                        tMaxX = ((-0.5 + (ix * 1.0) / gridF) - roX) / rdX
+                        tDeltaX = -(1.0 / gridF) / rdX
+                    }
+
+                    stepY: int32 = 1
+                    tMaxY: float64 = 1000000000.0
+                    tDeltaY: float64 = 1000000000.0
+                    if (rdY > 0.00000001) {
+                        stepY = 1
+                        tMaxY = ((-0.5 + ((iy + 1) * 1.0) / gridF) - roY) / rdY
+                        tDeltaY = (1.0 / gridF) / rdY
+                    } else if (rdY < -0.00000001) {
+                        stepY = -1
+                        tMaxY = ((-0.5 + (iy * 1.0) / gridF) - roY) / rdY
+                        tDeltaY = -(1.0 / gridF) / rdY
+                    }
+
+                    stepZ: int32 = 1
+                    tMaxZ: float64 = 1000000000.0
+                    tDeltaZ: float64 = 1000000000.0
+                    if (rdZ > 0.00000001) {
+                        stepZ = 1
+                        tMaxZ = ((-0.5 + ((iz + 1) * 1.0) / gridF) - roZ) / rdZ
+                        tDeltaZ = (1.0 / gridF) / rdZ
+                    } else if (rdZ < -0.00000001) {
+                        stepZ = -1
+                        tMaxZ = ((-0.5 + (iz * 1.0) / gridF) - roZ) / rdZ
+                        tDeltaZ = -(1.0 / gridF) / rdZ
+                    }
+
+                    // 3D DDA traversal through L x L x L translucent spin voxels
+                    steps: int32 = 0
+                    while (steps < 24 && trans > 0.03) {
+                        tNext: float64 = tMaxX
+                        axis: int32 = 0
+                        if (tMaxY < tNext) {
+                            tNext = tMaxY
+                            axis = 1
+                        }
+                        if (tMaxZ < tNext) {
+                            tNext = tMaxZ
+                            axis = 2
+                        }
+                        if (tNext > tExit) { tNext = tExit }
+
+                        segLen: float64 = tNext - tCur
+                        if (segLen > 0.0001) {
+                            tMid: float64 = tCur + 0.5 * segLen
+                            fx: float64 = (roX + rdX * tMid + 0.5) * gridF - (1.0 * ix)
+                            fy: float64 = (roY + rdY * tMid + 0.5) * gridF - (1.0 * iy)
+                            fz: float64 = (roZ + rdZ * tMid + 0.5) * gridF - (1.0 * iz)
+
+                            // Crisp translucent voxel edge highlight
+                            edgeHits: int32 = 0
+                            if (fx < 0.09 || fx > 0.91) { edgeHits = edgeHits + 1 }
+                            if (fy < 0.09 || fy > 0.91) { edgeHits = edgeHits + 1 }
+                            if (fz < 0.09 || fz > 0.91) { edgeHits = edgeHits + 1 }
+
+                            spVal: int32 = spinsArr[rBase + iz * l2 + iy * lDim + ix]
+                            sigma: float64 = 1.45
+                            vr: float64 = 42.0
+                            vg: float64 = 148.0
+                            vb: float64 = 250.0
+                            if (spVal > 0) {
+                                sigma = 1.85
+                                vr = 252.0
+                                vg = 186.0
+                                vb = 40.0
+                            }
+
+                            // Subtle depth cue + voxel facet edge glow
+                            depthShade: float64 = 1.06 - 0.24 * (tCur - tEnter)
+                            if (depthShade < 0.55) { depthShade = 0.55 }
+                            if (edgeHits >= 2) {
+                                sigma = sigma * 1.45
+                                depthShade = depthShade * 1.18
+                            }
+
+                            alpha: float64 = 1.0 - exp(-sigma * segLen)
+                            accR = accR + trans * alpha * vr * depthShade
+                            accG = accG + trans * alpha * vg * depthShade
+                            accB = accB + trans * alpha * vb * depthShade
+                            trans = trans * (1.0 - alpha)
+                        }
+
+                        tCur = tNext
+                        if (tCur >= tExit - 0.0001) { break }
+
+                        if (axis == 0) {
+                            ix = ix + stepX
+                            tMaxX = tMaxX + tDeltaX
+                        } else if (axis == 1) {
+                            iy = iy + stepY
+                            tMaxY = tMaxY + tDeltaY
+                        } else {
+                            iz = iz + stepZ
+                            tMaxZ = tMaxZ + tDeltaZ
+                        }
+                        if (ix < 0 || ix >= lDim || iy < 0 || iy >= lDim || iz < 0 || iz >= lDim) {
+                            break
+                        }
+                        steps = steps + 1
+                    }
+                }
+
+                outR: int32 = accR + trans * bgR
+                outG: int32 = accG + trans * bgG
+                outB: int32 = accB + trans * bgB
+                cv.setPixel(vx0 + px, vy0 + py, outR, outG, outB)
+            }
+        }
+    }
+
     drawView() {
+        this.renderVolume3D()
+
         this.canvas.beginFrame()
         this.canvas.clear("#0c111d")
 
         // Left chart: Expected Energy <E(T)>/N vs Temperature T
-        px0: int32 = 56
+        px0: int32 = 44
         py0: int32 = 100
-        pw: int32 = 460
+        pw: int32 = 416
         ph: int32 = 340
 
         // Chart frame
         this.canvas.drawRect(px0, py0, pw, ph, "#141d30", 1)
         this.canvas.drawLine(px0, py0 + ph, px0 + pw, py0 + ph, "#5a6e91", 2.0)
         this.canvas.drawLine(px0, py0, px0, py0 + ph, "#5a6e91", 2.0)
+
+        // Subtle border around 3D voxel viewport
+        this.canvas.drawRect(480, 100, 300, 340, "#334155", 0)
 
         // Horizontal grid lines for E/N = -2.0, -1.5, -1.0, -0.5
         for g: int32 in 0..4 {
@@ -428,28 +708,10 @@ unit SpinGlassPTApp {
             prevY = ty
         }
 
-        // Right panel: 2D spin slice (z = 0) of sample 0 at selected temperature
-        sx0: int32 = 555
-        sy0: int32 = 125
-        cell: int32 = 34
-        rBase: int32 = this.selectedTemp * this.N
-        for y: int32 in 0..this.L {
-            for x: int32 in 0..this.L {
-                spVal: int32 = this.spins[rBase + y * this.L + x]
-                cx: int32 = sx0 + x * cell
-                cy: int32 = sy0 + y * cell
-                if (spVal > 0) {
-                    this.canvas.drawRect(cx, cy, cell - 3, cell - 3, "#fbbf24", 1)
-                } else {
-                    this.canvas.drawRect(cx, cy, cell - 3, cell - 3, "#1e40af", 1)
-                }
-            }
-        }
-
         this.canvas.present()
 
         rSel: int32 = this.selectedTemp
-        this.tempLabel.setText($"Temp [{rSel}/{this.R - 1}] T={this.temps[rSel]} | <E>/N={this.avgE[rSel]} | Cv={this.avgCv[rSel]} | PT Accept={this.avgAcc[rSel]}% (Red line: Tc=1.102)")
+        this.tempLabel.setText($"Temp [{rSel}/{this.R - 1}] T={this.temps[rSel]} | <E>/N={this.avgE[rSel]} | Cv={this.avgCv[rSel]} | PT Accept={this.avgAcc[rSel]}% (Red: Tc=1.102)")
     }
 
     runSimulation() {
@@ -502,19 +764,67 @@ unit SpinGlassPTApp {
                 break
             }
 
+            camDirty: bool = false
+
+            // Mouse click-and-drag 3D orbital rotation
+            mx: int32 = this.win.mouseX()
+            my: int32 = this.win.mouseY()
+            if (this.win.isMouseDown()) {
+                if (this.dragging) {
+                    dx: int32 = mx - this.lastMouseX
+                    dy: int32 = my - this.lastMouseY
+                    if (dx != 0 || dy != 0) {
+                        this.camAz = this.camAz + (1.0 * dx) * 0.012
+                        this.camPitch = this.camPitch + (1.0 * dy) * 0.012
+                        if (this.camPitch > 1.35) { this.camPitch = 1.35 }
+                        if (this.camPitch < -1.35) { this.camPitch = -1.35 }
+                        camDirty = true
+                    }
+                }
+                this.dragging = true
+                this.lastMouseX = mx
+                this.lastMouseY = my
+            } else {
+                this.dragging = false
+            }
+
+            // Mouse scroll wheel zoom
+            wd: int32 = this.win.consumeWheelDelta()
+            if (wd != 0) {
+                this.camDist = this.camDist - (1.0 * wd) * 0.14
+                if (this.camDist < 1.45) { this.camDist = 1.45 }
+                if (this.camDist > 4.20) { this.camDist = 4.20 }
+                camDirty = true
+            }
+
+            // Gamepad right stick 3D rotation
+            rx: float32 = this.gp.rightX()
+            ry: float32 = this.gp.rightY()
+            if (abs(rx) > 0.12 || abs(ry) > 0.12) {
+                this.camAz = this.camAz + (1.0 * rx) * 0.055
+                this.camPitch = this.camPitch - (1.0 * ry) * 0.045
+                if (this.camPitch > 1.35) { this.camPitch = 1.35 }
+                if (this.camPitch < -1.35) { this.camPitch = -1.35 }
+                camDirty = true
+            }
+
             // Change inspected temperature with L1/R1 (or Left/Right)
             bL1: bool = this.gp.l1() || this.win.isKeyDown("Left")
             bR1: bool = this.gp.r1() || this.win.isKeyDown("Right")
             if (bL1 && !this.prevL1 && this.selectedTemp > 0) {
                 this.selectedTemp = this.selectedTemp - 1
-                this.drawView()
+                camDirty = true
             }
             if (bR1 && !this.prevR1 && this.selectedTemp + 1 < this.R) {
                 this.selectedTemp = this.selectedTemp + 1
-                this.drawView()
+                camDirty = true
             }
             this.prevL1 = bL1
             this.prevR1 = bR1
+
+            if (camDirty) {
+                this.drawView()
+            }
 
             // Toggle Local @gpu <-> Distributed @gpu dfor with Select / Space
             tog: bool = this.gp.select() || this.win.isKeyDown("Space") || this.win.isKeyDown("Return")

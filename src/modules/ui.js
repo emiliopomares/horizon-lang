@@ -37,7 +37,11 @@ export const UIModule = {
             methods: {
                 'isKeyDown': { kind: 'method', signature: '(key: string) -> bool' },
                 'setBackground': { kind: 'method', signature: '(r: int32, g: int32, b: int32) -> void' },
-                'setTitle': { kind: 'method', signature: '(title: string) -> void', returnType: 'void' }
+                'setTitle': { kind: 'method', signature: '(title: string) -> void', returnType: 'void' },
+                'mouseX': { kind: 'method', signature: '() -> int32', returnType: 'int32' },
+                'mouseY': { kind: 'method', signature: '() -> int32', returnType: 'int32' },
+                'isMouseDown': { kind: 'method', signature: '() -> bool', returnType: 'bool' },
+                'consumeWheelDelta': { kind: 'method', signature: '() -> int32', returnType: 'int32' }
             }
         },
         'VirtualWindow': {

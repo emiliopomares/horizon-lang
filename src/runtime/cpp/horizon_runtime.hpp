@@ -4013,6 +4013,16 @@ namespace Horizon {
             std::atomic<bool> titleDirty{false};
             std::string pendingTitle;
 
+            std::atomic<int32_t> mouse_x{0};
+            std::atomic<int32_t> mouse_y{0};
+            std::atomic<bool> mouse_down{false};
+            std::atomic<int32_t> mouse_wheel{0};
+
+            int32_t mouseX() const { return mouse_x.load(std::memory_order_acquire); }
+            int32_t mouseY() const { return mouse_y.load(std::memory_order_acquire); }
+            bool isMouseDown() const { return mouse_down.load(std::memory_order_acquire); }
+            int32_t consumeWheelDelta() { return mouse_wheel.exchange(0, std::memory_order_acq_rel); }
+
             void setTitle(const std::string& t) {
                 std::lock_guard<std::mutex> lock(gpuHookMtx);
                 pendingTitle = t;
@@ -4087,7 +4097,7 @@ namespace Horizon {
                 XStoreName(display, x11_window, title.c_str());
                 Atom wmDelete = XInternAtom(display, "WM_DELETE_WINDOW", False);
                 XSetWMProtocols(display, x11_window, &wmDelete, 1);
-                XSelectInput(display, x11_window, ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask);
+                XSelectInput(display, x11_window, ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask | PointerMotionMask);
                 XMapWindow(display, x11_window);
                 gc = DefaultGC(display, s);
                 XFlush(display);
@@ -4158,10 +4168,26 @@ namespace Horizon {
                                         }
                                     }
                                 } else if (ev.type == ButtonPress) {
+                                    mouse_x.store(ev.xbutton.x, std::memory_order_release);
+                                    mouse_y.store(ev.xbutton.y, std::memory_order_release);
+                                    if (ev.xbutton.button == Button1) {
+                                        mouse_down.store(true, std::memory_order_release);
+                                    } else if (ev.xbutton.button == Button4) {
+                                        mouse_wheel.fetch_add(1, std::memory_order_acq_rel);
+                                    } else if (ev.xbutton.button == Button5) {
+                                        mouse_wheel.fetch_sub(1, std::memory_order_acq_rel);
+                                    }
                                     if (r) r->handleMousePress(ev.xbutton.x, ev.xbutton.y);
                                 } else if (ev.type == MotionNotify) {
+                                    mouse_x.store(ev.xmotion.x, std::memory_order_release);
+                                    mouse_y.store(ev.xmotion.y, std::memory_order_release);
                                     if (r) r->handleMouseDrag(ev.xmotion.x, ev.xmotion.y);
                                 } else if (ev.type == ButtonRelease) {
+                                    mouse_x.store(ev.xbutton.x, std::memory_order_release);
+                                    mouse_y.store(ev.xbutton.y, std::memory_order_release);
+                                    if (ev.xbutton.button == Button1) {
+                                        mouse_down.store(false, std::memory_order_release);
+                                    }
                                     if (r) r->handleMouseRelease(ev.xbutton.x, ev.xbutton.y);
                                 }
                             }
