@@ -36,7 +36,8 @@ export const UIModule = {
             },
             methods: {
                 'isKeyDown': { kind: 'method', signature: '(key: string) -> bool' },
-                'setBackground': { kind: 'method', signature: '(r: int32, g: int32, b: int32) -> void' }
+                'setBackground': { kind: 'method', signature: '(r: int32, g: int32, b: int32) -> void' },
+                'setTitle': { kind: 'method', signature: '(title: string) -> void', returnType: 'void' }
             }
         },
         'VirtualWindow': {

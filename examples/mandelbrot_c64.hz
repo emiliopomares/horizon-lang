@@ -13,7 +13,7 @@ unit MandelbrotApp {
     root: StackLayout = new StackLayout()
     canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
     hudLabel: Label = new Label("Starting Mandelbrot...")
-    helpLabel: Label = new Label("L-Stick: Pan | R-Stick Y: Zoom | Start/Space: 1 / Half / All / GPU | L/R: MaxIter")
+    helpLabel: Label = new Label("L-Stick: Pan | R-Stick Y: Zoom | Start/Space: 1 / Half / All / GPU-RAM / GPU-ZeroCopy | L/R: MaxIter")
     gp: Gamepad
     pal: Palette
     black: ColorRGB
@@ -25,11 +25,15 @@ unit MandelbrotApp {
     centerY: float64 = 0.0
     scale: float64 = 3.2         // Complex plane width across 400 px
     maxIter: int32 = 256
-    renderMode: int32 = 0        // 0 = 1 core, 1 = half cores, 2 = all cores, 3 = @gpu
+    renderMode: int32 = 0        // 0 = 1 core, 1 = half, 2 = all, 3 = @gpu RAM copy, 4 = @gpu Zero-Copy VRAM
     numCores: int32 = 1
     halfCores: int32 = 1
-    gpuIters: [int32] = []
-    gpuLabel: string = "GPU"
+    ramPixels: [uint32] = []
+    vramPixels: [uint32] = []
+    palRgb: [uint32] = []
+    zeroCopy: bool = false
+    gpuRamLabel: string = "GPU (RAM copy)"
+    gpuZeroLabel: string = "GPU (Zero-Copy VRAM)"
 
     // Toggle edge detection
     prevToggle: bool = false
@@ -45,8 +49,15 @@ unit MandelbrotApp {
         this.numCores = Info.parallelWorkers()
         this.halfCores = this.numCores / 2
         if (this.halfCores < 1) { this.halfCores = 1 }
-        this.gpuIters = [int32].alloc(this.width * this.height)
-        this.gpuLabel = $"@gpu {GPU.backend()} ({GPU.deviceName()})"
+
+        // Pack 16 C64 palette colors as 0xFFRRGGBB (BGRA little-endian) for direct GPU write
+        for i: int32 in 0..16 {
+            c: ColorRGB = this.pal[i]
+            packed: uint32 = (c.r * 65536) + (c.g * 256) + c.b + 4278190080
+            this.palRgb.append(packed)
+        }
+        this.ramPixels = [uint32].alloc(this.width * this.height)
+        this.vramPixels = [uint32].alloc(this.width * this.height)
 
         this.hudLabel.setPosition(14, 24).setColor(251, 191, 36)
         this.helpLabel.setPosition(14, 578).setColor(186, 204, 235)
@@ -56,8 +67,19 @@ unit MandelbrotApp {
         this.root.add(this.helpLabel)
         this.win.root = this.root
 
+        if (GPU.attachWindow(this.win, this.width, this.height)) {
+            GPU.bindDisplayBuffer(this.vramPixels)
+            this.zeroCopy = GPU.isZeroCopyActive()
+        }
+        this.gpuRamLabel = $"@gpu RAM-COPY ({GPU.deviceName()})"
+        if (this.zeroCopy) {
+            this.gpuZeroLabel = $"@gpu ZERO-COPY VRAM ({GPU.deviceName()})"
+        } else {
+            this.gpuZeroLabel = $"@gpu FALLBACK ({GPU.deviceName()})"
+        }
+
         Console.log($"System: {Info.summary()}")
-        Console.log($"GPU: {this.gpuLabel}")
+        Console.log($"GPU RAM: {this.gpuRamLabel} | Zero-Copy active: {this.zeroCopy}")
         if (this.gp.isConnected()) {
             Console.log($"Mandelbrot C64 ready | Gamepad [{this.gp.getProfileName()}]: {this.gp.getName()}")
         } else {
@@ -66,18 +88,21 @@ unit MandelbrotApp {
     }
 
     pollControls() {
-        // Cycle 1 core -> half cores -> all cores -> @gpu with Start (+) or Space
+        // Cycle 1 core -> half -> all -> @gpu RAM copy -> @gpu Zero-Copy VRAM
         tog: bool = this.gp.start() || this.win.isKeyDown("Space")
         if (tog && !this.prevToggle) {
-            this.renderMode = (this.renderMode + 1) % 4
+            this.renderMode = (this.renderMode + 1) % 5
+            GPU.setZeroCopyEnabled(this.renderMode == 4 && this.zeroCopy)
             if (this.renderMode == 0) {
                 this.hudLabel.setColor(251, 191, 36)
             } else if (this.renderMode == 1) {
                 this.hudLabel.setColor(56, 189, 248)
             } else if (this.renderMode == 2) {
                 this.hudLabel.setColor(74, 222, 128)
-            } else {
+            } else if (this.renderMode == 3) {
                 this.hudLabel.setColor(244, 114, 182)
+            } else {
+                this.hudLabel.setColor(192, 132, 252)
             }
         }
         this.prevToggle = tog
@@ -225,7 +250,7 @@ unit MandelbrotApp {
         }
     }
 
-    renderGpu() {
+    renderGpuRamCopy() {
         w: int32 = this.width
         h: int32 = this.height
         total: int32 = w * h
@@ -235,9 +260,8 @@ unit MandelbrotApp {
         cx0: float64 = this.centerX
         cy0: float64 = this.centerY
         limit: int32 = this.maxIter
-        pal: Palette = this.pal
-        blk: ColorRGB = this.black
-        outBuf: [int32] = this.gpuIters
+        palLut: [uint32] = this.palRgb
+        outPixels: [uint32] = this.ramPixels
 
         @gpu
         pfor idx: int32 in 0..total {
@@ -254,18 +278,72 @@ unit MandelbrotApp {
                 zr = nr
                 iter = iter + 1
             }
-            outBuf[idx] = iter
+            if (iter >= limit) {
+                outPixels[idx] = palLut[0]
+            } else {
+                outPixels[idx] = palLut[(iter % 15) + 1]
+            }
         }
 
-        // Fast parallel palette blit to FrameBufferCanvas
+        // Readback path: copy RAM buffer into X11 FrameBufferCanvas
         pfor [:] y: int32 in 0..h {
             rowOff: int32 = y * w
             for x: int32 in 0..w {
-                it: int32 = outBuf[rowOff + x]
-                if (it >= limit) {
-                    this.canvas.setPixel(x, y, blk)
-                } else {
-                    this.canvas.setPixel(x, y, pal[(it % 15 + 1)%])
+                pxCol: uint32 = outPixels[rowOff + x]
+                r: int32 = (pxCol / 65536) % 256
+                g: int32 = (pxCol / 256) % 256
+                b: int32 = pxCol % 256
+                this.canvas.setPixel(x, y, r, g, b)
+            }
+        }
+    }
+
+    renderGpuZeroCopy() {
+        w: int32 = this.width
+        h: int32 = this.height
+        total: int32 = w * h
+        halfW: float64 = w * 0.5
+        halfH: float64 = h * 0.5
+        step: float64 = this.scale / w
+        cx0: float64 = this.centerX
+        cy0: float64 = this.centerY
+        limit: int32 = this.maxIter
+        palLut: [uint32] = this.palRgb
+        outPixels: [uint32] = this.vramPixels
+
+        @gpu
+        pfor idx: int32 in 0..total {
+            px: int32 = idx % w
+            py: int32 = idx / w
+            cr: float64 = cx0 + (px - halfW) * step
+            ci: float64 = cy0 + (py - halfH) * step
+            zr: float64 = 0.0
+            zi: float64 = 0.0
+            iter: int32 = 0
+            while (zr * zr + zi * zi <= 4.0 && iter < limit) {
+                nr: float64 = zr * zr - zi * zi + cr
+                zi = 2.0 * zr * zi + ci
+                zr = nr
+                iter = iter + 1
+            }
+            if (iter >= limit) {
+                outPixels[idx] = palLut[0]
+            } else {
+                outPixels[idx] = palLut[(iter % 15) + 1]
+            }
+        }
+
+        if (this.zeroCopy) {
+            GPU.present()
+        } else {
+            pfor [:] y: int32 in 0..h {
+                rowOff: int32 = y * w
+                for x: int32 in 0..w {
+                    pxCol: uint32 = outPixels[rowOff + x]
+                    r: int32 = (pxCol / 65536) % 256
+                    g: int32 = (pxCol / 256) % 256
+                    b: int32 = pxCol % 256
+                    this.canvas.setPixel(x, y, r, g, b)
                 }
             }
         }
@@ -291,8 +369,10 @@ unit MandelbrotApp {
                     this.renderHalfParallel()
                 } else if (this.renderMode == 2) {
                     this.renderParallel()
+                } else if (this.renderMode == 3) {
+                    this.renderGpuRamCopy()
                 } else {
-                    this.renderGpu()
+                    this.renderGpuZeroCopy()
                 }
                 t1: uint64 = getTimestamp()
 
@@ -308,8 +388,11 @@ unit MandelbrotApp {
                 modeStr: string = "FOR  (1 core)"
                 if (this.renderMode == 1) { modeStr = $"PFOR [0:{this.halfCores}] ({this.halfCores} cores)" }
                 if (this.renderMode == 2) { modeStr = $"PFOR [:] ({this.numCores} cores)" }
-                if (this.renderMode == 3) { modeStr = this.gpuLabel }
-                this.hudLabel.setText($"[{modeStr}]  {elapsedMs} ms/frame (~{fps} FPS)  |  maxIter={this.maxIter}  |  zoom={zoomLevel}x")
+                if (this.renderMode == 3) { modeStr = this.gpuRamLabel }
+                if (this.renderMode == 4) { modeStr = this.gpuZeroLabel }
+                hudText: string = $"[{modeStr}]  {elapsedMs} ms/frame (~{fps} FPS)  |  maxIter={this.maxIter}  |  zoom={zoomLevel}x"
+                this.hudLabel.setText(hudText)
+                this.win.setTitle(hudText)
             }
         }
 

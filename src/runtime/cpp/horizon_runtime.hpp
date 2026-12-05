@@ -4002,6 +4002,46 @@ namespace Horizon {
             unsigned long bg_color = 0xFFFFFF;
             bool custom_bg = false;
 
+            std::function<bool(Display*, ::Window, int, int)> gpuInitHook;
+            std::function<void(Display*, ::Window, int, int)> gpuPresentHook;
+            std::atomic<bool> gpuPresentMode{false};
+            std::atomic<bool> gpuInitRequested{false};
+            std::mutex gpuHookMtx;
+            std::condition_variable gpuInitCv;
+            bool gpuInitDone = false;
+            bool gpuInitOk = false;
+            std::atomic<bool> titleDirty{false};
+            std::string pendingTitle;
+
+            void setTitle(const std::string& t) {
+                std::lock_guard<std::mutex> lock(gpuHookMtx);
+                pendingTitle = t;
+                titleDirty.store(true, std::memory_order_release);
+            }
+
+            bool requestGpuInit(std::function<bool(Display*, ::Window, int, int)> initFn,
+                                std::function<void(Display*, ::Window, int, int)> presentFn) {
+#ifdef HORIZON_HAS_X11
+                if (!display || !x11_window || !ui_active.load(std::memory_order_acquire)) {
+                    return false;
+                }
+                std::unique_lock<std::mutex> lock(gpuHookMtx);
+                gpuInitHook = std::move(initFn);
+                gpuPresentHook = std::move(presentFn);
+                gpuInitDone = false;
+                gpuInitOk = false;
+                gpuInitRequested.store(true, std::memory_order_release);
+                gpuInitCv.wait_for(lock, std::chrono::seconds(3), [this]() {
+                    return gpuInitDone || !ui_active.load(std::memory_order_acquire);
+                });
+                return gpuInitDone && gpuInitOk;
+#else
+                (void)initFn;
+                (void)presentFn;
+                return false;
+#endif
+            }
+
             void setBackground(int r, int g, int b) {
                 std::lock_guard<std::mutex> lock(root_mtx);
                 bg_color = ((unsigned long)(r & 0xFF) << 16) | ((unsigned long)(g & 0xFF) << 8) | (unsigned long)(b & 0xFF);
@@ -4061,7 +4101,7 @@ namespace Horizon {
                         next_frame += std::chrono::milliseconds(16);
                         root_mtx.lock();
                         auto* r = root;
-                        if (display && x11_window && r) {
+                        if (display && x11_window) {
                             bool closedNow = false;
                             while (XPending(display)) {
                                 XEvent ev;
@@ -4072,6 +4112,7 @@ namespace Horizon {
                                         keys_down["Escape"] = true;
                                     }
                                     ui_active = false;
+                                    gpuInitCv.notify_all();
                                     Horizon::System::g_sigint_received.store(true, std::memory_order_release);
                                     if (frameManager) frameManager->close();
                                     if (x11_window) {
@@ -4117,11 +4158,11 @@ namespace Horizon {
                                         }
                                     }
                                 } else if (ev.type == ButtonPress) {
-                                    r->handleMousePress(ev.xbutton.x, ev.xbutton.y);
+                                    if (r) r->handleMousePress(ev.xbutton.x, ev.xbutton.y);
                                 } else if (ev.type == MotionNotify) {
-                                    r->handleMouseDrag(ev.xmotion.x, ev.xmotion.y);
+                                    if (r) r->handleMouseDrag(ev.xmotion.x, ev.xmotion.y);
                                 } else if (ev.type == ButtonRelease) {
-                                    r->handleMouseRelease(ev.xbutton.x, ev.xbutton.y);
+                                    if (r) r->handleMouseRelease(ev.xbutton.x, ev.xbutton.y);
                                 }
                             }
                             if (closedNow || !ui_active) {
@@ -4129,20 +4170,61 @@ namespace Horizon {
                                 break;
                             }
 
-                            if (!pixmap || pixW != w || pixH != h) {
-                                if (pixmap) XFreePixmap(display, pixmap);
-                                pixmap = XCreatePixmap(display, x11_window, w, h, d_ret);
-                                pixW = w; pixH = h;
+                            if (titleDirty.exchange(false, std::memory_order_acq_rel)) {
+                                std::string t;
+                                {
+                                    std::lock_guard<std::mutex> lock(gpuHookMtx);
+                                    t = pendingTitle;
+                                }
+                                XStoreName(display, x11_window, t.c_str());
+                                XFlush(display);
                             }
 
-                            // Draw to Pixmap
-                            XSetForeground(display, gc, custom_bg ? bg_color : WhitePixel(display, DefaultScreen(display)));
-                            XFillRectangle(display, pixmap, gc, 0, 0, w, h);
-                            r->drawLayout(display, pixmap, gc, 0, 0, w, h);
-                            
-                            // Copy to Window and sync to prevent X11 queue backlog
-                            XCopyArea(display, pixmap, x11_window, gc, 0, 0, w, h, 0, 0);
-                            XSync(display, False);
+                            if (gpuInitRequested.exchange(false, std::memory_order_acq_rel)) {
+                                std::function<bool(Display*, ::Window, int, int)> initFn;
+                                {
+                                    std::lock_guard<std::mutex> lock(gpuHookMtx);
+                                    initFn = gpuInitHook;
+                                }
+                                bool ok = initFn ? initFn(display, x11_window, w, h) : false;
+                                {
+                                    std::lock_guard<std::mutex> lock(gpuHookMtx);
+                                    gpuInitOk = ok;
+                                    gpuInitDone = true;
+                                }
+                                gpuInitCv.notify_all();
+                            }
+
+                            bool presentedGpu = false;
+                            if (gpuPresentMode.load(std::memory_order_acquire)) {
+                                std::function<void(Display*, ::Window, int, int)> presentFn;
+                                {
+                                    std::lock_guard<std::mutex> lock(gpuHookMtx);
+                                    presentFn = gpuPresentHook;
+                                }
+                                if (presentFn) {
+                                    presentFn(display, x11_window, w, h);
+                                    presentedGpu = true;
+                                }
+                            }
+
+                            if (!presentedGpu && r) {
+                                if (!pixmap || pixW != w || pixH != h) {
+                                    if (pixmap) XFreePixmap(display, pixmap);
+                                    pixmap = XCreatePixmap(display, x11_window, w, h, d_ret);
+                                    pixW = w; pixH = h;
+                                }
+
+                                // Draw to Pixmap
+                                XSetForeground(display, gc, custom_bg ? bg_color : WhitePixel(display, DefaultScreen(display)));
+                                XFillRectangle(display, pixmap, gc, 0, 0, w, h);
+                                r->drawLayout(display, pixmap, gc, 0, 0, w, h);
+                                
+                                // Copy to Window and sync to prevent X11 queue backlog
+                                XCopyArea(display, pixmap, x11_window, gc, 0, 0, w, h, 0, 0);
+                                XSync(display, False);
+                            }
+
                             auto now_tick = std::chrono::steady_clock::now();
                             float dt = std::chrono::duration<float>(now_tick - last_tick).count();
                             last_tick = now_tick;
@@ -4153,6 +4235,7 @@ namespace Horizon {
                         if (next_frame < now) next_frame = now;
                         std::this_thread::sleep_until(next_frame);
                     }
+                    gpuInitCv.notify_all();
                 });
 
                 input.onUpdate([this](const Image::Image& img) {
@@ -4199,6 +4282,7 @@ namespace Horizon {
                     attachedVirtual = nullptr;
                 }
                 ui_active = false;
+                gpuInitCv.notify_all();
                 if (frameManager) frameManager->close();
                 if (ui_thread.joinable()) ui_thread.join();
                 delete frameManager;
@@ -4216,6 +4300,7 @@ namespace Horizon {
                     attachedVirtual = nullptr;
                 }
                 ui_active = false;
+                gpuInitCv.notify_all();
                 {
                     std::lock_guard<std::mutex> lock(root_mtx);
                     root = nullptr;

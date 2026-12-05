@@ -3,11 +3,13 @@
 #include "horizon_runtime.hpp"
 
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <vector>
 #include <unordered_map>
 #include <mutex>
+#include <atomic>
 #include <iostream>
 #include <cstdlib>
 #include <algorithm>
@@ -150,6 +152,169 @@ inline std::string trimNulls(const char* buf, size_t maxLen) {
 
 } // namespace detail
 
+#if defined(__linux__) && defined(HORIZON_HAS_X11)
+// ---------------------------------------------------------------------------
+// Dynamic GLX / OpenGL loader (zero -lGL link dependency)
+// ---------------------------------------------------------------------------
+
+struct GlApi {
+    using GLenum = unsigned int;
+    using GLuint = unsigned int;
+    using GLint = int;
+    using GLsizei = int;
+    using GLsizeiptr = std::ptrdiff_t;
+    using GLfloat = float;
+    using GLdouble = double;
+    using GLboolean = unsigned char;
+    using GLXContext = struct __GLXcontextRec*;
+    using GLXDrawable = ::Window;
+    using GlProcFn = void (*)(void);
+
+    static constexpr int GLX_RGBA = 4;
+    static constexpr int GLX_DOUBLEBUFFER = 5;
+    static constexpr int GLX_DEPTH_SIZE = 12;
+
+    static constexpr GLenum GL_TEXTURE_2D = 0x0DE1;
+    static constexpr GLenum GL_TEXTURE_MIN_FILTER = 0x2801;
+    static constexpr GLenum GL_TEXTURE_MAG_FILTER = 0x2800;
+    static constexpr GLenum GL_TEXTURE_WRAP_S = 0x2802;
+    static constexpr GLenum GL_TEXTURE_WRAP_T = 0x2803;
+    static constexpr GLint GL_NEAREST = 0x2600;
+    static constexpr GLint GL_CLAMP_TO_EDGE = 0x812F;
+    static constexpr GLenum GL_RGBA8 = 0x8058;
+    static constexpr GLenum GL_BGRA = 0x80E1;
+    static constexpr GLenum GL_UNSIGNED_BYTE = 0x1401;
+    static constexpr GLenum GL_PIXEL_UNPACK_BUFFER = 0x88EC;
+    static constexpr GLenum GL_STREAM_DRAW = 0x88E0;
+    static constexpr GLenum GL_QUADS = 0x0007;
+    static constexpr GLenum GL_PROJECTION = 0x1701;
+    static constexpr GLenum GL_MODELVIEW = 0x1700;
+    static constexpr GLenum GL_DEPTH_TEST = 0x0B71;
+
+    void* libGl = nullptr;
+    bool loaded = false;
+
+    XVisualInfo* (*glXChooseVisual)(Display*, int, int*) = nullptr;
+    GLXContext (*glXCreateContext)(Display*, XVisualInfo*, GLXContext, Bool) = nullptr;
+    void (*glXDestroyContext)(Display*, GLXContext) = nullptr;
+    Bool (*glXMakeCurrent)(Display*, GLXDrawable, GLXContext) = nullptr;
+    void (*glXSwapBuffers)(Display*, GLXDrawable) = nullptr;
+    GLXContext (*glXGetCurrentContext)(void) = nullptr;
+    Display* (*glXGetCurrentDisplay)(void) = nullptr;
+    GlProcFn (*glXGetProcAddressARB)(const unsigned char*) = nullptr;
+
+    void (*glGenBuffers)(GLsizei, GLuint*) = nullptr;
+    void (*glBindBuffer)(GLenum, GLuint) = nullptr;
+    void (*glBufferData)(GLenum, GLsizeiptr, const void*, GLenum) = nullptr;
+    void (*glDeleteBuffers)(GLsizei, const GLuint*) = nullptr;
+
+    void (*glGenTextures)(GLsizei, GLuint*) = nullptr;
+    void (*glBindTexture)(GLenum, GLuint) = nullptr;
+    void (*glDeleteTextures)(GLsizei, const GLuint*) = nullptr;
+    void (*glTexParameteri)(GLenum, GLenum, GLint) = nullptr;
+    void (*glTexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*) = nullptr;
+    void (*glTexSubImage2D)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*) = nullptr;
+    void (*glEnable)(GLenum) = nullptr;
+    void (*glDisable)(GLenum) = nullptr;
+    void (*glViewport)(GLint, GLint, GLsizei, GLsizei) = nullptr;
+    void (*glBegin)(GLenum) = nullptr;
+    void (*glEnd)(void) = nullptr;
+    void (*glTexCoord2f)(GLfloat, GLfloat) = nullptr;
+    void (*glVertex2f)(GLfloat, GLfloat) = nullptr;
+    void (*glFinish)(void) = nullptr;
+    void (*glMatrixMode)(GLenum) = nullptr;
+    void (*glLoadIdentity)(void) = nullptr;
+    void (*glOrtho)(GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble) = nullptr;
+
+    GlApi() = default;
+    GlApi(const GlApi&) = delete;
+    GlApi& operator=(const GlApi&) = delete;
+
+    ~GlApi() {
+        if (libGl) {
+            ::dlclose(libGl);
+            libGl = nullptr;
+        }
+    }
+
+    template<typename Fn>
+    bool loadCore(const char* name, Fn& out) {
+        if (detail::loadSymbol(libGl, name, out)) return true;
+        if (glXGetProcAddressARB) {
+            GlProcFn p = glXGetProcAddressARB(reinterpret_cast<const unsigned char*>(name));
+            if (p) {
+                out = reinterpret_cast<Fn>(p);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    template<typename Fn>
+    bool loadExt(const char* name, Fn& out) {
+        if (glXGetProcAddressARB) {
+            GlProcFn p = glXGetProcAddressARB(reinterpret_cast<const unsigned char*>(name));
+            if (p) {
+                out = reinterpret_cast<Fn>(p);
+                return true;
+            }
+        }
+        return detail::loadSymbol(libGl, name, out);
+    }
+
+    bool load() {
+        if (loaded) return true;
+        libGl = ::dlopen("libGL.so.1", RTLD_LAZY);
+        if (!libGl) {
+            libGl = ::dlopen("libGL.so", RTLD_LAZY);
+        }
+        if (!libGl) return false;
+
+        detail::loadSymbol(libGl, "glXGetProcAddressARB", glXGetProcAddressARB);
+
+        bool ok =
+            loadCore("glXChooseVisual", glXChooseVisual) &&
+            loadCore("glXCreateContext", glXCreateContext) &&
+            loadCore("glXMakeCurrent", glXMakeCurrent) &&
+            loadCore("glXSwapBuffers", glXSwapBuffers) &&
+            loadCore("glXGetCurrentContext", glXGetCurrentContext) &&
+            loadCore("glXGetCurrentDisplay", glXGetCurrentDisplay) &&
+            (glXGetProcAddressARB != nullptr) &&
+            loadExt("glGenBuffers", glGenBuffers) &&
+            loadExt("glBindBuffer", glBindBuffer) &&
+            loadExt("glBufferData", glBufferData) &&
+            loadExt("glDeleteBuffers", glDeleteBuffers) &&
+            loadCore("glGenTextures", glGenTextures) &&
+            loadCore("glBindTexture", glBindTexture) &&
+            loadCore("glTexParameteri", glTexParameteri) &&
+            loadCore("glTexImage2D", glTexImage2D) &&
+            loadCore("glTexSubImage2D", glTexSubImage2D) &&
+            loadCore("glEnable", glEnable) &&
+            loadCore("glDisable", glDisable) &&
+            loadCore("glViewport", glViewport) &&
+            loadCore("glBegin", glBegin) &&
+            loadCore("glEnd", glEnd) &&
+            loadCore("glTexCoord2f", glTexCoord2f) &&
+            loadCore("glVertex2f", glVertex2f) &&
+            loadCore("glFinish", glFinish) &&
+            loadCore("glMatrixMode", glMatrixMode) &&
+            loadCore("glLoadIdentity", glLoadIdentity) &&
+            loadCore("glOrtho", glOrtho);
+
+        loadCore("glXDestroyContext", glXDestroyContext);
+        loadCore("glDeleteTextures", glDeleteTextures);
+
+        if (!ok) {
+            ::dlclose(libGl);
+            libGl = nullptr;
+            return false;
+        }
+        loaded = true;
+        return true;
+    }
+};
+#endif // __linux__ && HORIZON_HAS_X11
+
 // ---------------------------------------------------------------------------
 // OpenCL dynamic C ABI backend
 // ---------------------------------------------------------------------------
@@ -188,6 +353,9 @@ public:
     static constexpr cl_device_type CL_DEVICE_TYPE_ALL = 0xFFFFFFFFULL;
     static constexpr cl_device_info CL_DEVICE_NAME = 0x102B;
     static constexpr cl_program_build_info CL_PROGRAM_BUILD_LOG = 0x1183;
+    static constexpr cl_context_properties CL_GL_CONTEXT_KHR = 0x2008;
+    static constexpr cl_context_properties CL_GLX_DISPLAY_KHR = 0x200A;
+    static constexpr cl_context_properties CL_CONTEXT_PLATFORM = 0x1084;
 
 #ifdef _WIN32
 #define HZ_CL_API __stdcall
@@ -215,6 +383,9 @@ public:
     using PfnReleaseProgram = cl_int (HZ_CL_API *)(cl_program);
     using PfnReleaseCommandQueue = cl_int (HZ_CL_API *)(cl_command_queue);
     using PfnReleaseContext = cl_int (HZ_CL_API *)(cl_context);
+    using PfnCreateFromGLBuffer = cl_mem (HZ_CL_API *)(cl_context, cl_mem_flags, unsigned int, cl_int*);
+    using PfnEnqueueAcquireGLObjects = cl_int (HZ_CL_API *)(cl_command_queue, cl_uint, const cl_mem*, cl_uint, const cl_event*, cl_event*);
+    using PfnEnqueueReleaseGLObjects = cl_int (HZ_CL_API *)(cl_command_queue, cl_uint, const cl_mem*, cl_uint, const cl_event*, cl_event*);
 
 #undef HZ_CL_API
 
@@ -264,6 +435,9 @@ public:
 
         detail::loadSymbol(libHandle, "clCreateCommandQueue", fnCreateCommandQueue);
         detail::loadSymbol(libHandle, "clCreateCommandQueueWithProperties", fnCreateCommandQueueWithProperties);
+        detail::loadSymbol(libHandle, "clCreateFromGLBuffer", fnCreateFromGLBuffer);
+        detail::loadSymbol(libHandle, "clEnqueueAcquireGLObjects", fnEnqueueAcquireGLObjects);
+        detail::loadSymbol(libHandle, "clEnqueueReleaseGLObjects", fnEnqueueReleaseGLObjects);
 
         if (!ok || (!fnCreateCommandQueue && !fnCreateCommandQueueWithProperties)) {
             cleanup();
@@ -288,6 +462,7 @@ public:
                 if (fnGetDeviceIDs(plat, type, 0, nullptr, &numDevs) == CL_SUCCESS && numDevs > 0) {
                     cl_device_id dev = nullptr;
                     if (fnGetDeviceIDs(plat, type, 1, &dev, nullptr) == CL_SUCCESS && dev) {
+                        platformId = plat;
                         return dev;
                     }
                 }
@@ -337,19 +512,197 @@ public:
         return true;
     }
 
+    bool initGlSharing(Display* dpy, ::Window xwin, int surfW, int surfH) {
+#if defined(__linux__) && defined(HORIZON_HAS_X11)
+        if (!available || !dpy || !xwin || surfW <= 0 || surfH <= 0) return false;
+        if (!fnCreateFromGLBuffer || !fnEnqueueAcquireGLObjects || !fnEnqueueReleaseGLObjects) return false;
+        if (!gl.load()) return false;
+
+        std::scoped_lock lock(mtx, glInteropMtx);
+
+        int attribs[] = { GlApi::GLX_RGBA, GlApi::GLX_DOUBLEBUFFER, GlApi::GLX_DEPTH_SIZE, 0, None };
+        XVisualInfo* vi = gl.glXChooseVisual(dpy, DefaultScreen(dpy), attribs);
+        if (!vi) return false;
+
+        GlApi::GLXContext newGlCtx = gl.glXCreateContext(dpy, vi, nullptr, True);
+        XFree(vi);
+        if (!newGlCtx) return false;
+
+        if (!gl.glXMakeCurrent(dpy, xwin, newGlCtx)) {
+            if (gl.glXDestroyContext) gl.glXDestroyContext(dpy, newGlCtx);
+            return false;
+        }
+
+        GlApi::GLuint newPbo = 0;
+        GlApi::GLuint newTex = 0;
+        gl.glGenBuffers(1, &newPbo);
+        gl.glBindBuffer(GlApi::GL_PIXEL_UNPACK_BUFFER, newPbo);
+        gl.glBufferData(GlApi::GL_PIXEL_UNPACK_BUFFER,
+                        static_cast<GlApi::GLsizeiptr>(surfW) * static_cast<GlApi::GLsizeiptr>(surfH) * 4,
+                        nullptr, GlApi::GL_STREAM_DRAW);
+        gl.glBindBuffer(GlApi::GL_PIXEL_UNPACK_BUFFER, 0);
+
+        gl.glGenTextures(1, &newTex);
+        gl.glBindTexture(GlApi::GL_TEXTURE_2D, newTex);
+        gl.glTexParameteri(GlApi::GL_TEXTURE_2D, GlApi::GL_TEXTURE_MIN_FILTER, GlApi::GL_NEAREST);
+        gl.glTexParameteri(GlApi::GL_TEXTURE_2D, GlApi::GL_TEXTURE_MAG_FILTER, GlApi::GL_NEAREST);
+        gl.glTexParameteri(GlApi::GL_TEXTURE_2D, GlApi::GL_TEXTURE_WRAP_S, GlApi::GL_CLAMP_TO_EDGE);
+        gl.glTexParameteri(GlApi::GL_TEXTURE_2D, GlApi::GL_TEXTURE_WRAP_T, GlApi::GL_CLAMP_TO_EDGE);
+        gl.glTexImage2D(GlApi::GL_TEXTURE_2D, 0, GlApi::GL_RGBA8, surfW, surfH, 0,
+                        GlApi::GL_BGRA, GlApi::GL_UNSIGNED_BYTE, nullptr);
+        gl.glBindTexture(GlApi::GL_TEXTURE_2D, 0);
+        gl.glFinish();
+
+        auto cleanupNewGl = [&]() {
+            if (newTex && gl.glDeleteTextures) gl.glDeleteTextures(1, &newTex);
+            if (newPbo) gl.glDeleteBuffers(1, &newPbo);
+            gl.glXMakeCurrent(dpy, None, nullptr);
+            if (gl.glXDestroyContext) gl.glXDestroyContext(dpy, newGlCtx);
+        };
+
+        if (!newPbo || !newTex) {
+            cleanupNewGl();
+            return false;
+        }
+
+        cl_context_properties props[] = {
+            CL_GL_CONTEXT_KHR, reinterpret_cast<cl_context_properties>(newGlCtx),
+            CL_GLX_DISPLAY_KHR, reinterpret_cast<cl_context_properties>(dpy),
+            CL_CONTEXT_PLATFORM, reinterpret_cast<cl_context_properties>(platformId),
+            0
+        };
+
+        cl_int err = CL_SUCCESS;
+        cl_context sharedCtx = fnCreateContext(props, 1, &device, nullptr, nullptr, &err);
+        if (!sharedCtx || err != CL_SUCCESS) {
+            cleanupNewGl();
+            return false;
+        }
+
+        cl_command_queue sharedQueue = nullptr;
+        if (fnCreateCommandQueue) {
+            sharedQueue = fnCreateCommandQueue(sharedCtx, device, 0, &err);
+        }
+        if ((!sharedQueue || err != CL_SUCCESS) && fnCreateCommandQueueWithProperties) {
+            sharedQueue = fnCreateCommandQueueWithProperties(sharedCtx, device, nullptr, &err);
+        }
+        if (!sharedQueue || err != CL_SUCCESS) {
+            if (sharedQueue) fnReleaseCommandQueue(sharedQueue);
+            fnReleaseContext(sharedCtx);
+            cleanupNewGl();
+            return false;
+        }
+
+        cl_mem newClPbo = fnCreateFromGLBuffer(sharedCtx, CL_MEM_WRITE_ONLY, newPbo, &err);
+        if (!newClPbo || err != CL_SUCCESS) {
+            if (newClPbo) fnReleaseMemObject(newClPbo);
+            fnReleaseCommandQueue(sharedQueue);
+            fnReleaseContext(sharedCtx);
+            cleanupNewGl();
+            return false;
+        }
+
+        if (clPbo) {
+            fnReleaseMemObject(clPbo);
+            clPbo = nullptr;
+        }
+        for (auto& kv : kernelCache) {
+            if (kv.second.kernel && fnReleaseKernel) fnReleaseKernel(kv.second.kernel);
+            if (kv.second.program && fnReleaseProgram) fnReleaseProgram(kv.second.program);
+        }
+        kernelCache.clear();
+        if (queue) fnReleaseCommandQueue(queue);
+        if (context) fnReleaseContext(context);
+
+        context = sharedCtx;
+        queue = sharedQueue;
+        clPbo = newClPbo;
+        glCtx = newGlCtx;
+        pbo = newPbo;
+        tex = newTex;
+        this->surfW = surfW;
+        this->surfH = surfH;
+        zeroCopyEnabled = true;
+        glSharingActive.store(true, std::memory_order_release);
+        return true;
+#else
+        (void)dpy; (void)xwin; (void)surfW; (void)surfH;
+        return false;
+#endif
+    }
+
+    void presentGl(Display* dpy, ::Window xwin, int winW, int winH) {
+#if defined(__linux__) && defined(HORIZON_HAS_X11)
+        std::lock_guard<std::mutex> lock(glInteropMtx);
+        if (!glSharingActive.load(std::memory_order_acquire) || !glCtx || !pbo || !tex || !dpy || !xwin || winW <= 0 || winH <= 0) {
+            return;
+        }
+
+        gl.glXMakeCurrent(dpy, xwin, glCtx);
+        gl.glViewport(0, 0, winW, winH);
+        gl.glMatrixMode(GlApi::GL_PROJECTION);
+        gl.glLoadIdentity();
+        gl.glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
+        gl.glMatrixMode(GlApi::GL_MODELVIEW);
+        gl.glLoadIdentity();
+        gl.glDisable(GlApi::GL_DEPTH_TEST);
+        gl.glEnable(GlApi::GL_TEXTURE_2D);
+
+        gl.glBindBuffer(GlApi::GL_PIXEL_UNPACK_BUFFER, pbo);
+        gl.glBindTexture(GlApi::GL_TEXTURE_2D, tex);
+        gl.glTexSubImage2D(GlApi::GL_TEXTURE_2D, 0, 0, 0, surfW, surfH,
+                           GlApi::GL_BGRA, GlApi::GL_UNSIGNED_BYTE, nullptr);
+        gl.glBindBuffer(GlApi::GL_PIXEL_UNPACK_BUFFER, 0);
+
+        gl.glBegin(GlApi::GL_QUADS);
+        gl.glTexCoord2f(0.0f, 1.0f); gl.glVertex2f(-1.0f, -1.0f);
+        gl.glTexCoord2f(1.0f, 1.0f); gl.glVertex2f( 1.0f, -1.0f);
+        gl.glTexCoord2f(1.0f, 0.0f); gl.glVertex2f( 1.0f,  1.0f);
+        gl.glTexCoord2f(0.0f, 0.0f); gl.glVertex2f(-1.0f,  1.0f);
+        gl.glEnd();
+
+        gl.glBindTexture(GlApi::GL_TEXTURE_2D, 0);
+        gl.glXSwapBuffers(dpy, xwin);
+        gl.glFinish();
+#else
+        (void)dpy; (void)xwin; (void)winW; (void)winH;
+#endif
+    }
+
+    void bindDisplayHostPtr(void* ptr, size_t bytes) {
+        std::lock_guard<std::mutex> lock(glInteropMtx);
+        boundDisplayPtr = ptr;
+        boundDisplayBytes = bytes;
+    }
+
+    bool isGlSharingActive() const {
+        return glSharingActive.load(std::memory_order_acquire);
+    }
+
+    void setZeroCopyEnabled(bool enabled) {
+        std::lock_guard<std::mutex> lock(glInteropMtx);
+        zeroCopyEnabled = enabled;
+    }
+
     bool launch(const KernelSources& src, size_t globalSize, std::vector<KernelArg>& args) {
         if (!available || !src.id || !src.openclSrc) return false;
         if (globalSize == 0) return true;
 
-        std::lock_guard<std::mutex> lock(mtx);
+        std::scoped_lock lock(mtx, glInteropMtx);
 
         cl_kernel kernel = getOrCompileKernel(src.id, src.openclSrc);
         if (!kernel) return false;
 
         std::vector<std::pair<size_t, cl_mem>> memObjs;
         memObjs.reserve(args.size());
+        bool acquiredGl = false;
 
         auto releaseAllMem = [&]() {
+            if (acquiredGl && clPbo && fnEnqueueReleaseGLObjects) {
+                fnEnqueueReleaseGLObjects(queue, 1, &clPbo, 0, nullptr, nullptr);
+                if (fnFinish) fnFinish(queue);
+                acquiredGl = false;
+            }
             for (auto& entry : memObjs) {
                 if (entry.second) {
                     fnReleaseMemObject(entry.second);
@@ -358,10 +711,35 @@ public:
             memObjs.clear();
         };
 
+        const bool canZeroCopy = glSharingActive.load(std::memory_order_acquire) &&
+                                 zeroCopyEnabled &&
+                                 clPbo != nullptr &&
+                                 boundDisplayPtr != nullptr &&
+                                 boundDisplayBytes > 0 &&
+                                 fnEnqueueAcquireGLObjects != nullptr &&
+                                 fnEnqueueReleaseGLObjects != nullptr;
+
         cl_int err = CL_SUCCESS;
         for (size_t i = 0; i < args.size(); ++i) {
             KernelArg& arg = args[i];
             if (arg.isBuffer) {
+                if (canZeroCopy && arg.data == boundDisplayPtr && arg.bytes == boundDisplayBytes) {
+                    if (!acquiredGl) {
+                        err = fnEnqueueAcquireGLObjects(queue, 1, &clPbo, 0, nullptr, nullptr);
+                        if (err != CL_SUCCESS) {
+                            releaseAllMem();
+                            return false;
+                        }
+                        acquiredGl = true;
+                    }
+                    err = fnSetKernelArg(kernel, static_cast<cl_uint>(i), sizeof(cl_mem), &clPbo);
+                    if (err != CL_SUCCESS) {
+                        releaseAllMem();
+                        return false;
+                    }
+                    continue;
+                }
+
                 cl_mem mem = nullptr;
                 if (arg.bytes > 0 && arg.data != nullptr) {
                     cl_mem_flags flags = (arg.readOnly && !arg.writeBack)
@@ -396,6 +774,15 @@ public:
         if (err != CL_SUCCESS) {
             releaseAllMem();
             return false;
+        }
+
+        if (acquiredGl) {
+            err = fnEnqueueReleaseGLObjects(queue, 1, &clPbo, 0, nullptr, nullptr);
+            acquiredGl = false;
+            if (err != CL_SUCCESS) {
+                releaseAllMem();
+                return false;
+            }
         }
 
         err = fnFinish(queue);
@@ -462,6 +849,14 @@ private:
     }
 
     void cleanup() {
+        if (clPbo && fnReleaseMemObject) {
+            fnReleaseMemObject(clPbo);
+            clPbo = nullptr;
+        }
+        glSharingActive.store(false, std::memory_order_release);
+        zeroCopyEnabled = false;
+        boundDisplayPtr = nullptr;
+        boundDisplayBytes = 0;
         for (auto& kv : kernelCache) {
             if (kv.second.kernel && fnReleaseKernel) fnReleaseKernel(kv.second.kernel);
             if (kv.second.program && fnReleaseProgram) fnReleaseProgram(kv.second.program);
@@ -475,6 +870,7 @@ private:
             fnReleaseContext(context);
             context = nullptr;
         }
+        platformId = nullptr;
         device = nullptr;
         available = false;
         if (libHandle) {
@@ -484,11 +880,27 @@ private:
     }
 
     void* libHandle = nullptr;
+    cl_platform_id platformId = nullptr;
     cl_device_id device = nullptr;
     cl_context context = nullptr;
     cl_command_queue queue = nullptr;
     std::mutex mtx;
     std::unordered_map<std::string, CachedKernel> kernelCache;
+
+    std::mutex glInteropMtx;
+    std::atomic<bool> glSharingActive{false};
+    bool zeroCopyEnabled = false;
+    cl_mem clPbo = nullptr;
+    void* boundDisplayPtr = nullptr;
+    size_t boundDisplayBytes = 0;
+    int surfW = 0;
+    int surfH = 0;
+#if defined(__linux__) && defined(HORIZON_HAS_X11)
+    GlApi gl;
+    GlApi::GLXContext glCtx = nullptr;
+    GlApi::GLuint pbo = 0;
+    GlApi::GLuint tex = 0;
+#endif
 
     PfnGetPlatformIDs fnGetPlatformIDs = nullptr;
     PfnGetDeviceIDs fnGetDeviceIDs = nullptr;
@@ -510,6 +922,9 @@ private:
     PfnReleaseProgram fnReleaseProgram = nullptr;
     PfnReleaseCommandQueue fnReleaseCommandQueue = nullptr;
     PfnReleaseContext fnReleaseContext = nullptr;
+    PfnCreateFromGLBuffer fnCreateFromGLBuffer = nullptr;
+    PfnEnqueueAcquireGLObjects fnEnqueueAcquireGLObjects = nullptr;
+    PfnEnqueueReleaseGLObjects fnEnqueueReleaseGLObjects = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -1159,6 +1574,50 @@ public:
         return false;
     }
 
+    bool attachWindow(Horizon::UI::AppWindow* win, int32_t w, int32_t h) {
+        if (!win || w <= 0 || h <= 0) return false;
+        attachedWin = win;
+        if (activeBackend != "opencl") return false;
+        bool ok = win->requestGpuInit(
+            [this, w, h](Display* dpy, ::Window xwin, int, int) {
+                return openclBackend.initGlSharing(dpy, xwin, static_cast<int>(w), static_cast<int>(h));
+            },
+            [this](Display* dpy, ::Window xwin, int winW, int winH) {
+                openclBackend.presentGl(dpy, xwin, winW, winH);
+            }
+        );
+        if (ok) {
+            win->gpuPresentMode.store(true, std::memory_order_release);
+        }
+        return ok;
+    }
+
+    void bindDisplayBuffer(Horizon::HorizonList<uint32_t>& buf) {
+        openclBackend.bindDisplayHostPtr(static_cast<void*>(buf.data()), buf.size() * sizeof(uint32_t));
+    }
+
+    bool isZeroCopyActive() const {
+        return activeBackend == "opencl" &&
+               openclBackend.isGlSharingActive() &&
+               attachedWin != nullptr &&
+               attachedWin->gpuPresentMode.load(std::memory_order_acquire);
+    }
+
+    void setZeroCopyEnabled(bool enabled) {
+        bool active = (activeBackend == "opencl" && openclBackend.isGlSharingActive());
+        openclBackend.setZeroCopyEnabled(enabled && active);
+        if (attachedWin) {
+            attachedWin->gpuPresentMode.store(enabled && active, std::memory_order_release);
+        }
+    }
+
+    void present() {
+        if (attachedWin && activeBackend == "opencl" && openclBackend.isGlSharingActive()) {
+            openclBackend.setZeroCopyEnabled(true);
+            attachedWin->gpuPresentMode.store(true, std::memory_order_release);
+        }
+    }
+
 private:
     Runner() {
         const char* envRaw = std::getenv("HZ_GPU_BACKEND");
@@ -1236,6 +1695,7 @@ private:
 #ifdef __APPLE__
     MetalBackend metalBackend;
 #endif
+    Horizon::UI::AppWindow* attachedWin = nullptr;
     std::string activeBackend = "cpu";
     std::string activeDeviceName = "CPU";
 };
@@ -1243,6 +1703,11 @@ private:
 inline std::string backend() { return Runner::get().backend(); }
 inline std::string deviceName() { return Runner::get().deviceName(); }
 inline bool isAvailable() { return Runner::get().isAvailable(); }
+inline bool attachWindow(Horizon::UI::AppWindow* win, int32_t w, int32_t h) { return Runner::get().attachWindow(win, w, h); }
+inline void bindDisplayBuffer(Horizon::HorizonList<uint32_t>& buf) { Runner::get().bindDisplayBuffer(buf); }
+inline bool isZeroCopyActive() { return Runner::get().isZeroCopyActive(); }
+inline void setZeroCopyEnabled(bool enabled) { Runner::get().setZeroCopyEnabled(enabled); }
+inline void present() { Runner::get().present(); }
 
 } // namespace GPU
 } // namespace Horizon
