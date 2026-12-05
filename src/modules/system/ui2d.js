@@ -36,6 +36,7 @@ export const UI2DModule = {
             cppName: 'FrameBufferCanvas',
             methods: {
                 'add': { kind: 'method', signature: '(sprite: Sprite) -> void' },
+                'remove': { kind: 'method', signature: '(sprite: Sprite) -> void' },
                 'beginFrame': { kind: 'method', signature: '() -> void', returnType: 'void' },
                 'present': { kind: 'method', signature: '() -> void', returnType: 'void' },
                 'clear': { kind: 'method', signature: '(color: string) -> void' },

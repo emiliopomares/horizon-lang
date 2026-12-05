@@ -495,6 +495,33 @@ class SemanticAnalyzer {
         return false;
     }
 
+    _isClassOrUnitType(typeStr, objNode, ctx) {
+        if (objNode?.type === 'ThisExpression') return true;
+        if (!typeStr || typeof typeStr !== 'string') return false;
+        const base = this._stripGenericArgs(typeStr);
+        if (base === 'BaseUnit' || this.classes.has(base) || this.units.has(base)) {
+            return true;
+        }
+        if (base.includes('.')) {
+            const parts = base.split('.');
+            const modName = parts.slice(0, -1).join('.');
+            const memberName = parts[parts.length - 1];
+            const nsFile = this._getHzNamespaceFile(modName, ctx);
+            if (nsFile) {
+                const sym = this._findHzNamespaceSymbol(nsFile, memberName);
+                if (sym && (sym.kind === 'class' || sym.kind === 'unit')) return true;
+            }
+            const mod = ModuleRegistry.getModule(modName);
+            const modSym = mod?.symbols?.[memberName];
+            if (modSym && (modSym.type === 'Unit' || modSym.type === 'Class')) return true;
+        }
+        for (const systemMod of ModuleRegistry.allModules()) {
+            const sym = systemMod.symbols?.[base];
+            if (sym && (sym.type === 'Unit' || sym.type === 'Class')) return true;
+        }
+        return false;
+    }
+
     _suggestImportHint(name) {
         if (!name || typeof name !== 'string') return '';
         const clean = this._stripGenericArgs(name.replace(/^\[|\]$/g, ''));
@@ -605,6 +632,10 @@ class SemanticAnalyzer {
                 }
             }
             const objType = this.resolveType(node.object, ctx);
+            if ((node.member === 'getChildren' || node.member === 'getOffspring') &&
+                this._isClassOrUnitType(objType, node.object, ctx)) {
+                return 'function';
+            }
             if (!objType) return null;
 
             if ((objType === 'string' || objType === 'String') && STRING_BUILTIN_METHODS.has(node.member)) {
@@ -728,6 +759,14 @@ class SemanticAnalyzer {
         if (node.type === 'FunctionCall') {
             if (node._sliceBroadcast) {
                 return node._sliceReturnType === 'void' ? 'void' : `[${node._sliceReturnType}]`;
+            }
+            if (node._isHierarchyQuery && node._hierarchyTypeArg) {
+                return `[${node._hierarchyTypeArg}]`;
+            }
+            if (node.callee?.type === 'MemberAccess' &&
+                (node.callee.member === 'getChildren' || node.callee.member === 'getOffspring') &&
+                node.typeArgs && node.typeArgs.length === 1) {
+                return `[${node.typeArgs[0]}]`;
             }
             const calleeStr = this.getCalleeString(node.callee);
             if (calleeStr === 'IO.ReadKey' || calleeStr === 'IO.readKey') return 'Future<char>';
@@ -1733,6 +1772,14 @@ class SemanticAnalyzer {
                 this.checkNode(arg.value ?? arg, ctx);
             }
         } else if (node.type === 'MethodDeclaration' || node.type === 'ConstructorDeclaration') {
+            if (node.type === 'MethodDeclaration' && node.isInherit) {
+                if (node.name === 'destructor') {
+                    this.error("'inherit' cannot be applied to destructor", node, ctx);
+                }
+                if (node.returnType && node.returnType !== 'void') {
+                    this.error(`'inherit' method '${node.name}' must return void, got '${node.returnType}'`, node, ctx);
+                }
+            }
             const methodLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
             for (const p of node.parameters || []) {
                 if (p.varType && p.varType !== 'auto' && !this.isValidType(p.varType, ctx)) {
@@ -1884,10 +1931,26 @@ class SemanticAnalyzer {
                 this.checkNodeBlock(node.alternate, { ...ctx, lexicalScope: altLexicalScope });
             }
         } else if (node.type === 'VariableDeclaration') {
+            if (node.isInherit) {
+                const isClassOrUnitField = Boolean(
+                    ctx.unitName &&
+                    !ctx.currentMethod &&
+                    !ctx.currentThread &&
+                    !ctx.currentScope &&
+                    ctx.lexicalScope?.parent &&
+                    ctx.lexicalScope.parent.parent === null
+                );
+                if (!isClassOrUnitField) {
+                    this.error(`'inherit' field '${node.name}' can only be declared inside a class or unit`, node, ctx);
+                }
+            }
             if (node.varType && node.varType !== 'auto') {
                 if (!this.isValidType(node.varType, ctx)) {
                     this.error(`Type '${node.varType}' is not defined${this._suggestImportHint(node.varType)}`, node, ctx);
                 }
+            }
+            if (node.isInherit && !this._isClassOrUnitType(node.varType, null, ctx)) {
+                this.error(`'inherit' field '${node.name}' requires a class or unit type, got '${node.varType}'`, node, ctx);
             }
 
             if (ctx.lexicalScope.symbols.has(node.name)) {
@@ -2032,6 +2095,10 @@ class SemanticAnalyzer {
             }
 
             const resolvedObjType = this.resolveType(node.object, ctx);
+            if ((node.member === 'getChildren' || node.member === 'getOffspring') &&
+                this._isClassOrUnitType(resolvedObjType, node.object, ctx)) {
+                return 'function';
+            }
             if (resolvedObjType) {
                 if ((resolvedObjType === 'string' || resolvedObjType === 'String') && STRING_BUILTIN_METHODS.has(node.member)) {
                     node._isStringMethod = true;
@@ -2147,6 +2214,22 @@ class SemanticAnalyzer {
             return 'void';
         } else if (node.type === 'FunctionCall') {
             this.checkNode(node.callee, ctx);
+
+            if (node.callee.type === 'MemberAccess' && (node.callee.member === 'getChildren' || node.callee.member === 'getOffspring')) {
+                if (!node.typeArgs || node.typeArgs.length !== 1) {
+                    this.error(`'${node.callee.member}' requires exactly 1 type argument, e.g. ${node.callee.member}<T>()`, node, ctx);
+                }
+                if ((node.args || node.arguments || []).length !== 0) {
+                    this.error(`'${node.callee.member}' takes no arguments`, node, ctx);
+                }
+                const targetType = node.typeArgs[0];
+                if (!this.isValidType(targetType, ctx)) {
+                    this.error(`Type '${targetType}' is not defined${this._suggestImportHint(targetType)}`, node, ctx);
+                }
+                node._isHierarchyQuery = node.callee.member;
+                node._hierarchyTypeArg = targetType;
+                return `[${targetType}]`;
+            }
 
             if (node.callee.type === 'MemberAccess' && node.callee._isStringMethod) {
                 node._isStringMethod = true;

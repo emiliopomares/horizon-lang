@@ -315,7 +315,10 @@ class ASTBuilder extends HorizonParserVisitor {
         let value = this.visit(ctx.expression());
         if (isAwait) value = this._wrapAwaitValue(value);
         const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
-        return AST.VariableDeclaration(name, varType, value, true, false, visibility);
+        const isInherit = Boolean(ctx.INHERIT());
+        const node = AST.VariableDeclaration(name, varType, value, true, false, visibility);
+        node.isInherit = isInherit;
+        return node;
     }
 
     visitUninitializedDeclaration(ctx) {
@@ -324,7 +327,10 @@ class ASTBuilder extends HorizonParserVisitor {
         if (ctx.INLET()) type = `inlet ${type}`;
         else if (ctx.OUTLET()) type = `outlet ${type}`;
         const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
-        return AST.VariableDeclaration(name, type, null, true, false, visibility);
+        const isInherit = Boolean(ctx.INHERIT());
+        const node = AST.VariableDeclaration(name, type, null, true, false, visibility);
+        node.isInherit = isInherit;
+        return node;
     }
 
     visitReturnStmt(ctx) {
@@ -489,7 +495,8 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitMethodDecl(ctx) {
         const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
-        const isOverride = ctx.OVERRIDE() != null;
+        const hasInherit = Array.isArray(ctx.INHERIT()) ? ctx.INHERIT().length > 0 : Boolean(ctx.INHERIT());
+        const hasOverride = Array.isArray(ctx.OVERRIDE()) ? ctx.OVERRIDE().length > 0 : Boolean(ctx.OVERRIDE());
 
         const guard = ctx.guard ? this.visit(ctx.guard) : null;
         const guardText = ctx.guard ? ctx.guard.getText() : null;
@@ -519,7 +526,8 @@ class ASTBuilder extends HorizonParserVisitor {
                 body = res.statements;
                 catchClauses = res.catchClauses;
             }
-            const node = AST.MethodDeclaration(name, parameters, returnType, body, visibility, isOverride, catchClauses);
+            const node = AST.MethodDeclaration(name, parameters, returnType, body, visibility, hasOverride, catchClauses);
+            node.isInherit = hasInherit;
             node.guard = guard;
             if (guardText) node.guardText = guardText;
             return node;
@@ -832,6 +840,15 @@ class ASTBuilder extends HorizonParserVisitor {
         const argsCtx = ctx.argumentList();
         const args = argsCtx ? this.visit(argsCtx) : [];
         return AST.FunctionCall(callee, args);
+    }
+
+    visitGenericCallExpr(ctx) {
+        const callee = this.visit(ctx.expression());
+        const typeArgs = ctx.type().map(t => this.visit(t));
+        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        const node = AST.FunctionCall(callee, args);
+        node.typeArgs = typeArgs;
+        return this._attachLoc(node, ctx);
     }
 
     visitSliceExpr(ctx) {

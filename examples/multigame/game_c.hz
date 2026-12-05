@@ -1,0 +1,158 @@
+// Standalone Game C: Meteor Dodger
+// Compiles and runs independently: `hzc build examples/multigame/game_c.hz -o build/game_c`
+#meta = {appid = "com.axioma.game_c"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Sound.AudioOut import AudioOut
+from Horizon.Sound.Synth.FM import FMSynth, midiToFreq
+
+unit GameC {
+    win: Window = new Window("Game C - Meteor Dodger")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    hud: Label = new Label("GAME C: METEOR DODGER  |  Dodged: 0")
+    gp: Gamepad
+    audio: AudioOut
+    sfx: FMSynth
+    sfxFrames: int32 = 0
+
+    px: float32 = 400.0
+    m1x: float32 = 160.0
+    m1y: float32 = 60.0
+    m2x: float32 = 440.0
+    m2y: float32 = 240.0
+    m3x: float32 = 660.0
+    m3y: float32 = 400.0
+    dodged: int32 = 0
+    hitFlash: int32 = 0
+
+    constructor() {
+        this.win.setBackground(8, 26, 20)
+        this.gp = new Gamepad(0)
+        this.audio = new AudioOut(44100, 1, 735)
+        this.sfx = new FMSynth(44100.0, 2.5, 5.0)
+        this.sfx.setSubMix(0.25)
+        this.sfx.setEnvelope(0.025, 0.004)
+        this.hud.setPosition(14, 24).setColor(52, 211, 153)
+        this.root.add(this.canvas)
+        this.root.add(this.hud)
+        this.win.root = this.root
+    }
+
+    triggerSfx(midiNote: int32, frames: int32 = 6) {
+        this.sfx.noteOnMidi(midiNote)
+        this.sfxFrames = frames
+    }
+
+    renderAudioFrame() {
+        if (this.sfxFrames > 0) {
+            this.sfxFrames = this.sfxFrames - 1
+            if (this.sfxFrames == 0) {
+                this.sfx.noteOff()
+            }
+        }
+        blk: [float32] = []
+        for i: int32 in 0..735 {
+            blk.append(this.sfx.nextSample() * 0.45)
+        }
+        this.audio.write(blk)
+    }
+
+    behavior {
+        goto play
+
+        play: {
+            loop {
+                if (this.win.isKeyDown("Escape")) {
+                    this.audio.close()
+                    this.audio.kill()
+                    this.gp.kill()
+                    this.kill()
+                    return
+                }
+
+                mx: float32 = this.gp.leftX()
+                if (this.gp.dpadLeft() || this.win.isKeyDown("Left") || this.win.isKeyDown("a")) { mx = -1.0 }
+                if (this.gp.dpadRight() || this.win.isKeyDown("Right") || this.win.isKeyDown("d")) { mx = 1.0 }
+
+                this.px = this.px + mx * 8.0
+                if (this.px < 30.0) { this.px = 30.0 }
+                if (this.px > 770.0) { this.px = 770.0 }
+
+                // Fall meteors
+                this.m1y = this.m1y + 5.2
+                this.m2y = this.m2y + 6.4
+                this.m3y = this.m3y + 4.7
+
+                if (this.m1y > 600.0) {
+                    this.m1y = 50.0
+                    this.m1x = 80.0 + ((this.dodged * 197 + 110) % 640)
+                    this.dodged = this.dodged + 1
+                    this.hud.setText($"GAME C: METEOR DODGER  |  Dodged: {this.dodged}")
+                    this.triggerSfx(67 + ((this.dodged % 4) * 2), 3)
+                }
+                if (this.m2y > 600.0) {
+                    this.m2y = 50.0
+                    this.m2x = 80.0 + ((this.dodged * 149 + 310) % 640)
+                    this.dodged = this.dodged + 1
+                    this.hud.setText($"GAME C: METEOR DODGER  |  Dodged: {this.dodged}")
+                    this.triggerSfx(67 + ((this.dodged % 4) * 2), 3)
+                }
+                if (this.m3y > 600.0) {
+                    this.m3y = 50.0
+                    this.m3x = 80.0 + ((this.dodged * 223 + 520) % 640)
+                    this.dodged = this.dodged + 1
+                    this.hud.setText($"GAME C: METEOR DODGER  |  Dodged: {this.dodged}")
+                    this.triggerSfx(67 + ((this.dodged % 4) * 2), 3)
+                }
+
+                // Collision check near player y = 515
+                d1: float32 = (this.px - this.m1x) * (this.px - this.m1x) + (515.0 - this.m1y) * (515.0 - this.m1y)
+                d2: float32 = (this.px - this.m2x) * (this.px - this.m2x) + (515.0 - this.m2y) * (515.0 - this.m2y)
+                d3: float32 = (this.px - this.m3x) * (this.px - this.m3x) + (515.0 - this.m3y) * (515.0 - this.m3y)
+                if (d1 < 1400.0 || d2 < 1400.0 || d3 < 1400.0) {
+                    this.hitFlash = 10
+                    this.dodged = 0
+                    this.hud.setText("GAME C: METEOR DODGER  |  Dodged: 0")
+                    this.triggerSfx(36, 10)
+                }
+
+                this.canvas.beginFrame()
+                if (this.hitFlash > 0) {
+                    this.canvas.clear("#450a0a")
+                    this.hitFlash = this.hitFlash - 1
+                } else {
+                    this.canvas.clear("#061a14")
+                }
+
+                // Meteors
+                this.canvas.drawCircle(this.m1x, this.m1y, 20.0, "#ef4444", 1)
+                this.canvas.drawCircle(this.m2x, this.m2y, 22.0, "#f97316", 1)
+                this.canvas.drawCircle(this.m3x, this.m3y, 18.0, "#fb7185", 1)
+
+                // Player emerald ship
+                this.canvas.drawRect(this.px - 26.0, 500.0, 52.0, 28.0, "#10b981", 1)
+                this.canvas.drawRect(this.px - 26.0, 500.0, 52.0, 28.0, "#a7f3d0", 0)
+                this.canvas.present()
+
+                this.renderAudioFrame()
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+
+        catch (KilledException) {
+            this.audio.close()
+            this.audio.kill()
+            this.gp.kill()
+            this.kill()
+        }
+    }
+}
+
+appC: GameC = new GameC()
+.= appC.waitUntilKilled()
+
+catch (KilledException) {
+    appC.kill()
+}

@@ -1,0 +1,22 @@
+from Horizon.System.IO import Console
+from Horizon.System.Async import delay
+from Horizon.System.External import External, ExternalModule, ExternalUnit
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.Image import Image
+
+canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 520)
+
+mod: ExternalModule = External.mount("build/alien_bug.hzp")
+Console.log($"MOD_LOADED={mod.isLoaded()} NAME={mod.getName()} MOUNT={mod.getMountPoint()} RES={mod.resourceCount()}")
+
+// Verify host can also load the VFS-mounted PNG transparently as if it were on disk!
+img: Image = Image.load("Resources/Plugindata/alien_0.png")
+Console.log("VFS_IMG_LOADED=true")
+
+// Spawn external unit from the .hzp package
+bug: ExternalUnit = mod.spawn("AlienBug", canvas)
+Console.log($"SPAWNED_TYPE={bug.getType()} ALIVE_BEFORE={bug.isAlive()}")
+
+.= delay(0.06)
+mod.unmount()
+Console.log($"ALIVE_AFTER_UNMOUNT={bug.isAlive()} LOADED_AFTER={mod.isLoaded()}")

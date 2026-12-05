@@ -162,6 +162,40 @@ namespace Horizon {
                 return devices;
             }
 
+            class Gamepad;
+
+            class VirtualGamepad : public Horizon::System::Distributed::BaseUnit {
+            public:
+                Horizon::System::Dataflow::Inlet<GamepadAxisEvent> inAxis;
+                Horizon::System::Dataflow::Inlet<GamepadButtonEvent> inButton;
+
+                inline VirtualGamepad(const std::string& profileName = "nsw");
+                inline ~VirtualGamepad() override;
+
+                GamepadProfile getProfile() const {
+                    std::lock_guard<std::mutex> lock(vgMtx);
+                    return profile;
+                }
+
+                inline VirtualGamepad* setProfile(const std::string& profileName);
+                inline void reset();
+                inline void attach(Gamepad* gp);
+                inline void detach(Gamepad* gp);
+
+                void wait() {}
+
+                void kill() {
+                    Horizon::System::Distributed::BaseUnit::kill();
+                }
+
+                void dispatchNotify(const std::string&, const std::string&) override {}
+
+            private:
+                mutable std::mutex vgMtx;
+                std::vector<Gamepad*> listeners;
+                GamepadProfile profile = GamepadProfile::nsw();
+            };
+
             class Gamepad : public Horizon::System::Distributed::BaseUnit {
             public:
                 Horizon::System::Dataflow::Outlet<GamepadAxisEvent> onAxis;
@@ -170,6 +204,17 @@ namespace Horizon {
 
                 Gamepad(int32_t index = 0)
                     : Horizon::System::Distributed::BaseUnit("Gamepad") {
+                    if (auto* vgp = this->_resolveInherited<VirtualGamepad>(false, "VirtualGamepad", "Gamepad")) {
+                        virtualSource = vgp;
+                        connected = true;
+                        deviceName = "VirtualGamepad";
+                        axes.assign(8, 0.0f);
+                        buttons.assign(16, false);
+                        profile = vgp->getProfile();
+                        vgp->attach(this);
+                        return;
+                    }
+
                     axes.assign(8, 0.0f);
                     buttons.assign(16, false);
 
@@ -215,6 +260,10 @@ namespace Horizon {
                 }
 
                 ~Gamepad() override {
+                    if (virtualSource) {
+                        virtualSource->detach(this);
+                        virtualSource = nullptr;
+                    }
                     stopPolling();
                 }
 
@@ -379,12 +428,18 @@ namespace Horizon {
 
                 void kill() {
                     running = false;
+                    if (virtualSource) {
+                        virtualSource->detach(this);
+                        virtualSource = nullptr;
+                    }
                     Horizon::System::Distributed::BaseUnit::kill();
                 }
 
                 void dispatchNotify(const std::string&, const std::string&) override {}
 
             private:
+                friend class VirtualGamepad;
+                VirtualGamepad* virtualSource = nullptr;
                 int fd = -1;
                 std::atomic<bool> connected{false};
                 std::atomic<bool> running{false};
@@ -521,6 +576,101 @@ namespace Horizon {
 #endif
                 }
             };
+
+            inline VirtualGamepad::VirtualGamepad(const std::string& profileName)
+                : Horizon::System::Distributed::BaseUnit("VirtualGamepad") {
+                setProfile(profileName);
+                inAxis.onUpdate([this](const GamepadAxisEvent& ev) {
+                    std::vector<Gamepad*> targets;
+                    {
+                        std::lock_guard<std::mutex> lock(vgMtx);
+                        targets = listeners;
+                    }
+                    for (Gamepad* gp : targets) {
+                        if (gp) {
+                            gp->injectAxis(ev.axis, ev.value);
+                        }
+                    }
+                });
+                inButton.onUpdate([this](const GamepadButtonEvent& ev) {
+                    std::vector<Gamepad*> targets;
+                    {
+                        std::lock_guard<std::mutex> lock(vgMtx);
+                        targets = listeners;
+                    }
+                    for (Gamepad* gp : targets) {
+                        if (gp) {
+                            gp->injectButton(ev.button, ev.pressed);
+                        }
+                    }
+                });
+            }
+
+            inline VirtualGamepad::~VirtualGamepad() {
+                std::vector<Gamepad*> remaining;
+                {
+                    std::lock_guard<std::mutex> lock(vgMtx);
+                    remaining.swap(listeners);
+                }
+                for (Gamepad* gp : remaining) {
+                    if (gp && gp->virtualSource == this) {
+                        gp->virtualSource = nullptr;
+                    }
+                }
+            }
+
+            inline VirtualGamepad* VirtualGamepad::setProfile(const std::string& profileName) {
+                const std::string key = detail::toLower(profileName);
+                std::vector<Gamepad*> targets;
+                {
+                    std::lock_guard<std::mutex> lock(vgMtx);
+                    if (key == "nsw" || key == "switch") {
+                        profile = GamepadProfile::nsw();
+                    } else if (key == "xbox") {
+                        profile = GamepadProfile::xbox();
+                    } else if (key == "playstation" || key == "ps" || key == "ps4" || key == "ps5") {
+                        profile = GamepadProfile::playstation();
+                    }
+                    targets = listeners;
+                }
+                for (Gamepad* gp : targets) {
+                    if (gp) {
+                        gp->setProfile(profileName);
+                    }
+                }
+                return this;
+            }
+
+            inline void VirtualGamepad::reset() {
+                std::vector<Gamepad*> targets;
+                {
+                    std::lock_guard<std::mutex> lock(vgMtx);
+                    targets = listeners;
+                }
+                for (Gamepad* gp : targets) {
+                    if (!gp) continue;
+                    for (int32_t a = 0; a < 8; ++a) {
+                        gp->injectAxis(a, 0.0f);
+                    }
+                    for (int32_t b = 0; b < 16; ++b) {
+                        gp->injectButton(b, false);
+                    }
+                }
+            }
+
+            inline void VirtualGamepad::attach(Gamepad* gp) {
+                if (!gp) return;
+                std::lock_guard<std::mutex> lock(vgMtx);
+                if (std::find(listeners.begin(), listeners.end(), gp) == listeners.end()) {
+                    listeners.push_back(gp);
+                }
+            }
+
+            inline void VirtualGamepad::detach(Gamepad* gp) {
+                if (!gp) return;
+                std::lock_guard<std::mutex> lock(vgMtx);
+                listeners.erase(std::remove(listeners.begin(), listeners.end(), gp), listeners.end());
+            }
 
         } // namespace Devices
     } // namespace System

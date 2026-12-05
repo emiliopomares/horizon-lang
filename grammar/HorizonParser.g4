@@ -88,8 +88,8 @@ declaration
     : LET MUT? IDENT (COLON type)? (ASSIGN | AWAIT_ASSIGN) expression                      # LetDeclaration
     | CONST IDENT (COLON type)? ASSIGN expression                                          # ConstDeclaration
     | (LET MUT?)? LPAREN destructParam (COMMA destructParam)+ RPAREN (ASSIGN | AWAIT_ASSIGN) expression # DestructuringDecl
-    | (visibility? (INLET | OUTLET)?) IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
-    | (visibility? (INLET | OUTLET)?) IDENT COLON type                                     # UninitializedDeclaration
+    | (visibility? INHERIT? (INLET | OUTLET)?) IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
+    | (visibility? INHERIT? (INLET | OUTLET)?) IDENT COLON type                                     # UninitializedDeclaration
     ;
 
 // ─── Return Statement ───────────────────────────────────────────────
@@ -207,7 +207,7 @@ forStmt
     ;
 
 methodDecl
-    : visibility? OVERRIDE? IDENT LPAREN parameterList? RPAREN (COLON type)? (LBRACKET guard=expression RBRACKET)? (blockWithCatch | ASSIGN bodyExpr=expression)
+    : visibility? (INHERIT | OVERRIDE)* IDENT LPAREN parameterList? RPAREN (COLON type)? (LBRACKET guard=expression RBRACKET)? (blockWithCatch | ASSIGN bodyExpr=expression)
     | visibility? CONSTRUCTOR LPAREN parameterList? RPAREN (LBRACKET guard=expression RBRACKET)? blockWithCatch
     ;
 
@@ -264,6 +264,7 @@ expression
     | LBRACKET type RBRACKET DOT IDENT LPAREN argumentList? RPAREN                     # ListTypeMethodExpr
     | expression nl* DOT IDENT                                                         # MemberAccessExpr
     | expression nl* DOT_CARET IDENT LPAREN argumentList? RPAREN                       # RequestExpr
+    | expression LT type (COMMA type)* GT LPAREN argumentList? RPAREN                  # GenericCallExpr
     | expression LPAREN argumentList? RPAREN                                           # FunctionCallExpr
     | expression LBRACKET sliceStart=expression? COLON sliceStop=expression? (COLON sliceStep=expression?)? RBRACKET # SliceExpr
     | expression LBRACKET indexArg (COMMA indexArg)* RBRACKET                          # IndexAccessExpr

@@ -10,6 +10,17 @@ export const UIModule = {
         'Horizon.UI',
     ],
     symbols: {
+        'KeyEvent': {
+            type: 'Struct',
+            cppName: 'KeyEvent',
+            properties: {
+                'key': { type: 'string' },
+                'pressed': { type: 'bool' }
+            },
+            methods: {
+                'toString': { kind: 'method', signature: '() -> string', returnType: 'string' }
+            }
+        },
         'Window': {
             type: 'Unit',
             cppName: 'AppWindow',
@@ -20,9 +31,30 @@ export const UIModule = {
             inlets: {
                 'input': { type: 'Image' }
             },
+            outlets: {
+                'onKey': { type: 'KeyEvent' }
+            },
             methods: {
                 'isKeyDown': { kind: 'method', signature: '(key: string) -> bool' },
                 'setBackground': { kind: 'method', signature: '(r: int32, g: int32, b: int32) -> void' }
+            }
+        },
+        'VirtualWindow': {
+            type: 'Unit',
+            cppName: 'VirtualWindow',
+            constructorParams: [
+                { name: 'w', type: 'int32', defaultValue: { type: 'IntegerLiteral', value: 800 } },
+                { name: 'h', type: 'int32', defaultValue: { type: 'IntegerLiteral', value: 600 } }
+            ],
+            inlets: {
+                'inKey': { type: 'KeyEvent' }
+            },
+            methods: {
+                'setViewport': { kind: 'method', signature: '(x: int32, y: int32, w: int32, h: int32) -> VirtualWindow', returnType: 'VirtualWindow' },
+                'setBorder': { kind: 'method', signature: '(r: int32, g: int32, b: int32, width: int32 = 2) -> VirtualWindow', returnType: 'VirtualWindow' },
+                'setKey': { kind: 'method', signature: '(key: string, down: bool) -> void', returnType: 'void' },
+                'resetKeys': { kind: 'method', signature: '() -> void', returnType: 'void' },
+                'kill': { kind: 'method', signature: '() -> void', returnType: 'void' }
             }
         },
         'FrameManager': {

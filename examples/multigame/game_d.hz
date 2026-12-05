@@ -1,0 +1,137 @@
+// Standalone Game D: Orbit Runner
+// Compiles and runs independently: `hzc build examples/multigame/game_d.hz -o build/game_d`
+#meta = {appid = "com.axioma.game_d"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Math import sin, cos
+from Horizon.Sound.AudioOut import AudioOut
+from Horizon.Sound.Synth.FM import FMSynth, midiToFreq
+
+unit GameD {
+    win: Window = new Window("Game D - Orbit Runner")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    hud: Label = new Label("GAME D: ORBIT RUNNER  |  Laps: 0")
+    gp: Gamepad
+    audio: AudioOut
+    sfx: FMSynth
+    sfxFrames: int32 = 0
+
+    angle: float32 = 0.0
+    radius: float32 = 150.0
+    gemAngle: float32 = 2.4
+    gemRadius: float32 = 150.0
+    laps: int32 = 0
+
+    constructor() {
+        this.win.setBackground(28, 18, 6)
+        this.gp = new Gamepad(0)
+        this.audio = new AudioOut(44100, 1, 735)
+        this.sfx = new FMSynth(44100.0, 4.0, 3.5)
+        this.sfx.setSubMix(0.25)
+        this.sfx.setEnvelope(0.025, 0.004)
+        this.hud.setPosition(14, 24).setColor(251, 191, 36)
+        this.root.add(this.canvas)
+        this.root.add(this.hud)
+        this.win.root = this.root
+    }
+
+    triggerSfx(midiNote: int32, frames: int32 = 6) {
+        this.sfx.noteOnMidi(midiNote)
+        this.sfxFrames = frames
+    }
+
+    renderAudioFrame() {
+        if (this.sfxFrames > 0) {
+            this.sfxFrames = this.sfxFrames - 1
+            if (this.sfxFrames == 0) {
+                this.sfx.noteOff()
+            }
+        }
+        blk: [float32] = []
+        for i: int32 in 0..735 {
+            blk.append(this.sfx.nextSample() * 0.45)
+        }
+        this.audio.write(blk)
+    }
+
+    behavior {
+        goto play
+
+        play: {
+            loop {
+                if (this.win.isKeyDown("Escape")) {
+                    this.audio.close()
+                    this.audio.kill()
+                    this.gp.kill()
+                    this.kill()
+                    return
+                }
+
+                // Stick / D-Pad X adjusts angular velocity, Y adjusts orbit radius
+                vx: float32 = this.gp.leftX()
+                vy: float32 = this.gp.leftY()
+                if (this.gp.dpadLeft() || this.win.isKeyDown("Left") || this.win.isKeyDown("a")) { vx = -1.0 }
+                if (this.gp.dpadRight() || this.win.isKeyDown("Right") || this.win.isKeyDown("d")) { vx = 1.0 }
+                if (this.gp.dpadUp() || this.win.isKeyDown("Up") || this.win.isKeyDown("w")) { vy = -1.0 }
+                if (this.gp.dpadDown() || this.win.isKeyDown("Down") || this.win.isKeyDown("s")) { vy = 1.0 }
+
+                this.angle = this.angle + 0.025 + vx * 0.045
+                this.radius = this.radius + vy * 3.5
+                if (this.radius < 70.0) { this.radius = 70.0 }
+                if (this.radius > 220.0) { this.radius = 220.0 }
+
+                px: float32 = 400.0 + cos(this.angle) * this.radius
+                py: float32 = 310.0 + sin(this.angle) * this.radius
+                gx: float32 = 400.0 + cos(this.gemAngle) * this.gemRadius
+                gy: float32 = 310.0 + sin(this.gemAngle) * this.gemRadius
+
+                dx: float32 = px - gx
+                dy: float32 = py - gy
+                if (dx * dx + dy * dy < 1500.0) {
+                    this.laps = this.laps + 1
+                    this.gemAngle = this.gemAngle + 2.1
+                    this.gemRadius = 90.0 + ((this.laps * 53) % 120)
+                    this.hud.setText($"GAME D: ORBIT RUNNER  |  Laps: {this.laps}")
+                    this.triggerSfx(76 + ((this.laps % 5) * 3), 7)
+                }
+
+                this.canvas.beginFrame()
+                this.canvas.clear("#1c1206")
+
+                // Solar core & orbit rings
+                this.canvas.drawCircle(400.0, 310.0, 220.0, "#451a03", 0)
+                this.canvas.drawCircle(400.0, 310.0, 145.0, "#451a03", 0)
+                this.canvas.drawCircle(400.0, 310.0, 70.0, "#451a03", 0)
+                this.canvas.drawCircle(400.0, 310.0, 30.0, "#f59e0b", 1)
+
+                // Gem target
+                this.canvas.drawCircle(gx, gy, 15.0, "#38bdf8", 1)
+
+                // Satellite player
+                this.canvas.drawLine(400.0, 310.0, px, py, "#78350f", 2.0)
+                this.canvas.drawCircle(px, py, 18.0, "#fbbf24", 1)
+                this.canvas.drawCircle(px, py, 8.0, "#fef3c7", 1)
+                this.canvas.present()
+
+                this.renderAudioFrame()
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+
+        catch (KilledException) {
+            this.audio.close()
+            this.audio.kill()
+            this.gp.kill()
+            this.kill()
+        }
+    }
+}
+
+appD: GameD = new GameD()
+.= appD.waitUntilKilled()
+
+catch (KilledException) {
+    appD.kill()
+}

@@ -1,0 +1,161 @@
+// Standalone Game B: Neon Bounce
+// Compiles and runs independently: `hzc build examples/multigame/game_b.hz -o build/game_b`
+// Also embeddable unmodified inside a host via ancestral VirtualWindow + VirtualGamepad!
+#meta = {appid = "com.axioma.game_b"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Sound.AudioOut import AudioOut
+from Horizon.Sound.Synth.FM import FMSynth, midiToFreq
+
+unit GameB {
+    win: Window = new Window("Game B - Neon Bounce")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    hud: Label = new Label("GAME B: NEON BOUNCE  |  Hits: 0")
+    gp: Gamepad
+    audio: AudioOut
+    sfx: FMSynth
+    sfxFrames: int32 = 0
+
+    paddleX: float32 = 340.0
+    paddleW: float32 = 130.0
+    ballX: float32 = 400.0
+    ballY: float32 = 240.0
+    ballVX: float32 = 4.8
+    ballVY: float32 = 5.2
+    hits: int32 = 0
+
+    constructor() {
+        this.win.setBackground(24, 8, 28)
+        this.gp = new Gamepad(0)
+        this.audio = new AudioOut(44100, 1, 735)
+        this.sfx = new FMSynth(44100.0, 1.5, 2.8)
+        this.sfx.setSubMix(0.25)
+        this.sfx.setEnvelope(0.025, 0.004)
+        this.hud.setPosition(14, 24).setColor(244, 114, 182)
+        this.root.add(this.canvas)
+        this.root.add(this.hud)
+        this.win.root = this.root
+    }
+
+    triggerSfx(midiNote: int32, frames: int32 = 6) {
+        this.sfx.noteOnMidi(midiNote)
+        this.sfxFrames = frames
+    }
+
+    renderAudioFrame() {
+        if (this.sfxFrames > 0) {
+            this.sfxFrames = this.sfxFrames - 1
+            if (this.sfxFrames == 0) {
+                this.sfx.noteOff()
+            }
+        }
+        blk: [float32] = []
+        for i: int32 in 0..735 {
+            blk.append(this.sfx.nextSample() * 0.45)
+        }
+        this.audio.write(blk)
+    }
+
+    behavior {
+        goto play
+
+        play: {
+            loop {
+                if (this.win.isKeyDown("Escape")) {
+                    this.audio.close()
+                    this.audio.kill()
+                    this.gp.kill()
+                    this.kill()
+                    return
+                }
+
+                // Read Gamepad (stick + D-Pad) OR keyboard
+                mx: float32 = this.gp.leftX()
+                if (this.gp.dpadLeft() || this.win.isKeyDown("Left") || this.win.isKeyDown("a")) { mx = -1.0 }
+                if (this.gp.dpadRight() || this.win.isKeyDown("Right") || this.win.isKeyDown("d")) { mx = 1.0 }
+
+                this.paddleX = this.paddleX + mx * 9.0
+                if (this.paddleX < 16.0) { this.paddleX = 16.0 }
+                if (this.paddleX > 784.0 - this.paddleW) { this.paddleX = 784.0 - this.paddleW }
+
+                // Move ball
+                this.ballX = this.ballX + this.ballVX
+                this.ballY = this.ballY + this.ballVY
+
+                if (this.ballX < 18.0) {
+                    this.ballX = 18.0
+                    this.ballVX = -this.ballVX
+                }
+                if (this.ballX > 782.0) {
+                    this.ballX = 782.0
+                    this.ballVX = -this.ballVX
+                }
+                if (this.ballY < 54.0) {
+                    this.ballY = 54.0
+                    this.ballVY = -this.ballVY
+                }
+
+                // Paddle collision
+                if (this.ballVY > 0.0 && this.ballY >= 522.0 && this.ballY <= 550.0) {
+                    if (this.ballX >= this.paddleX - 10.0 && this.ballX <= this.paddleX + this.paddleW + 10.0) {
+                        this.ballVY = -this.ballVY
+                        this.ballY = 520.0
+                        this.hits = this.hits + 1
+                        this.hud.setText($"GAME B: NEON BOUNCE  |  Hits: {this.hits}")
+                        this.triggerSfx(60 + ((this.hits % 6) * 2), 5)
+                    }
+                }
+
+                // Reset ball if missed
+                if (this.ballY > 600.0) {
+                    this.ballX = 400.0
+                    this.ballY = 180.0
+                    this.hits = 0
+                    this.hud.setText("GAME B: NEON BOUNCE  |  Hits: 0")
+                    this.triggerSfx(40, 9)
+                }
+
+                // Draw frame
+                this.canvas.beginFrame()
+                this.canvas.clear("#1a0920")
+
+                // Decorative neon top blocks
+                for i: int32 in 0..7 {
+                    bx: float32 = 36.0 + (i * 106.0)
+                    col: string = "#c026d3"
+                    if (i % 2 == 0) { col = "#ec4899" }
+                    this.canvas.drawRect(bx, 68.0, 90.0, 26.0, col, 1)
+                }
+
+                // Ball
+                this.canvas.drawCircle(this.ballX, this.ballY, 15.0, "#f472b6", 1)
+                this.canvas.drawCircle(this.ballX, this.ballY, 7.0, "#fdf2f8", 1)
+
+                // Paddle
+                this.canvas.drawRect(this.paddleX, 536.0, this.paddleW, 20.0, "#e879f9", 1)
+                this.canvas.drawRect(this.paddleX, 536.0, this.paddleW, 20.0, "#fae8ff", 0)
+                this.canvas.present()
+
+                this.renderAudioFrame()
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+
+        catch (KilledException) {
+            this.audio.close()
+            this.audio.kill()
+            this.gp.kill()
+            this.kill()
+        }
+    }
+}
+
+// Standalone entry point (automatically skipped when imported by another project!)
+appB: GameB = new GameB()
+.= appB.waitUntilKilled()
+
+catch (KilledException) {
+    appB.kill()
+}

@@ -10,13 +10,14 @@ const STRING_BUILTIN_METHODS = new Map([
 ]);
 
 export class CppEmitter {
-    constructor(metaOverrides = {}) {
+    constructor(metaOverrides = {}, options = {}) {
         this.output = '';
         this.indentLevel = 0;
         this.declaredVars = new Set();
         this.currentUnitName = '';
         this.currentOwnerKind = null; // 'unit' | 'class' | null
         this.metaOverrides = metaOverrides;
+        this.isPlugin = Boolean(options.isPlugin);
         this.metadata = {};
         this.ast = null;
         this.systemSymbolMap = new Map([
@@ -59,6 +60,23 @@ export class CppEmitter {
         if (!t || typeof t !== 'string') return t;
         const idx = t.indexOf('<');
         return idx === -1 ? t.trim() : t.slice(0, idx).trim();
+    }
+
+    _canonicalInheritSig(methodName, params) {
+        return `${methodName}(${(params || []).map(p => this._stripGenerics(String(p.varType || p.type || ''))).join(',')})`;
+    }
+
+    _emitInheritDispatcher(methods) {
+        const inheritMethods = methods.filter(m => m.isInherit);
+        if (inheritMethods.length === 0) return;
+        this.output += this.indent() + `void _dispatchInherit(const std::string& _sig, const std::vector<std::any>& _args) override {\n`;
+        for (const m of inheritMethods) {
+            const mParams = m.parameters || [];
+            const sig = this._canonicalInheritSig(m.name, mParams);
+            const unpacked = mParams.map((p, i) => `std::any_cast<${this.mapType(p.varType || p.type)}>(_args[${i}])`).join(', ');
+            this.output += this.indent() + `    if (_sig == "${sig}" && _args.size() == ${mParams.length}) { this->${m.name}(${unpacked}); return; }\n`;
+        }
+        this.output += this.indent() + `}\n`;
     }
 
     _collectLabels(node, labels = []) {
@@ -315,6 +333,14 @@ export class CppEmitter {
                 return (!expr._sliceReturnType || expr._sliceReturnType === 'void')
                     ? 'void'
                     : `Horizon::HorizonList<${this.mapType(expr._sliceReturnType)}>`;
+            }
+            if (expr._isHierarchyQuery && expr._hierarchyTypeArg) {
+                return `Horizon::HorizonList<${this.mapType(expr._hierarchyTypeArg)}>`;
+            }
+            if (expr.callee?.type === 'MemberAccess' &&
+                (expr.callee.member === 'getChildren' || expr.callee.member === 'getOffspring') &&
+                expr.typeArgs && expr.typeArgs.length === 1) {
+                return `Horizon::HorizonList<${this.mapType(expr.typeArgs[0])}>`;
             }
             const _resolveUserFnCppType = (name) => {
                 const fnDecl = this.functionDecls.get(name);
@@ -867,6 +893,28 @@ export class CppEmitter {
 
                 for (const decl of topLevelDecls) this.visit(decl);
 
+                if (this.isPlugin) {
+                    this.output += `\nextern "C" Horizon::System::Distributed::BaseUnit* horizon_hzp_spawn(const char* unitName, void* hostCanvas, void* hostVfs) {\n`;
+                    this.output += `    if (hostVfs) Horizon::System::VFS::setActiveInstance(static_cast<Horizon::System::VFS*>(hostVfs));\n`;
+                    this.output += `    if (!unitName) return nullptr;\n`;
+                    this.output += `    std::string _u(unitName);\n`;
+                    for (const s of node.statements) {
+                        if (s.type !== 'UnitDeclaration') continue;
+                        if (s.genericParams && s.genericParams.length > 0) continue;
+                        const ctor = (s.body || []).find(
+                            e => e.type === 'ConstructorDeclaration' || (e.type === 'MethodDeclaration' && e.name === 'constructor')
+                        );
+                        const params = ctor ? (ctor.parameters || ctor.params || []) : [];
+                        if (params.length === 1) {
+                            this.output += `    if (_u == "${s.name}") return static_cast<Horizon::System::Distributed::BaseUnit*>((new ${s.name}(static_cast<Horizon::UI::FrameBufferCanvas*>(hostCanvas)))->_start_behavior());\n`;
+                        } else if (params.length === 0) {
+                            this.output += `    if (_u == "${s.name}") return static_cast<Horizon::System::Distributed::BaseUnit*>((new ${s.name}())->_start_behavior());\n`;
+                        }
+                    }
+                    this.output += `    return nullptr;\n}\n`;
+                    break;
+                }
+
                 const hasSingletons = this.singletonUnits.size > 0;
                 if (mainStmts.length > 0 || hasSingletons) {
                     const entryUnitName = '__HorizonEntry';
@@ -990,7 +1038,12 @@ export class CppEmitter {
                         const cppRoot = mod.cppRoot || mod.cppNamespace;
                         if (cppRoot) {
                             const shortName = moduleName.includes('.') ? moduleName.split('.').pop() : moduleName;
-                            this.systemSymbolMap.set(shortName, cppRoot);
+                            const nsSym = mod.symbols?.[shortName];
+                            if (nsSym && nsSym.type === 'Namespace') {
+                                this.systemSymbolMap.set(shortName, `${cppRoot}::${nsSym.cppName || shortName}`);
+                            } else {
+                                this.systemSymbolMap.set(shortName, cppRoot);
+                            }
                         }
                     }
                     for (const imp of (node.imports || [])) {
@@ -1000,7 +1053,13 @@ export class CppEmitter {
                         const subMod = ModuleRegistry.getModule(`${moduleName}.${symbolName}`) ||
                                        (mod?.symbols?.[symbolName] ? null : ModuleRegistry.getModule(symbolName));
                         if (subMod && (subMod.cppRoot || subMod.cppNamespace)) {
-                            this.systemSymbolMap.set(alias, subMod.cppRoot || subMod.cppNamespace);
+                            const subRoot = subMod.cppRoot || subMod.cppNamespace;
+                            const nsSym = subMod.symbols?.[symbolName];
+                            if (nsSym && nsSym.type === 'Namespace') {
+                                this.systemSymbolMap.set(alias, `${subRoot}::${nsSym.cppName || symbolName}`);
+                            } else {
+                                this.systemSymbolMap.set(alias, subRoot);
+                            }
                             continue;
                         }
 
@@ -1093,7 +1152,7 @@ export class CppEmitter {
                 const baseClasses = (node.baseTypes || []).map(b => this.mapType(b).replace(/\*$/, ''));
                 const inheritanceCode = baseClasses.length > 0
                     ? ' : ' + baseClasses.map(b => `public ${b}`).join(', ')
-                    : '';
+                    : ' : public Horizon::System::HierarchyNode';
 
                 this.output += `class ${node.name}${inheritanceCode} {\npublic:\n`;
                 this.indentLevel++;
@@ -1106,7 +1165,7 @@ export class CppEmitter {
                 for (const prop of props) {
                     const typeStr = this.mapType(prop.varType || prop.type);
                     this.varTypeMap.set(`${node.name}.${prop.name}`, typeStr);
-                    const defVal = prop.value ? ` = ${this.visit(prop.value)}` : '';
+                    const defVal = prop.isInherit ? ' = nullptr' : '';
                     this.output += this.indent() + `${typeStr} ${prop.name}${defVal};\n`;
                 }
 
@@ -1116,11 +1175,23 @@ export class CppEmitter {
                 const ctorDecl = node.body.find(e => e.type === 'ConstructorDeclaration');
                 if (ctorDecl && (ctorDecl.parameters || []).length > 0) {
                     // Also emit a default constructor so subclasses that don't explicitly call super(...) can default-construct base
-                    this.output += this.indent() + `${node.name}() = default;\n`;
+                    if (props.some(p => p.isInherit || p.value)) {
+                        this.output += this.indent() + `${node.name}() {\n`;
+                        this.output += this.indent() + `    Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
+                        this._emitPropInitializers(props);
+                        this.output += this.indent() + `}\n`;
+                    } else {
+                        this.output += this.indent() + `${node.name}() = default;\n`;
+                    }
                 }
 
                 if (ctorDecl) {
                     this._emitConstructor(node.name, ctorDecl, props, baseClasses, false);
+                } else if (props.some(p => p.isInherit || p.value)) {
+                    this.output += this.indent() + `${node.name}() {\n`;
+                    this.output += this.indent() + `    Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
+                    this._emitPropInitializers(props);
+                    this.output += this.indent() + `}\n`;
                 } else {
                     this.output += this.indent() + `${node.name}() = default;\n`;
                 }
@@ -1128,6 +1199,8 @@ export class CppEmitter {
                 for (const m of methods) {
                     this._emitMethod(m, true);
                 }
+
+                this._emitInheritDispatcher(methods);
 
                 this.indentLevel--;
                 this.output += '};\n\n';
@@ -1210,7 +1283,8 @@ export class CppEmitter {
                     this.varTypeMap.set(`${node.name}.${prop.name}`, typeStr);
                     const typeAlias = `_Type_${prop.name}`;
                     this.output += this.indent() + `using ${typeAlias} = ${typeStr};\n`;
-                    this.output += this.indent() + `${typeAlias} ${prop.name};\n`;
+                    const initSuffix = prop.isInherit ? ' = nullptr' : '';
+                    this.output += this.indent() + `${typeAlias} ${prop.name}${initSuffix};\n`;
                 }
 
                 if (node.isSingleton) {
@@ -1281,11 +1355,15 @@ export class CppEmitter {
                 }
                 this.output += '        return "";\n';
                 this.output += '    }\n';
-                this.output += `    virtual ~${node.name}() {}\n`;
+                if (!methods.some(m => m.name === 'destructor')) {
+                    this.output += `    virtual ~${node.name}() {}\n`;
+                }
 
                 for (const m of methods) {
                     this._emitMethod(m, true);
                 }
+
+                this._emitInheritDispatcher(methods);
 
                 const unitBase = (node.baseTypes || []).find(b => this.unitNames.has(this._stripGenerics(b)));
                 const baseCppName = unitBase ? this.mapType(unitBase).replace(/\*$/, '') : null;
@@ -1295,6 +1373,7 @@ export class CppEmitter {
                         // Emit a default constructor as well for derived units that initialize fields directly
                         const defInit = baseCppName ? `: ${baseCppName}()` : `: BaseUnit("${node.name}")`;
                         this.output += `    ${node.name}() ${defInit} {\n`;
+                        this.output += `        Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
                         this._emitPropInitializers(props);
                         if (!node._isEntryUnit) {
                             this.output += `        this->appId = Horizon::System::Distributed::DiscoveryManager::get().localAppId;\n`;
@@ -1306,6 +1385,7 @@ export class CppEmitter {
                 } else {
                     const defaultInit = baseCppName ? `: ${baseCppName}()` : `: BaseUnit(_n)`;
                     this.output += `    ${node.name}(const std::string& _n = "${node.name}") ${defaultInit} {\n`;
+                    this.output += `        Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
                     this._emitPropInitializers(props);
                     if (!node._isEntryUnit) {
                         this.output += `        this->appId = Horizon::System::Distributed::DiscoveryManager::get().localAppId;\n`;
@@ -1316,6 +1396,7 @@ export class CppEmitter {
 
                 const unitMemberVars = [];
                 for (const prop of props) {
+                    if (prop.isInherit) continue;
                     const typeStr = this.varTypeMap.get(`${node.name}.${prop.name}`) || this.mapType(prop.varType || prop.type);
                     if (typeStr && typeStr.endsWith('*') && this._isUnitType(prop.varType || prop.type)) {
                         unitMemberVars.push(prop.name);
@@ -1341,6 +1422,7 @@ export class CppEmitter {
                 if (hasExecutableBody || combinedWaitVars.length > 0) {
                     this.output += `    ${node.name}* _start_behavior() override { ${singletonGuard} Horizon::System::EventLoopPool::get().spawn(this, [_self_ptr = static_cast<${node.name}*>(this), this]() mutable {\n`;
                     this.output += '        Horizon::System::Distributed::current_unit = _self_ptr;\n';
+                    this.output += '        Horizon::System::HierarchyNode::OwnerScope _owner_scope(_self_ptr);\n';
                     this.emitBehaviors(node.body, combinedWaitVars);
                     this.output += '        }); return this; }\n';
                 } else {
@@ -1555,6 +1637,22 @@ export class CppEmitter {
 
             case 'FunctionCall': {
                 if (node._sliceBroadcast) return this._emitSliceBroadcastCall(node);
+                if (node._isHierarchyQuery ||
+                    (node.callee?.type === 'MemberAccess' &&
+                     (node.callee.member === 'getChildren' || node.callee.member === 'getOffspring') &&
+                     node.typeArgs && node.typeArgs.length === 1)) {
+                    const method = node._isHierarchyQuery || node.callee.member;
+                    const targetT = node._hierarchyTypeArg || node.typeArgs[0];
+                    const rawCpp = this.mapType(targetT).replace(/\*$/, '');
+                    let objExpr = this.visit(node.callee.object);
+                    if (this.unitNames.has(objExpr)) objExpr += '::instance()';
+                    const objCpp = this.getExpressionType(node.callee.object);
+                    const isPtr = node.callee.object.type === 'ThisExpression' ||
+                                  (node.callee.object.type === 'Identifier' && node.callee.object.name === 'this') ||
+                                  objExpr.endsWith('::instance()') ||
+                                  Boolean(objCpp && objCpp.endsWith('*'));
+                    return isPtr ? `${objExpr}->template ${method}<${rawCpp}>()` : `${objExpr}.template ${method}<${rawCpp}>()`;
+                }
                 if (node.callee?.type === 'MemberAccess' && node.callee._isHzNamespaceAccess) {
                     const argsStr = (node.args || []).map(arg => this.visit(arg.value ?? arg)).join(', ');
                     return `${node.callee.member}(${argsStr})`;
@@ -2236,7 +2334,20 @@ export class CppEmitter {
     }
 
     _emitPropInitializers(props) {
-        for (const p of props.filter(pr => pr.value)) {
+        for (const p of props) {
+            if (p.isInherit) {
+                const rawCpp = this.mapType(p.varType || p.type).replace(/\*$/, '');
+                const typeLabel = String(p.varType || p.type);
+                const ownerLabel = this.currentUnitName || 'Unit';
+                if (!p.value) {
+                    this.output += `        this->${p.name} = this->template _resolveInherited<${rawCpp}>(true, "${typeLabel}", "${ownerLabel}");\n`;
+                } else {
+                    this.output += `        this->${p.name} = this->template _resolveInherited<${rawCpp}>(false, "${typeLabel}", "${ownerLabel}");\n`;
+                    this.output += `        if (!this->${p.name}) { this->${p.name} = ${this.visit(p.value)}; }\n`;
+                }
+                continue;
+            }
+            if (!p.value) continue;
             const valCode = this.visit(p.value);
             const typeStr = this.mapType(p.varType || p.type);
             if ((typeStr.includes('Outlet') || typeStr.includes('Inlet')) && valCode === '{}') continue;
@@ -2268,9 +2379,8 @@ export class CppEmitter {
         }
 
         this.output += `    ${typeName}(${params}) ${initList} {\n`;
-        if (isUnit) {
-            this._emitPropInitializers(props);
-        }
+        this.output += `        Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
+        this._emitPropInitializers(props);
         this.indentLevel++;
         const nonSuperBody = (ctorDecl.body || []).filter(s => s.type !== 'SuperCallStatement');
         const bodyCode = this._emitGuardStmt(ctorDecl, `${typeName}.constructor`) + this.visit(nonSuperBody);
@@ -2293,6 +2403,21 @@ export class CppEmitter {
     }
 
     _emitMethod(m, allowVirtual = true) {
+        if (m.name === 'destructor' && this.currentUnitName) {
+            const oldDeclared = new Set(this.declaredVars);
+            this.currentReturnType = 'void';
+            const overrideKw = this.currentOwnerKind === 'unit' ? ' override' : '';
+            const virtualKw = (allowVirtual && this.currentOwnerKind !== 'unit') ? 'virtual ' : '';
+            this.output += `    ${virtualKw}~${this.currentUnitName}()${overrideKw} {\n`;
+            this.indentLevel++;
+            const rawBody = this._emitGuardStmt(m, 'destructor') + this.visit(m.body);
+            this.output += this._emitCatchWrapper(rawBody, m.catchClauses);
+            this.indentLevel--;
+            this.output += '    }\n';
+            this.currentReturnType = null;
+            this.declaredVars = oldDeclared;
+            return;
+        }
         const oldDeclared = new Set(this.declaredVars);
         const params = (m.parameters || []).map(p => {
             this.declaredVars.add(p.name);
@@ -2320,6 +2445,7 @@ export class CppEmitter {
             const inner = isVoid ? 'void' : this.mapType(m.returnType);
             this.output += this.indent() + `return std::async(std::launch::async, [=, this]() mutable -> ${inner} {\n`;
             this.indentLevel++;
+            this.output += this.indent() + `Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
             const rawBody = this._emitGuardStmt(m, m.name) + this.visit(m.body);
             this.output += this._emitCatchWrapper(rawBody, m.catchClauses);
             if (isVoid) {
@@ -2328,8 +2454,15 @@ export class CppEmitter {
             this.indentLevel--;
             this.output += this.indent() + '});\n';
         } else {
+            this.output += this.indent() + `Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
             const rawBody = this._emitGuardStmt(m, m.name) + this.visit(m.body);
             this.output += this._emitCatchWrapper(rawBody, m.catchClauses);
+            if (isVoid && !isAsync && m.name !== 'destructor' && this.currentUnitName) {
+                const sig = this._canonicalInheritSig(m.name, m.parameters);
+                const argItems = (m.parameters || []).map(p => `std::any(static_cast<${this.mapType(p.varType || p.type)}>(${p.name}))`).join(', ');
+                const argVec = argItems ? `{ ${argItems} }` : '{}';
+                this.output += this.indent() + `if (this->_hasChildren()) { this->_propagateInherit("${sig}", ${argVec}); }\n`;
+            }
             if (retType === 'Horizon::System::Signal') {
                 this.output += this.indent() + 'return {};\n';
             }

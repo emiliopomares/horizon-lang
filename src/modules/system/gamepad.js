@@ -94,5 +94,21 @@ export const GamepadModule = {
                 kill: { signature: '() -> void', returnType: 'void' },
             },
         },
+        VirtualGamepad: {
+            type: 'Unit',
+            cppName: 'VirtualGamepad',
+            constructorParams: [
+                { name: 'profileName', type: 'string', defaultValue: { type: 'StringLiteral', value: 'nsw' } },
+            ],
+            inlets: {
+                inAxis: { type: 'GamepadAxisEvent' },
+                inButton: { type: 'GamepadButtonEvent' },
+            },
+            methods: {
+                setProfile: { signature: '(profileName: string) -> VirtualGamepad', returnType: 'VirtualGamepad' },
+                reset: { signature: '() -> void', returnType: 'void' },
+                kill: { signature: '() -> void', returnType: 'void' },
+            },
+        },
     },
 };

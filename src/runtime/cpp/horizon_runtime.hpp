@@ -29,6 +29,7 @@
 #include <complex>
 #include <future>
 #include <optional>
+#include <any>
 #include <cstdint>
 #include <csignal>
 #include <cmath>
@@ -1563,6 +1564,186 @@ namespace Horizon {
             }
         }
 
+        class HierarchyNode {
+        public:
+            mutable std::mutex _hierarchy_mtx;
+            HierarchyNode* _parent = nullptr;
+            std::vector<HierarchyNode*> _children;
+
+            static inline thread_local HierarchyNode* current_owner = nullptr;
+            static inline thread_local std::string active_inherit_sig;
+
+            struct OwnerScope {
+                HierarchyNode* prev;
+                explicit OwnerScope(HierarchyNode* node) : prev(current_owner) { current_owner = node; }
+                ~OwnerScope() { current_owner = prev; }
+            };
+
+            struct InheritSigScope {
+                std::string prev;
+                explicit InheritSigScope(const std::string& sig) : prev(active_inherit_sig) { active_inherit_sig = sig; }
+                ~InheritSigScope() { active_inherit_sig = prev; }
+            };
+
+            HierarchyNode() {
+                if (current_owner && current_owner != this) {
+                    _parent = current_owner;
+                    current_owner->_attachChild(this);
+                }
+            }
+
+            virtual ~HierarchyNode() {
+                if (_parent) {
+                    _parent->_detachChild(this);
+                    _parent = nullptr;
+                }
+                std::vector<HierarchyNode*> kids;
+                {
+                    std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                    kids.swap(_children);
+                }
+                for (auto* c : kids) {
+                    if (c) {
+                        std::lock_guard<std::mutex> clock(c->_hierarchy_mtx);
+                        if (c->_parent == this) c->_parent = nullptr;
+                    }
+                }
+            }
+
+            void _attachChild(HierarchyNode* child) {
+                if (!child || child == this) return;
+                std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                if (std::find(_children.begin(), _children.end(), child) == _children.end()) {
+                    _children.push_back(child);
+                }
+            }
+
+            void _detachChild(HierarchyNode* child) {
+                if (!child) return;
+                std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                _children.erase(std::remove(_children.begin(), _children.end(), child), _children.end());
+            }
+
+            bool _hasChildren() const {
+                std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                return !_children.empty();
+            }
+
+            virtual bool _isKilledNode() const { return false; }
+            virtual void _killIfUnit() {}
+
+            void _killChildren() {
+                std::vector<HierarchyNode*> kids;
+                {
+                    std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                    kids = _children;
+                }
+                for (auto* c : kids) {
+                    if (c && !c->_isKilledNode()) {
+                        c->_killIfUnit();
+                    }
+                }
+            }
+
+            virtual void _dispatchInherit(const std::string&, const std::vector<std::any>&) {}
+
+            void _propagateInheritSubtree(const std::string& sig, const std::vector<std::any>& args) {
+                std::vector<HierarchyNode*> kids;
+                {
+                    std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                    kids = _children;
+                }
+                for (auto* c : kids) {
+                    if (c && !c->_isKilledNode()) {
+                        {
+                            InheritSigScope _ig(sig);
+                            c->_dispatchInherit(sig, args);
+                        }
+                        c->_propagateInheritSubtree(sig, args);
+                    }
+                }
+            }
+
+            void _propagateInherit(const std::string& sig, const std::vector<std::any>& args) {
+                if (sig == active_inherit_sig) return;
+                _propagateInheritSubtree(sig, args);
+            }
+
+            template<typename T>
+            Horizon::HorizonList<std::remove_pointer_t<T>*> getChildren() const {
+                using RawT = std::remove_pointer_t<T>;
+                Horizon::HorizonList<RawT*> out;
+                std::vector<HierarchyNode*> kids;
+                {
+                    std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                    kids = _children;
+                }
+                for (auto* c : kids) {
+                    if (c && !c->_isKilledNode()) {
+                        if (auto* typed = dynamic_cast<RawT*>(c)) {
+                            out.push_back(typed);
+                        }
+                    }
+                }
+                return out;
+            }
+
+            template<typename RawT>
+            void _collectOffspring(Horizon::HorizonList<RawT*>& out) const {
+                std::vector<HierarchyNode*> kids;
+                {
+                    std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                    kids = _children;
+                }
+                for (auto* c : kids) {
+                    if (c && !c->_isKilledNode()) {
+                        if (auto* typed = dynamic_cast<RawT*>(c)) {
+                            out.push_back(typed);
+                        }
+                        c->_collectOffspring<RawT>(out);
+                    }
+                }
+            }
+
+            template<typename T>
+            Horizon::HorizonList<std::remove_pointer_t<T>*> getOffspring() const {
+                using RawT = std::remove_pointer_t<T>;
+                Horizon::HorizonList<RawT*> out;
+                _collectOffspring<RawT>(out);
+                return out;
+            }
+
+            template<typename T>
+            std::remove_pointer_t<T>* _resolveInherited(bool required, const char* typeName, const char* ownerName) const {
+                using RawT = std::remove_pointer_t<T>;
+                const HierarchyNode* anc = _parent;
+                while (anc) {
+                    if (auto* selfTyped = dynamic_cast<RawT*>(const_cast<HierarchyNode*>(anc))) {
+                        return selfTyped;
+                    }
+                    std::vector<HierarchyNode*> kids;
+                    {
+                        std::lock_guard<std::mutex> lock(anc->_hierarchy_mtx);
+                        kids = anc->_children;
+                    }
+                    for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+                        HierarchyNode* c = *it;
+                        if (c && c != this && !c->_isKilledNode()) {
+                            if (auto* childTyped = dynamic_cast<RawT*>(c)) {
+                                return childTyped;
+                            }
+                        }
+                    }
+                    anc = anc->_parent;
+                }
+                if (required) {
+                    throw RuntimeException(std::string("Inherited dependency '") + typeName +
+                                           "' not found in ancestor hierarchy of '" + ownerName + "'");
+                }
+                return nullptr;
+            }
+        };
+
         namespace Distributed {
             struct AppDescriptor {
                 std::string id;
@@ -1633,7 +1814,7 @@ namespace Horizon {
             class BaseUnit;
             inline thread_local BaseUnit* current_unit = nullptr;
 
-            class BaseUnit {
+            class BaseUnit : public Horizon::System::HierarchyNode {
             public:
                 std::string uuid; std::string unitName; std::string appId;
                 std::atomic<bool> _is_killed{false};
@@ -1652,6 +1833,9 @@ namespace Horizon {
                 virtual Type getType() const { return Type(unitName); }
 
                 static BaseUnit* current() { return current_unit; }
+
+                bool _isKilledNode() const override { return _is_killed.load(std::memory_order_acquire); }
+                void _killIfUnit() override { this->kill(); }
 
                 inline void wait();
                 void kill();
@@ -2440,6 +2624,7 @@ namespace Horizon {
             std::vector<char> stack;
             std::function<void()> fn;
             Distributed::BaseUnit* unit = nullptr;
+            HierarchyNode* saved_owner = nullptr;
             EventLoop* loop = nullptr;
             std::weak_ptr<FiberTask> self_ref;
             std::atomic<bool> finished{false};
@@ -2540,9 +2725,12 @@ namespace Horizon {
 
                     current_fiber = task.get();
                     Distributed::current_unit = task->unit;
+                    HierarchyNode::current_owner = task->saved_owner ? task->saved_owner : static_cast<HierarchyNode*>(task->unit);
                     swapcontext(&loop_ctx, &task->ctx);
+                    task->saved_owner = HierarchyNode::current_owner;
                     current_fiber = nullptr;
                     Distributed::current_unit = nullptr;
+                    HierarchyNode::current_owner = nullptr;
 
                     if (task->finished.load(std::memory_order_acquire)) {
                         std::vector<char>().swap(task->stack);
@@ -2667,6 +2855,7 @@ namespace Horizon {
                 std::lock_guard<std::mutex> lock(unit->_threads_mtx);
                 unit->_threads.emplace_back([unit, fn = std::move(fn)]() mutable {
                     Distributed::current_unit = unit;
+                    HierarchyNode::current_owner = unit;
                     fn();
                 });
 #endif
@@ -2752,12 +2941,12 @@ namespace Horizon {
                 }
             }
 
-            inline void BaseUnit::kill() { 
-                if (_is_killed) return; 
-                _is_killed = true; 
+            inline void BaseUnit::kill() {
+                if (_is_killed.exchange(true, std::memory_order_acq_rel)) return;
                 _interrupt_ctx.interrupt_all();
                 EventLoopPool::get().notifyLoop(_event_loop_idx);
-                Registry::get().unregisterInstance(this); 
+                Registry::get().unregisterInstance(this);
+                this->_killChildren();
             }
         }
 
@@ -2943,6 +3132,58 @@ namespace Horizon {
             }
         }
 
+        class VFS {
+        public:
+            static VFS*& activeSlot() {
+                static VFS defaultVfs;
+                static VFS* active = &defaultVfs;
+                return active;
+            }
+            static VFS& instance() { return *activeSlot(); }
+            static void setActiveInstance(VFS* external) {
+                if (external) activeSlot() = external;
+            }
+            static std::string normalizePath(const std::string& p) {
+                std::string out;
+                out.reserve(p.size());
+                for (char ch : p) out.push_back(ch == '\\' ? '/' : ch);
+                while (out.size() >= 2 && out[0] == '.' && out[1] == '/') out.erase(0, 2);
+                while (!out.empty() && out[0] == '/') out.erase(0, 1);
+                return out;
+            }
+            void mount(const std::string& virtualPath, std::vector<uint8_t> data) {
+                std::lock_guard<std::mutex> lock(mtx);
+                files[normalizePath(virtualPath)] = std::move(data);
+            }
+            void unmountPrefix(const std::string& prefix) {
+                std::lock_guard<std::mutex> lock(mtx);
+                std::string exact = normalizePath(prefix);
+                std::string norm = exact;
+                if (!norm.empty() && norm.back() != '/') norm.push_back('/');
+                for (auto it = files.begin(); it != files.end(); ) {
+                    if (it->first == exact || (!norm.empty() && it->first.rfind(norm, 0) == 0)) {
+                        it = files.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+            bool exists(const std::string& path) const {
+                std::lock_guard<std::mutex> lock(mtx);
+                return files.find(normalizePath(path)) != files.end();
+            }
+            bool readBytes(const std::string& path, std::vector<uint8_t>& out) const {
+                std::lock_guard<std::mutex> lock(mtx);
+                auto it = files.find(normalizePath(path));
+                if (it == files.end()) return false;
+                out = it->second;
+                return true;
+            }
+        private:
+            mutable std::mutex mtx;
+            std::unordered_map<std::string, std::vector<uint8_t>> files;
+        };
+
     }
     
     // Forward declarations of horizon_to_string overloads
@@ -2980,7 +3221,13 @@ namespace Horizon {
                 if (it != cache.end()) return it->second;
             }
             int w = 0, h = 0, c = 0;
-            uint8_t* raw_data = stbi_load(path.c_str(), &w, &h, &c, 0);
+            std::vector<uint8_t> vfsBytes;
+            uint8_t* raw_data = nullptr;
+            if (Horizon::System::VFS::instance().readBytes(path, vfsBytes) && !vfsBytes.empty()) {
+                raw_data = stbi_load_from_memory(vfsBytes.data(), static_cast<int>(vfsBytes.size()), &w, &h, &c, 0);
+            } else {
+                raw_data = stbi_load(path.c_str(), &w, &h, &c, 0);
+            }
             if (!raw_data) {
                 std::cerr << "WARNING: Failed to load image from path: " << path << " (Reason: " << stbi_failure_reason() << ")\n";
                 return Image();
@@ -2994,6 +3241,9 @@ namespace Horizon {
                 cache[path] = img;
             }
             return img;
+        }
+        inline Image load(const std::string& path) {
+            return Load(path);
         }
     }
     namespace System {
@@ -3624,10 +3874,76 @@ namespace Horizon {
     }
 
     namespace UI {
+        class AppWindow;
+
+        struct KeyEvent {
+            std::string key;
+            bool pressed = false;
+            std::string toString() const {
+                return "KeyEvent(" + key + ", " + (pressed ? "true" : "false") + ")";
+            }
+        };
+
+        class VirtualWindow : public System::Distributed::BaseUnit {
+        public:
+            System::Dataflow::Inlet<KeyEvent> inKey;
+            int vx = 0, vy = 0, vw = 800, vh = 600;
+            bool hasViewport = false;
+            unsigned long borderColor = 0x334155;
+            int borderWidth = 2;
+            bool hasBorder = false;
+            std::mutex vwMtx;
+            AppWindow* attachedApp = nullptr;
+
+            VirtualWindow(int w = 800, int h = 600) : BaseUnit("VirtualWindow"), vw(w), vh(h) {
+                inKey.onUpdate([this](const KeyEvent& ev) {
+                    this->setKey(ev.key, ev.pressed);
+                });
+            }
+
+            VirtualWindow* setViewport(int x, int y, int w, int h) {
+                std::lock_guard<std::mutex> lock(vwMtx);
+                vx = x;
+                vy = y;
+                vw = w;
+                vh = h;
+                hasViewport = true;
+                return this;
+            }
+
+            VirtualWindow* setBorder(int r, int g, int b, int width = 2) {
+                std::lock_guard<std::mutex> lock(vwMtx);
+                borderColor = ((unsigned long)(r & 0xFF) << 16) | ((unsigned long)(g & 0xFF) << 8) | (unsigned long)(b & 0xFF);
+                borderWidth = width;
+                hasBorder = true;
+                return this;
+            }
+
+            void attach(AppWindow* app) {
+                std::lock_guard<std::mutex> lock(vwMtx);
+                attachedApp = app;
+            }
+
+            void detach(AppWindow* app) {
+                std::lock_guard<std::mutex> lock(vwMtx);
+                if (attachedApp == app) attachedApp = nullptr;
+            }
+
+            inline void setKey(const std::string& key, bool down);
+            inline void resetKeys();
+            inline void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int targetW, int targetH) override;
+
+            void wait() {}
+            void kill() { BaseUnit::kill(); }
+            void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
         class AppWindow : public System::Distributed::BaseUnit {
         public:
             System::Dataflow::Inlet<Image::Image> input;
+            System::Dataflow::Outlet<KeyEvent> onKey;
             FrameManager* frameManager = nullptr;
+            VirtualWindow* attachedVirtual = nullptr;
             Display* display = nullptr; ::Window x11_window = 0; GC gc = 0;
 #ifdef HORIZON_HAS_X11
             XImage* ximage = nullptr;
@@ -3675,6 +3991,11 @@ namespace Horizon {
 
             AppWindow(std::string title = "Horizon View") : BaseUnit("Window") {
                 frameManager = new FrameManager();
+                if (auto* vw = this->_resolveInherited<VirtualWindow>(false, "VirtualWindow", "Window")) {
+                    attachedVirtual = vw;
+                    vw->attach(this);
+                    return;
+                }
 #ifdef HORIZON_HAS_X11
                 XInitThreads(); display = XOpenDisplay(NULL);
                 if (!display) {
@@ -3730,8 +4051,11 @@ namespace Horizon {
                                     KeySym ks = XLookupKeysym(&ev.xkey, 0);
                                     std::string k = normalizeKeySym(ks);
                                     if (!k.empty()) {
-                                        std::lock_guard<std::mutex> kl(keys_mtx);
-                                        keys_down[k] = true;
+                                        {
+                                            std::lock_guard<std::mutex> kl(keys_mtx);
+                                            keys_down[k] = true;
+                                        }
+                                        onKey = KeyEvent{ k, true };
                                     }
                                 } else if (ev.type == KeyRelease) {
                                     bool is_repeat = false;
@@ -3746,8 +4070,11 @@ namespace Horizon {
                                         KeySym ks = XLookupKeysym(&ev.xkey, 0);
                                         std::string k = normalizeKeySym(ks);
                                         if (!k.empty()) {
-                                            std::lock_guard<std::mutex> kl(keys_mtx);
-                                            keys_down[k] = false;
+                                            {
+                                                std::lock_guard<std::mutex> kl(keys_mtx);
+                                                keys_down[k] = false;
+                                            }
+                                            onKey = KeyEvent{ k, false };
                                         }
                                     }
                                 } else if (ev.type == ButtonPress) {
@@ -3828,6 +4155,10 @@ namespace Horizon {
 #endif
             }
             ~AppWindow() {
+                if (attachedVirtual) {
+                    attachedVirtual->detach(this);
+                    attachedVirtual = nullptr;
+                }
                 ui_active = false;
                 if (frameManager) frameManager->close();
                 if (ui_thread.joinable()) ui_thread.join();
@@ -3841,6 +4172,87 @@ namespace Horizon {
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
+
+        inline void VirtualWindow::setKey(const std::string& key, bool down) {
+            AppWindow* app = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(vwMtx);
+                app = attachedApp;
+            }
+            if (app) {
+                {
+                    std::lock_guard<std::mutex> kl(app->keys_mtx);
+                    app->keys_down[key] = down;
+                }
+                app->onKey = KeyEvent{ key, down };
+            }
+        }
+
+        inline void VirtualWindow::resetKeys() {
+            AppWindow* app = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(vwMtx);
+                app = attachedApp;
+            }
+            if (app) {
+                std::lock_guard<std::mutex> kl(app->keys_mtx);
+                app->keys_down.clear();
+            }
+        }
+
+        inline void VirtualWindow::drawLayout(Display* d, ::Window win, GC gc, int x, int y, int targetW, int targetH) {
+            int rx, ry, rw, rh;
+            bool doBorder;
+            int bw;
+            unsigned long bc;
+            AppWindow* app = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(vwMtx);
+                if (hasViewport) {
+                    float sx = (targetW > 0) ? (static_cast<float>(targetW) / 800.0f) : 1.0f;
+                    float sy = (targetH > 0) ? (static_cast<float>(targetH) / 600.0f) : 1.0f;
+                    rx = x + static_cast<int>(vx * sx);
+                    ry = y + static_cast<int>(vy * sy);
+                    rw = std::max(1, static_cast<int>(vw * sx));
+                    rh = std::max(1, static_cast<int>(vh * sy));
+                } else {
+                    rx = x;
+                    ry = y;
+                    rw = targetW;
+                    rh = targetH;
+                }
+                doBorder = hasBorder;
+                bw = borderWidth;
+                bc = borderColor;
+                app = attachedApp;
+            }
+#ifdef HORIZON_HAS_X11
+            if (app) {
+                app->root_mtx.lock();
+                XSetForeground(d, gc, app->custom_bg ? app->bg_color : 0x0a0f1d);
+                XFillRectangle(d, win, gc, rx, ry, rw, rh);
+                if (app->root) {
+                    app->root->drawLayout(d, win, gc, rx, ry, rw, rh);
+                }
+                app->root_mtx.unlock();
+                if (app->frameManager) {
+                    app->frameManager->tick(0.016f);
+                }
+            }
+            if (doBorder && bw > 0) {
+                XSetForeground(d, gc, bc);
+                XSetLineAttributes(d, gc, bw, LineSolid, CapButt, JoinMiter);
+                XDrawRectangle(d, win, gc, rx, ry, rw, rh);
+                XSetLineAttributes(d, gc, 1, LineSolid, CapButt, JoinMiter);
+            }
+#else
+            (void)d; (void)win; (void)gc; (void)rx; (void)ry; (void)rw; (void)rh;
+            (void)doBorder; (void)bw; (void)bc;
+            if (app && app->frameManager) {
+                app->frameManager->tick(0.016f);
+            }
+#endif
+        }
 
         class StackLayout : public System::Distributed::BaseUnit {
         public:
@@ -4077,6 +4489,10 @@ namespace Horizon {
                 std::lock_guard<std::mutex> lock(mtx);
                 sprites.push_back(sprite);
             }
+            void remove(System::Distributed::BaseUnit* sprite) {
+                std::lock_guard<std::mutex> lock(mtx);
+                sprites.erase(std::remove(sprites.begin(), sprites.end(), sprite), sprites.end());
+            }
 
             void draw(Display* d, ::Window win, GC gc) override {}
             
@@ -4169,8 +4585,8 @@ namespace Horizon {
                         
                         if (s->unitName == "Sprite") {
                             auto pos = s->getPosition();
-                            int spx = x + (int)(pos.x * scaleX);
-                            int spy = y + (int)(pos.y * scaleY);
+                            int spx = x + (int)(pos.x * scaleX) - (int)pos.x;
+                            int spy = y + (int)(pos.y * scaleY) - (int)pos.y;
                             s->drawLayout(d, win, gc, spx, spy, targetW, targetH);
                         } else {
                             s->drawLayout(d, win, gc, x, y, targetW, targetH);

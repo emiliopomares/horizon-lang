@@ -1,0 +1,154 @@
+// Standalone Game A: Star Collector
+// Compiles and runs independently: `hzc build examples/multigame/game_a.hz -o build/game_a`
+// Also embeddable unmodified inside a host via ancestral VirtualWindow + VirtualGamepad!
+#meta = {appid = "com.axioma.game_a"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Math import sin, cos
+from Horizon.Sound.AudioOut import AudioOut
+from Horizon.Sound.Synth.FM import FMSynth, midiToFreq
+
+unit GameA {
+    win: Window = new Window("Game A - Star Collector")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    hud: Label = new Label("GAME A: STAR COLLECTOR  |  Score: 0")
+    gp: Gamepad
+    audio: AudioOut
+    sfx: FMSynth
+    sfxFrames: int32 = 0
+
+    px: float32 = 400.0
+    py: float32 = 300.0
+    starX: float32 = 220.0
+    starY: float32 = 200.0
+    starT: float32 = 0.0
+    score: int32 = 0
+    flash: int32 = 0
+
+    constructor() {
+        this.win.setBackground(8, 16, 32)
+        this.gp = new Gamepad(0)
+        this.audio = new AudioOut(44100, 1, 735)
+        this.sfx = new FMSynth(44100.0, 3.0, 4.0)
+        this.sfx.setSubMix(0.25)
+        this.sfx.setEnvelope(0.025, 0.004)
+        this.hud.setPosition(14, 24).setColor(56, 189, 248)
+        this.root.add(this.canvas)
+        this.root.add(this.hud)
+        this.win.root = this.root
+    }
+
+    triggerSfx(midiNote: int32, frames: int32 = 6) {
+        this.sfx.noteOnMidi(midiNote)
+        this.sfxFrames = frames
+    }
+
+    renderAudioFrame() {
+        if (this.sfxFrames > 0) {
+            this.sfxFrames = this.sfxFrames - 1
+            if (this.sfxFrames == 0) {
+                this.sfx.noteOff()
+            }
+        }
+        blk: [float32] = []
+        for i: int32 in 0..735 {
+            blk.append(this.sfx.nextSample() * 0.45)
+        }
+        this.audio.write(blk)
+    }
+
+    behavior {
+        goto play
+
+        play: {
+            loop {
+                if (this.win.isKeyDown("Escape")) {
+                    this.audio.close()
+                    this.audio.kill()
+                    this.gp.kill()
+                    this.kill()
+                    return
+                }
+
+                // Read Gamepad (stick + D-Pad) OR keyboard
+                vx: float32 = this.gp.leftX()
+                vy: float32 = this.gp.leftY()
+                if (this.gp.dpadLeft() || this.win.isKeyDown("Left") || this.win.isKeyDown("a")) { vx = -1.0 }
+                if (this.gp.dpadRight() || this.win.isKeyDown("Right") || this.win.isKeyDown("d")) { vx = 1.0 }
+                if (this.gp.dpadUp() || this.win.isKeyDown("Up") || this.win.isKeyDown("w")) { vy = -1.0 }
+                if (this.gp.dpadDown() || this.win.isKeyDown("Down") || this.win.isKeyDown("s")) { vy = 1.0 }
+
+                speed: float32 = 6.5
+                if (this.gp.buttonSouth() || this.gp.buttonEast()) { speed = 11.0 }
+
+                this.px = this.px + vx * speed
+                this.py = this.py + vy * speed
+                if (this.px < 28.0) { this.px = 28.0 }
+                if (this.px > 772.0) { this.px = 772.0 }
+                if (this.py < 48.0) { this.py = 48.0 }
+                if (this.py > 572.0) { this.py = 572.0 }
+
+                // Orbiting target star
+                this.starT = this.starT + 0.03
+                sx: float32 = this.starX + cos(this.starT * 1.4) * 55.0
+                sy: float32 = this.starY + sin(this.starT * 1.8) * 45.0
+
+                dx: float32 = this.px - sx
+                dy: float32 = this.py - sy
+                if (dx * dx + dy * dy < 1600.0) {
+                    this.score = this.score + 1
+                    this.flash = 10
+                    this.starX = 140.0 + ((this.score * 173) % 520)
+                    this.starY = 120.0 + ((this.score * 131) % 360)
+                    this.hud.setText($"GAME A: STAR COLLECTOR  |  Score: {this.score}")
+                    this.triggerSfx(72 + ((this.score % 8) * 2), 6)
+                }
+
+                // Draw frame
+                this.canvas.beginFrame()
+                if (this.flash > 0) {
+                    this.canvas.clear("#172554")
+                    this.flash = this.flash - 1
+                } else {
+                    this.canvas.clear("#081020")
+                }
+
+                // Starfield dots
+                for i: int32 in 0..18 {
+                    bx: float32 = ((i * 97 + 40) % 760) + 20.0
+                    by: float32 = ((i * 61 + 50) % 520) + 40.0
+                    this.canvas.drawCircle(bx, by, 2.0, "#334155", 1)
+                }
+
+                // Target star
+                this.canvas.drawCircle(sx, sy, 22.0, "#f59e0b", 0)
+                this.canvas.drawCircle(sx, sy, 14.0, "#fde047", 1)
+
+                // Player ship
+                this.canvas.drawCircle(this.px, this.py, 20.0, "#0ea5e9", 1)
+                this.canvas.drawCircle(this.px, this.py, 10.0, "#e0f2fe", 1)
+                this.canvas.present()
+
+                this.renderAudioFrame()
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+
+        catch (KilledException) {
+            this.audio.close()
+            this.audio.kill()
+            this.gp.kill()
+            this.kill()
+        }
+    }
+}
+
+// Standalone entry point (automatically skipped when imported by another project!)
+appA: GameA = new GameA()
+.= appA.waitUntilKilled()
+
+catch (KilledException) {
+    appA.kill()
+}

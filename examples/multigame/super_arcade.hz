@@ -1,0 +1,173 @@
+// SuperArcade (2nd-level nested virtualization!)
+// Imports unmodified ArcadeHost (GameA + GameB) and ArcadeHost2 (GameC + GameD),
+// running ALL FOUR games simultaneously inside one Window:
+//   - SPACE (or Start +): Root switch between ARCADE 1 -> ARCADE 2 -> BOTH
+//   - SELECT (-) (or Tab): Forwarded through root SwitchOut to the active Arcade to toggle its local games!
+#meta = {appid = "com.axioma.super_arcade"}
+from Horizon.UI import Window, VirtualWindow, KeyEvent, StackLayout, Label
+from Horizon.System.Devices.Gamepad import Gamepad, VirtualGamepad, GamepadAxisEvent, GamepadButtonEvent
+from Horizon.System.Piping import SwitchOut
+from Horizon.System.IO import Console
+from Horizon.Sound.AudioOut import AudioOut, VirtualAudioOut
+from Horizon.Sound.Nodes import AudioMixer
+from arcade_host import ArcadeHost
+from arcade_host_2 import ArcadeHost2
+
+unit SuperSlot1 {
+    vWin: VirtualWindow = new VirtualWindow(800, 600)
+    vPad: VirtualGamepad = new VirtualGamepad("nsw")
+    vAudio: VirtualAudioOut = new VirtualAudioOut()
+    arcade: ArcadeHost
+
+    constructor(x: int32, y: int32, w: int32, h: int32, profile: string) {
+        this.vWin.setViewport(x, y, w, h)
+        this.vPad.setProfile(profile)
+        this.arcade = new ArcadeHost()
+    }
+}
+
+unit SuperSlot2 {
+    vWin: VirtualWindow = new VirtualWindow(800, 600)
+    vPad: VirtualGamepad = new VirtualGamepad("nsw")
+    vAudio: VirtualAudioOut = new VirtualAudioOut()
+    arcade: ArcadeHost2
+
+    constructor(x: int32, y: int32, w: int32, h: int32, profile: string) {
+        this.vWin.setViewport(x, y, w, h)
+        this.vPad.setProfile(profile)
+        this.arcade = new ArcadeHost2()
+    }
+}
+
+unit SuperArcade {
+    win: Window = new Window("Horizon SUPER ARCADE (4 Games, 2-Level Virtualization)")
+    root: StackLayout = new StackLayout()
+    header: Label = new Label("ROOT -> [ ARCADE 1 ]  |  SPACE / Start: Switch Arcade (1->2->BOTH)  |  Select / Tab: Local Switch")
+    footer: Label = new Label("2-Level Recursive Virtualization: SuperArcade -> (Arcade1[A,B], Arcade2[C,D]) -> 4 Live Games!")
+    gp: Gamepad
+
+    axisSwitch: SwitchOut<GamepadAxisEvent>
+    btnSwitch: SwitchOut<GamepadButtonEvent>
+    keySwitch: SwitchOut<KeyEvent>
+    mixer: AudioMixer
+    audio: AudioOut
+
+    slot1: SuperSlot1
+    slot2: SuperSlot2
+
+    activeArcade: int32 = 0
+    prevRootSwitch: bool = false
+
+    constructor() {
+        this.win.setBackground(6, 9, 16)
+        this.gp = new Gamepad(0)
+        prof: string = this.gp.getProfileName()
+
+        this.axisSwitch = new SwitchOut<GamepadAxisEvent>(2)
+        this.btnSwitch = new SwitchOut<GamepadButtonEvent>(2)
+        this.keySwitch = new SwitchOut<KeyEvent>(2)
+
+        // Stack Arcade 1 (top) and Arcade 2 (bottom) inside 800x600
+        this.slot1 = new SuperSlot1(16, 48, 768, 250, prof)
+        this.slot2 = new SuperSlot2(16, 308, 768, 250, prof)
+
+        // Root-level SwitchOut pipes directly into each Arcade's VirtualGamepad & VirtualWindow!
+        this.gp.onAxis -> this.axisSwitch.input
+        this.axisSwitch.outputs[0] -> this.slot1.vPad.inAxis
+        this.axisSwitch.outputs[1] -> this.slot2.vPad.inAxis
+
+        this.gp.onButton -> this.btnSwitch.input
+        this.btnSwitch.outputs[0] -> this.slot1.vPad.inButton
+        this.btnSwitch.outputs[1] -> this.slot2.vPad.inButton
+
+        this.win.onKey -> this.keySwitch.input
+        this.keySwitch.outputs[0] -> this.slot1.vWin.inKey
+        this.keySwitch.outputs[1] -> this.slot2.vWin.inKey
+
+        this.audio = new AudioOut(44100, 1, 735)
+        this.mixer = new AudioMixer(0.65, 0.65, 0.0)
+        this.slot1.vAudio -> this.mixer.in0
+        this.slot2.vAudio -> this.mixer.in1
+        this.mixer -> this.audio
+
+        this.updateRootVisuals()
+
+        this.header.setPosition(14, 24).setColor(56, 189, 248)
+        this.footer.setPosition(14, 582).setColor(148, 163, 184)
+
+        this.root.add(this.slot1.vWin)
+        this.root.add(this.slot2.vWin)
+        this.root.add(this.header)
+        this.root.add(this.footer)
+        this.win.root = this.root
+
+        Console.log($"SuperArcade started (Gamepad profile: {prof}). SPACE/Start = switch Arcade; Select/Tab = switch game inside active Arcade!")
+    }
+
+    updateRootVisuals() {
+        if (this.activeArcade == 0) {
+            this.slot1.vWin.setBorder(56, 189, 248, 4)
+            this.slot2.vWin.setBorder(51, 65, 85, 2)
+            this.header.setColor(56, 189, 248)
+            this.header.setText("ROOT -> [ ARCADE 1 (A+B) ]  |  SPACE/Start: Switch Arcade  |  Select/Tab: Local Switch")
+        } else if (this.activeArcade == 1) {
+            this.slot1.vWin.setBorder(51, 65, 85, 2)
+            this.slot2.vWin.setBorder(52, 211, 153, 4)
+            this.header.setColor(52, 211, 153)
+            this.header.setText("ROOT -> [ ARCADE 2 (C+D) ]  |  SPACE/Start: Switch Arcade  |  Select/Tab: Local Switch")
+        } else {
+            this.slot1.vWin.setBorder(74, 222, 128, 4)
+            this.slot2.vWin.setBorder(74, 222, 128, 4)
+            this.header.setColor(74, 222, 128)
+            this.header.setText("ROOT -> [ BOTH ARCADES (A+B+C+D) ]  |  SPACE/Start: Switch Arcade  |  Select/Tab: Local Switch")
+        }
+    }
+
+    behavior {
+        goto running
+
+        running: {
+            loop {
+                if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                    this.kill()
+                    return
+                }
+
+                // Root-level switch: SPACE (or Gamepad Start +)
+                sw: bool = this.win.isKeyDown("Space") || this.gp.start()
+                if (sw && !this.prevRootSwitch) {
+                    this.slot1.vPad.reset()
+                    this.slot1.vWin.resetKeys()
+                    this.slot2.vPad.reset()
+                    this.slot2.vWin.resetKeys()
+
+                    this.activeArcade = (this.activeArcade + 1) % 3
+                    if (this.activeArcade == 2) {
+                        this.axisSwitch.broadcastAll()
+                        this.btnSwitch.broadcastAll()
+                        this.keySwitch.broadcastAll()
+                    } else {
+                        this.axisSwitch.setChannel(this.activeArcade)
+                        this.btnSwitch.setChannel(this.activeArcade)
+                        this.keySwitch.setChannel(this.activeArcade)
+                    }
+                    this.updateRootVisuals()
+                }
+                this.prevRootSwitch = sw
+
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+
+        catch (KilledException) {
+            this.kill()
+        }
+    }
+}
+
+superApp: SuperArcade = new SuperArcade()
+.= superApp.waitUntilKilled()
+
+catch (KilledException) {
+    superApp.kill()
+}

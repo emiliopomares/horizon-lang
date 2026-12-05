@@ -1,0 +1,58 @@
+// External HZP unit: AlienBug
+// Bundled with its own PNG sprites mounted at Resources/Plugindata/
+from Horizon.UI2D import FrameBufferCanvas, Sprite
+from Horizon.Image import Image
+from Horizon.System.Async import delay
+from Horizon.Math import sin, cos
+
+unit AlienBug {
+    canvas: FrameBufferCanvas
+    sprite: Sprite
+    frames: [Image] = []
+    t: float32 = 0.0
+    frameIdx: int32 = 0
+    tickCount: int32 = 0
+
+    constructor(canvas: FrameBufferCanvas) {
+        this.canvas = canvas
+        this.sprite = new Sprite()
+
+        // Loaded transparently from the VFS overlay mounted by External.mount()!
+        this.frames.append(Image.load("Resources/Plugindata/alien_0.png"))
+        this.frames.append(Image.load("Resources/Plugindata/alien_1.png"))
+        this.frames.append(Image.load("Resources/Plugindata/alien_2.png"))
+
+        this.sprite.setImage(this.frames[0])
+        this.sprite.setScale(0.65, 0.65)
+        this.sprite.setPosition(400.0, 300.0)
+        this.canvas.add(this.sprite)
+    }
+
+    destructor() {
+        this.sprite.setVisible(false)
+        this.canvas.remove(this.sprite)
+    }
+
+    behavior {
+        goto patrol
+
+        patrol: {
+            loop {
+                // Distinct Lissajous figure-8 flight path (different from native orbiting ship!)
+                this.t = this.t + 0.022
+                px: float32 = 400.0 + sin(this.t) * 260.0
+                py: float32 = 300.0 + sin(this.t * 2.0) * 155.0
+                this.sprite.setPosition(px, py)
+                this.sprite.setRotation(cos(this.t * 2.0) * 0.25)
+
+                this.tickCount = this.tickCount + 1
+                if (this.tickCount % 10 == 0) {
+                    this.frameIdx = (this.frameIdx + 1) % 3
+                    this.sprite.setImage(this.frames[this.frameIdx])
+                }
+
+                .= delay(0.016)
+            }
+        }
+    }
+}

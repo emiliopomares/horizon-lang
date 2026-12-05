@@ -83,6 +83,26 @@ namespace Horizon {
             };
         } // namespace detail
 
+        class VirtualAudioOut : public Horizon::System::Distributed::BaseUnit {
+        public:
+            Horizon::System::Dataflow::Outlet<Horizon::HorizonList<float>> output;
+
+            VirtualAudioOut()
+                : Horizon::System::Distributed::BaseUnit("VirtualAudioOut") {}
+
+            void pushSamples(const Horizon::HorizonList<float>& samples) {
+                output = samples;
+            }
+
+            void wait() {}
+
+            void kill() {
+                Horizon::System::Distributed::BaseUnit::kill();
+            }
+
+            void dispatchNotify(const std::string&, const std::string&) override {}
+        };
+
         class AudioOut : public Horizon::System::Distributed::BaseUnit {
         public:
             Horizon::System::Dataflow::Inlet<Horizon::HorizonList<float>> input;
@@ -95,6 +115,12 @@ namespace Horizon {
                 input.onUpdate([this](const Horizon::HorizonList<float>& blk) {
                     this->write(blk);
                 });
+
+                if (auto* vao = this->_resolveInherited<VirtualAudioOut>(false, "VirtualAudioOut", "AudioOut")) {
+                    virtualSink = vao;
+                    opened.store(true, std::memory_order_release);
+                    return;
+                }
 
                 const auto& api = detail::PulseApi::get();
                 if (!api.valid) {
@@ -154,8 +180,17 @@ namespace Horizon {
                     return false;
                 }
 
-                std::lock_guard<std::mutex> lock(ioMtx);
-                if (!opened.load(std::memory_order_acquire) || !paHandle) {
+                std::unique_lock<std::mutex> lock(ioMtx);
+                if (!opened.load(std::memory_order_acquire)) {
+                    return false;
+                }
+                if (virtualSink != nullptr) {
+                    VirtualAudioOut* sink = virtualSink;
+                    lock.unlock();
+                    sink->pushSamples(samples);
+                    return true;
+                }
+                if (!paHandle) {
                     return false;
                 }
 
@@ -188,6 +223,7 @@ namespace Horizon {
             void close() {
                 opened.exchange(false, std::memory_order_acq_rel);
                 std::lock_guard<std::mutex> lock(ioMtx);
+                virtualSink = nullptr;
                 if (paHandle) {
                     const auto& api = detail::PulseApi::get();
                     if (api.pa_simple_free) {
@@ -207,6 +243,7 @@ namespace Horizon {
             void dispatchNotify(const std::string&, const std::string&) override {}
 
         private:
+            VirtualAudioOut* virtualSink = nullptr;
             int32_t rate = 44100;
             int32_t ch = 1;
             int32_t bufFrames = 512;

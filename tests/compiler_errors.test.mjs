@@ -223,6 +223,18 @@ const negativeCategories = [
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Module 'DoesNotExist' not found/,
                 source: `from DoesNotExist import Foo\n`
+            },
+            {
+                name: 'Non-void inherit method',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /'inherit' method 'compute' must return void/,
+                source: `unit Child {\n    inherit compute(): int32 {\n        return 1\n    }\n}\n`
+            },
+            {
+                name: 'Inherit field with non-class/unit type',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /'inherit' field 'x' requires a class or unit type/,
+                source: `unit Child {\n    inherit x: int32\n}\n`
             }
         ]
     },

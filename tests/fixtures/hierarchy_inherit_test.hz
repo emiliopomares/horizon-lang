@@ -1,0 +1,191 @@
+from Horizon.System.IO import Console
+from Horizon.System.Async import delay
+
+class Tag {
+    label: string = ""
+    constructor(l: string) {
+        this.label = l
+    }
+}
+
+class Holder {
+    t: Tag
+    constructor() {
+        this.t = new Tag("nested")
+    }
+}
+
+unit Polen {
+    paused: bool = false
+    timeScale: float32 = 1.0
+
+    inherit pause() {
+        this.paused = true
+    }
+
+    inherit setTimeScale(s: float32) {
+        this.timeScale = s
+    }
+
+    behavior {
+        goto idle
+        idle: {
+            loop {
+                .= delay(0.05)
+            }
+        }
+    }
+}
+
+unit Abeja {
+    id: int32 = 0
+    paused: bool = false
+    stopped: bool = false
+    timeScale: float32 = 1.0
+    polen: Polen
+
+    constructor(id: int32) {
+        this.id = id
+        this.polen = new Polen()
+    }
+
+    inherit pause() {
+        this.paused = true
+    }
+
+    inherit setTimeScale(s: float32) {
+        this.timeScale = s
+    }
+
+    behavior {
+        goto buzz
+        buzz: {
+            loop {
+                .= delay(0.05)
+            }
+        }
+    }
+}
+
+// Intermediate node that does NOT define pause() or setTimeScale() — tests transitivity!
+unit Contenedor {
+    constructor() {
+        for i: int32 in 0..3 {
+            new Abeja(i)
+        }
+    }
+}
+
+unit Enjambre {
+    moving: bool = true
+    paused: bool = false
+    timeScale: float32 = 1.0
+
+    constructor() {
+        new Contenedor()
+        new Abeja(99)
+    }
+
+    pause() {
+        this.paused = true
+    }
+
+    detener() {
+        this.moving = false
+    }
+
+    setTimeScale(s: float32) {
+        this.timeScale = s
+    }
+
+    behavior {
+        goto active
+        active: {
+            loop {
+                .= delay(0.05)
+            }
+        }
+    }
+}
+
+// Test class parenting + getChildren / getOffspring
+h: Holder = new Holder()
+directTags: [Tag] = h.getChildren<Tag>()
+allTags: [Tag] = h.getOffspring<Tag>()
+emptyHolders: [Holder] = h.getChildren<Holder>()
+Console.log($"CLASS_CHILDREN={directTags.length()} CLASS_OFFSPRING={allTags.length()} CLASS_EMPTY={emptyHolders.length()}")
+
+// Test unit parenting + getChildren (1 level) vs getOffspring (all levels)
+enj: Enjambre = new Enjambre()
+directBees: [Abeja] = enj.getChildren<Abeja>()
+allBees: [Abeja] = enj.getOffspring<Abeja>()
+allPolen: [Polen] = enj.getOffspring<Polen>()
+directPolen: [Polen] = enj.getChildren<Polen>()
+Console.log($"DIRECT_BEES={directBees.length()} ALL_BEES={allBees.length()} DIRECT_POLEN={directPolen.length()} ALL_POLEN={allPolen.length()}")
+
+// Test selective non-inherited method (detener does NOT affect bees)
+enj.detener()
+Console.log($"ENJ_MOVING={enj.moving} BEE0_STOPPED={allBees[0].stopped}")
+
+// Test transitive inherit pause() and setTimeScale(s)
+enj.pause()
+enj.setTimeScale(0.25)
+
+pausedBees: int32 = 0
+scaledPolen: int32 = 0
+for b in allBees {
+    if (b.paused) { pausedBees = pausedBees + 1 }
+}
+for p in allPolen {
+    if (p.paused && p.timeScale < 0.3) { scaledPolen = scaledPolen + 1 }
+}
+Console.log($"PAUSED_BEES={pausedBees} SCALED_POLEN={scaledPolen}")
+
+// Test cascading kill ("mata al vampiro jefe")
+enj.kill()
+.= delay(0.06)
+remainingBees: [Abeja] = enj.getOffspring<Abeja>()
+remainingPolen: [Polen] = enj.getOffspring<Polen>()
+Console.log($"AFTER_KILL_BEES={remainingBees.length()} AFTER_KILL_POLEN={remainingPolen.length()}")
+
+// Test inherit field dependency injection (ancestor itself, ancestor's child, fallback)
+class Clock {
+    name: string = "default"
+    constructor(n: string) {
+        this.name = n
+    }
+}
+
+unit BaseHost {
+    hostId: int32 = 42
+}
+
+unit Leaf {
+    inherit clk: Clock
+    inherit parentHost: BaseHost
+    inherit optTag: Tag = new Tag("fallback")
+
+    getClockName(): string { return this.clk.name }
+    getHostId(): int32 { return this.parentHost.hostId }
+    getTagLabel(): string { return this.optTag.label }
+}
+
+unit SubHost : BaseHost {
+    leaf: Leaf
+    constructor() {
+        this.leaf = new Leaf()
+    }
+}
+
+unit RootHost {
+    clk: Clock
+    sub: SubHost
+    constructor() {
+        this.clk = new Clock("root_clock")
+        this.sub = new SubHost()
+    }
+}
+
+rh: RootHost = new RootHost()
+Console.log($"INHERIT_CLK={rh.sub.leaf.getClockName()} INHERIT_HOST={rh.sub.leaf.getHostId()} INHERIT_FALLBACK={rh.sub.leaf.getTagLabel()}")
+rh.kill()

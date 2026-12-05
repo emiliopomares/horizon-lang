@@ -1,0 +1,138 @@
+#meta = {appid = "com.axioma.plugin_hotload_demo"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas, Sprite
+from Horizon.Image import Image
+from Horizon.System.IO import Console
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.System.External import External, ExternalModule, ExternalUnit
+from Horizon.Math import sin, cos
+
+// ── Native in-code character: orbits smoothly in a circle ───────────────────
+unit NativeShip {
+    canvas: FrameBufferCanvas
+    sprite: Sprite
+    angle: float32 = 0.0
+
+    constructor(canvas: FrameBufferCanvas) {
+        this.canvas = canvas
+        this.sprite = new Sprite()
+        img: Image = Image.load("tests/fixtures/resources/sprites/space_invaders/player_ship.png")
+        this.sprite.setImage(img)
+        this.sprite.setScale(0.55, 0.55)
+        this.sprite.setPosition(400.0, 300.0)
+        this.canvas.add(this.sprite)
+    }
+
+    step() {
+        this.angle = this.angle + 0.018
+        cx: float32 = 400.0 + cos(this.angle) * 210.0
+        cy: float32 = 300.0 + sin(this.angle) * 145.0
+        this.sprite.setPosition(cx, cy)
+        this.sprite.setRotation(this.angle + 1.57)
+    }
+}
+
+// ── Host Application with Live .hzp Hot-Load ────────────────────────────────
+unit HotloadDemo {
+    win: Window = new Window("Horizon External .hzp Hot-Load + VFS Demo")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    headerLabel: Label = new Label("NATIVE SHIP RUNNING  |  Press Space or Start (+) to hot-load build/alien_bug.hzp")
+    footerLabel: Label = new Label("Space / Start (+): Hot-Load & Spawn AlienBug  |  Select (-): Unmount .hzp  |  Esc: Quit")
+    gp: Gamepad
+    nativeShip: NativeShip
+    extMod: ExternalModule
+    extLoaded: bool = false
+    spawnCount: int32 = 0
+    prevSpawn: bool = false
+    prevUnmount: bool = false
+
+    constructor() {
+        this.win.setBackground(10, 14, 24)
+        this.canvas.clear("#0a0f1d")
+        this.gp = new Gamepad(0)
+        this.nativeShip = new NativeShip(this.canvas)
+
+        this.headerLabel.setPosition(18, 26).setColor(56, 189, 248)
+        this.footerLabel.setPosition(18, 576).setColor(186, 204, 235)
+
+        this.root.add(this.canvas)
+        this.root.add(this.headerLabel)
+        this.root.add(this.footerLabel)
+        this.win.root = this.root
+
+        Console.log("HotloadDemo ready! Press Space or Gamepad Start (+) to mount build/alien_bug.hzp")
+    }
+
+    hotLoadAndSpawn() {
+        if (!this.extLoaded) {
+            this.extMod = External.mount("build/alien_bug.hzp")
+            this.extLoaded = true
+            Console.log($"Mounted {this.extMod.getName()} -> VFS '{this.extMod.getMountPoint()}' ({this.extMod.resourceCount()} bundled resources)")
+        }
+
+        bug: ExternalUnit = this.extMod.spawn("AlienBug", this.canvas)
+        this.spawnCount = this.spawnCount + 1
+        this.headerLabel.setColor(74, 222, 128)
+        this.headerLabel.setText($"MOUNTED: {this.extMod.getName()} ({this.extMod.resourceCount()} PNGs in VFS '{this.extMod.getMountPoint()}')  |  Spawned: {this.spawnCount}")
+        Console.log($"Spawned external unit #{this.spawnCount}: {bug.getType()}")
+    }
+
+    unmountExternal() {
+        if (this.extLoaded) {
+            this.extMod.unmount()
+            this.extLoaded = false
+            this.spawnCount = 0
+            this.headerLabel.setColor(251, 191, 36)
+            this.headerLabel.setText("UNMOUNTED build/alien_bug.hzp (VFS cleared)  |  Press Space or Start (+) to mount again")
+            Console.log("Unmounted build/alien_bug.hzp and cleared VFS overlay")
+        }
+    }
+
+    behavior {
+        goto running
+
+        running: {
+            loop {
+                if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                    this.unmountExternal()
+                    this.gp.kill()
+                    this.kill()
+                    return
+                }
+
+                // Trigger hot-load + spawn on Space or Gamepad Start (+)
+                sp: bool = this.win.isKeyDown("Space") || this.gp.start()
+                if (sp && !this.prevSpawn) {
+                    this.hotLoadAndSpawn()
+                }
+                this.prevSpawn = sp
+
+                // Unmount on BackSpace or Gamepad Select (-)
+                unm: bool = this.win.isKeyDown("BackSpace") || this.gp.select()
+                if (unm && !this.prevUnmount) {
+                    this.unmountExternal()
+                }
+                this.prevUnmount = unm
+
+                this.nativeShip.step()
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+
+        catch (KilledException) {
+            this.unmountExternal()
+            this.gp.kill()
+            this.kill()
+        }
+    }
+}
+
+app: HotloadDemo = new HotloadDemo()
+.= app.waitUntilKilled()
+
+catch (KilledException) {
+    app.unmountExternal()
+    app.gp.kill()
+    app.kill()
+}

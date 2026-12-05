@@ -10,7 +10,11 @@ unit SwitchOut<T> {
         }
 
         this.input.onUpdate = (v: T) {
-            if (this.current >= 0 && this.current < this.outputs.length) {
+            if (this.current == -1) {
+                for i: int32 in 0..this.outputs.length {
+                    this.outputs[i] = v
+                }
+            } else if (this.current >= 0 && this.current < this.outputs.length) {
                 this.outputs[this.current] = v
             }
         }
@@ -18,5 +22,9 @@ unit SwitchOut<T> {
 
     setChannel(index: int32) {
         this.current = index
+    }
+
+    broadcastAll() {
+        this.current = -1
     }
 }

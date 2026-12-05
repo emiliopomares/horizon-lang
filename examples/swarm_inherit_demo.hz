@@ -1,0 +1,302 @@
+#meta = {appid = "com.axioma.swarm_inherit_demo"}
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.IO import Console
+from Horizon.System.Async import delay
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Math import sin, cos
+
+class SwarmCenter {
+    x: float32 = 400.0
+    y: float32 = 300.0
+}
+
+// ── Child Unit: Abeja ───────────────────────────────────────────────────────
+// - `inherit win: Window` (from grandparent SwarmDemo) & `inherit center: SwarmCenter` (from parent Enjambre)
+// - `inherit pause()`, `inherit resume()`, `inherit setTimeScale(s)` cascade from Enjambre.
+// - Deliberately does NOT inherit `detener()`, so bees keep buzzing when the swarm stops!
+unit Abeja {
+    inherit win: Window
+    inherit center: SwarmCenter
+
+    id: int32 = 0
+    angle: float32 = 0.0
+    orbitR: float32 = 40.0
+    orbitSpeed: float32 = 0.06
+    wobblePhase: float32 = 0.0
+    x: float32 = 400.0
+    y: float32 = 300.0
+    paused: bool = false
+    timeScale: float32 = 1.0
+
+    constructor(id: int32) {
+        this.id = id
+        this.angle = (id * 0.42)
+        this.orbitR = 32.0 + ((id % 5) * 14.0)
+        this.orbitSpeed = 0.055 + ((id % 4) * 0.015)
+        this.wobblePhase = id * 1.1
+        this.x = this.center.x + cos(this.angle) * this.orbitR
+        this.y = this.center.y + sin(this.angle) * this.orbitR
+    }
+
+    inherit pause() {
+        this.paused = true
+    }
+
+    inherit resume() {
+        this.paused = false
+    }
+
+    inherit setTimeScale(s: float32) {
+        this.timeScale = s
+    }
+
+    behavior {
+        goto buzz
+
+        buzz: {
+            loop {
+                if (!this.paused) {
+                    this.angle = this.angle + (this.orbitSpeed * this.timeScale)
+                    this.wobblePhase = this.wobblePhase + (0.14 * this.timeScale)
+                    r: float32 = this.orbitR + sin(this.wobblePhase) * 10.0
+                    this.x = this.center.x + cos(this.angle) * r
+                    this.y = this.center.y + sin(this.angle) * (r * 0.78)
+                }
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+    }
+}
+
+// ── Parent Unit: Enjambre ───────────────────────────────────────────────────
+// Automatically owns SwarmCenter and all Abeja instances it spawns via `new Abeja(id)`.
+// - `inherit win: Window` injected from SwarmDemo without passing it!
+// - `pause()` / `resume()` / `setTimeScale(s)` cascade automatically via `inherit`
+// - `detener()` / `mover()` ONLY affect Enjambre (bees keep buzzing!)
+// - `kill()` automatically kills all child Abejas ("mata al vampiro jefe")
+unit Enjambre {
+    inherit win: Window
+
+    center: SwarmCenter = new SwarmCenter()
+    t: float32 = 0.0
+    cx: float32 = 400.0
+    cy: float32 = 300.0
+    moving: bool = true
+    paused: bool = false
+    timeScale: float32 = 1.0
+    nextBeeId: int32 = 0
+
+    constructor(count: int32) {
+        for i: int32 in 0..count {
+            this.spawnBee()
+        }
+    }
+
+    spawnBee() {
+        b: Abeja = new Abeja(this.nextBeeId)
+        this.nextBeeId = this.nextBeeId + 1
+        // New child inherits current live state if desired
+        if (this.paused) { b.pause() }
+        b.setTimeScale(this.timeScale)
+    }
+
+    pause() {
+        this.paused = true
+    }
+
+    resume() {
+        this.paused = false
+    }
+
+    setTimeScale(s: float32) {
+        this.timeScale = s
+    }
+
+    detener() {
+        this.moving = false
+    }
+
+    mover() {
+        this.moving = true
+    }
+
+    behavior {
+        goto patrol
+
+        patrol: {
+            loop {
+                if (!this.paused && this.moving) {
+                    this.t = this.t + (0.018 * this.timeScale)
+                    this.cx = 400.0 + cos(this.t) * 230.0
+                    this.cy = 300.0 + sin(this.t * 1.5) * 140.0
+                    this.center.x = this.cx
+                    this.center.y = this.cy
+                }
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+    }
+}
+
+// ── Interactive Visual Demo ─────────────────────────────────────────────────
+unit SwarmDemo {
+    win: Window = new Window("Horizon Ownership + inherit Propagation Demo (Enjambre & Abejas)")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    headerLabel: Label = new Label("")
+    footerLabel: Label = new Label("Space/Start: Pause(inherit) | D/A: Detener(solo Enjambre) | S/R1: TimeScale | N/B: +Abeja | K/Select: Kill | R/X: Respawn")
+    gp: Gamepad
+    swarm: Enjambre
+    swarmAlive: bool = true
+    speedMode: int32 = 1
+    prevPause: bool = false
+    prevStop: bool = false
+    prevSpeed: bool = false
+    prevSpawn: bool = false
+    prevKill: bool = false
+    prevRespawn: bool = false
+
+    constructor() {
+        this.win.setBackground(10, 14, 24)
+        this.gp = new Gamepad(0)
+        this.swarm = new Enjambre(15)
+
+        this.headerLabel.setPosition(18, 26).setColor(56, 189, 248)
+        this.footerLabel.setPosition(14, 576).setColor(186, 204, 235)
+
+        this.root.add(this.canvas)
+        this.root.add(this.headerLabel)
+        this.root.add(this.footerLabel)
+        this.win.root = this.root
+    }
+
+    drawScene() {
+        this.canvas.beginFrame()
+        this.canvas.clear("#0a0f1d")
+
+        if (this.swarmAlive) {
+            bees: [Abeja] = this.swarm.getChildren<Abeja>()
+
+            // Draw swarm center of mass & territory ring
+            ringColor: string = "#1e3a5f"
+            coreColor: string = "#38bdf8"
+            if (this.swarm.paused) {
+                ringColor = "#475569"
+                coreColor = "#94a3b8"
+            } else if (!this.swarm.moving) {
+                ringColor = "#78350f"
+                coreColor = "#f59e0b"
+            }
+            this.canvas.drawCircle(this.swarm.cx, this.swarm.cy, 92.0, ringColor, 0)
+            this.canvas.drawCircle(this.swarm.cx, this.swarm.cy, 12.0, coreColor, 1)
+
+            // Draw each Abeja + tether line
+            for b in bees {
+                this.canvas.drawLine(this.swarm.cx, this.swarm.cy, b.x, b.y, "#1e293b", 1.0)
+                beeColor: string = "#facc15"
+                if (b.paused) {
+                    beeColor = "#64748b"
+                } else if (b.timeScale < 0.5) {
+                    beeColor = "#38bdf8"
+                } else if (b.timeScale > 1.5) {
+                    beeColor = "#fb7185"
+                }
+                this.canvas.drawCircle(b.x, b.y, 7.0, beeColor, 1)
+                this.canvas.drawCircle(b.x, b.y, 7.0, "#0f172a", 0)
+            }
+
+            stateTxt: string = "MOVING"
+            if (this.swarm.paused) { stateTxt = "PAUSED (inherited)" }
+            else if (!this.swarm.moving) { stateTxt = "SWARM STOPPED (bees still buzzing!)" }
+            this.headerLabel.setText($"ENJAMBRE: {stateTxt}  |  Abejas (getChildren<Abeja>): {bees.length()}  |  timeScale: {this.swarm.timeScale}x")
+        } else {
+            this.headerLabel.setColor(248, 113, 113)
+            this.headerLabel.setText("ENJAMBRE KILLED -> ALL ABEJAS KILLED AUTOMATICALLY!  Press R or X to respawn")
+        }
+
+        this.canvas.present()
+    }
+
+    behavior {
+        goto running
+
+        running: {
+            loop {
+                if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                    if (this.swarmAlive) { this.swarm.kill() }
+                    this.gp.kill()
+                    this.kill()
+                    return
+                }
+
+                // Pause / Resume (propagates via `inherit`!)
+                pKey: bool = this.win.isKeyDown("Space") || this.gp.start()
+                if (pKey && !this.prevPause && this.swarmAlive) {
+                    if (this.swarm.paused) { this.swarm.resume() }
+                    else { this.swarm.pause() }
+                }
+                this.prevPause = pKey
+
+                // Detener / Mover (ONLY Enjambre — NOT inherited by Abeja!)
+                dKey: bool = this.win.isKeyDown("d") || this.gp.buttonEast()
+                if (dKey && !this.prevStop && this.swarmAlive) {
+                    if (this.swarm.moving) { this.swarm.detener() }
+                    else { this.swarm.mover() }
+                }
+                this.prevStop = dKey
+
+                // Cycle timeScale: 0.25x -> 1.0x -> 2.0x (propagates via `inherit setTimeScale(s)`)
+                sKey: bool = this.win.isKeyDown("s") || this.gp.r1()
+                if (sKey && !this.prevSpeed && this.swarmAlive) {
+                    this.speedMode = (this.speedMode + 1) % 3
+                    if (this.speedMode == 0) { this.swarm.setTimeScale(0.25) }
+                    else if (this.speedMode == 1) { this.swarm.setTimeScale(1.0) }
+                    else { this.swarm.setTimeScale(2.0) }
+                }
+                this.prevSpeed = sKey
+
+                // Spawn new Abeja
+                nKey: bool = this.win.isKeyDown("n") || this.gp.buttonSouth()
+                if (nKey && !this.prevSpawn && this.swarmAlive) {
+                    this.swarm.spawnBee()
+                }
+                this.prevSpawn = nKey
+
+                // Kill Enjambre -> cascades kill() to all Abejas!
+                kKey: bool = this.win.isKeyDown("k") || this.gp.select()
+                if (kKey && !this.prevKill && this.swarmAlive) {
+                    this.swarm.kill()
+                    this.swarmAlive = false
+                }
+                this.prevKill = kKey
+
+                // Respawn new Enjambre
+                rKey: bool = this.win.isKeyDown("r") || this.gp.buttonNorth()
+                if (rKey && !this.prevRespawn && !this.swarmAlive) {
+                    this.swarm = new Enjambre(15)
+                    this.swarmAlive = true
+                    this.speedMode = 1
+                    this.headerLabel.setColor(56, 189, 248)
+                }
+                this.prevRespawn = rKey
+
+                this.drawScene()
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+
+        catch (KilledException) {
+            if (this.swarmAlive) { this.swarm.kill() }
+            this.gp.kill()
+            this.kill()
+        }
+    }
+}
+
+app: SwarmDemo = new SwarmDemo()
+.= app.waitUntilKilled()
+
+catch (KilledException) {
+    app.kill()
+}

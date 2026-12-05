@@ -68,6 +68,7 @@ STRUCT      : 'struct' ;
 CONSTRUCTOR : 'constructor' ;
 INTERFACE   : 'interface' ;
 OVERRIDE    : 'override' ;
+INHERIT     : 'inherit' ;
 LOOP        : 'loop' ;
 FUTURE      : 'Future' ;
 STATE       : 'state' ;

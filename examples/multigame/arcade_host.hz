@@ -1,0 +1,171 @@
+// Project C: Dual Arcade Host
+// Imports unmodified GameA and GameB, runs BOTH in parallel inside a single window,
+// and switches live Gamepad + Keyboard input between them with SPACE!
+#meta = {appid = "com.axioma.arcade_host"}
+from Horizon.UI import Window, VirtualWindow, KeyEvent, StackLayout, Label
+from Horizon.System.Devices.Gamepad import Gamepad, VirtualGamepad, GamepadAxisEvent, GamepadButtonEvent
+from Horizon.System.Piping import SwitchOut
+from Horizon.System.IO import Console
+from Horizon.Sound.AudioOut import AudioOut, VirtualAudioOut
+from Horizon.Sound.Nodes import AudioMixer
+from game_a import GameA
+from game_b import GameB
+
+unit SlotA {
+    vWin: VirtualWindow = new VirtualWindow(800, 600)
+    vPad: VirtualGamepad = new VirtualGamepad("nsw")
+    vAudio: VirtualAudioOut = new VirtualAudioOut()
+    game: GameA
+
+    constructor(x: int32, y: int32, w: int32, h: int32, profile: string) {
+        this.vWin.setViewport(x, y, w, h)
+        this.vPad.setProfile(profile)
+        // GameA is instantiated completely unmodified — its Window, Gamepad & AudioOut auto-bind to vWin, vPad & vAudio!
+        this.game = new GameA()
+    }
+}
+
+unit SlotB {
+    vWin: VirtualWindow = new VirtualWindow(800, 600)
+    vPad: VirtualGamepad = new VirtualGamepad("nsw")
+    vAudio: VirtualAudioOut = new VirtualAudioOut()
+    game: GameB
+
+    constructor(x: int32, y: int32, w: int32, h: int32, profile: string) {
+        this.vWin.setViewport(x, y, w, h)
+        this.vPad.setProfile(profile)
+        // GameB is instantiated completely unmodified — its Window, Gamepad & AudioOut auto-bind to vWin, vPad & vAudio!
+        this.game = new GameB()
+    }
+}
+
+unit ArcadeHost {
+    win: Window = new Window("Horizon Dual Arcade Host  |  Press SPACE to switch input focus")
+    root: StackLayout = new StackLayout()
+    header: Label = new Label("ACTIVE INPUT -> [ GAME A ]   |   Press SPACE (or Select) to switch to GAME B")
+    footer: Label = new Label("Both games run live in parallel (45% viewport) via VirtualWindow + VirtualGamepad + SwitchOut")
+    gp: Gamepad
+
+    axisSwitch: SwitchOut<GamepadAxisEvent>
+    btnSwitch: SwitchOut<GamepadButtonEvent>
+    keySwitch: SwitchOut<KeyEvent>
+    mixer: AudioMixer
+    audio: AudioOut
+    slotA: SlotA
+    slotB: SlotB
+
+    activeSlot: int32 = 0
+    prevSwitch: bool = false
+
+    constructor() {
+        this.win.setBackground(10, 14, 24)
+        this.gp = new Gamepad(0)
+        prof: string = this.gp.getProfileName()
+
+        this.axisSwitch = new SwitchOut<GamepadAxisEvent>(2)
+        this.btnSwitch = new SwitchOut<GamepadButtonEvent>(2)
+        this.keySwitch = new SwitchOut<KeyEvent>(2)
+
+        this.slotA = new SlotA(24, 110, 360, 420, prof)
+        this.slotB = new SlotB(416, 110, 360, 420, prof)
+
+        // Pipe real Gamepad + Keyboard events through SwitchOut to VirtualGamepads & VirtualWindows!
+        this.gp.onAxis -> this.axisSwitch.input
+        this.axisSwitch.outputs[0] -> this.slotA.vPad.inAxis
+        this.axisSwitch.outputs[1] -> this.slotB.vPad.inAxis
+
+        this.gp.onButton -> this.btnSwitch.input
+        this.btnSwitch.outputs[0] -> this.slotA.vPad.inButton
+        this.btnSwitch.outputs[1] -> this.slotB.vPad.inButton
+
+        this.win.onKey -> this.keySwitch.input
+        this.keySwitch.outputs[0] -> this.slotA.vWin.inKey
+        this.keySwitch.outputs[1] -> this.slotB.vWin.inKey
+
+        this.audio = new AudioOut(44100, 1, 735)
+        this.mixer = new AudioMixer(0.65, 0.65, 0.0)
+        this.slotA.vAudio -> this.mixer.in0
+        this.slotB.vAudio -> this.mixer.in1
+        this.mixer -> this.audio
+
+        this.updateFocusVisuals()
+
+        this.header.setPosition(18, 28).setColor(56, 189, 248)
+        this.footer.setPosition(18, 570).setColor(186, 204, 235)
+
+        this.root.add(this.slotA.vWin)
+        this.root.add(this.slotB.vWin)
+        this.root.add(this.header)
+        this.root.add(this.footer)
+        this.win.root = this.root
+
+        Console.log($"ArcadeHost started (Gamepad profile: {prof}). Press SPACE to switch active game!")
+    }
+
+    updateFocusVisuals() {
+        if (this.activeSlot == 0) {
+            this.slotA.vWin.setBorder(56, 189, 248, 4)
+            this.slotB.vWin.setBorder(51, 65, 85, 2)
+            this.header.setColor(56, 189, 248)
+            this.header.setText("ARCADE 1 -> [ GAME A ]  |  Select / Tab: Next (B -> BOTH)")
+        } else if (this.activeSlot == 1) {
+            this.slotA.vWin.setBorder(51, 65, 85, 2)
+            this.slotB.vWin.setBorder(244, 114, 182, 4)
+            this.header.setColor(244, 114, 182)
+            this.header.setText("ARCADE 1 -> [ GAME B ]  |  Select / Tab: Next (BOTH -> A)")
+        } else {
+            this.slotA.vWin.setBorder(74, 222, 128, 4)
+            this.slotB.vWin.setBorder(74, 222, 128, 4)
+            this.header.setColor(74, 222, 128)
+            this.header.setText("ARCADE 1 -> [ BOTH: A + B ]  |  Select / Tab: Next (A)")
+        }
+    }
+
+    behavior {
+        goto running
+
+        running: {
+            loop {
+                if (this.win.isKeyDown("Escape") || this.win.isKeyDown("q")) {
+                    this.kill()
+                    return
+                }
+
+                sw: bool = this.gp.select() || this.win.isKeyDown("Tab")
+                if (sw && !this.prevSwitch) {
+                    // Release inputs on all slots before changing routing mode
+                    this.slotA.vPad.reset()
+                    this.slotA.vWin.resetKeys()
+                    this.slotB.vPad.reset()
+                    this.slotB.vWin.resetKeys()
+
+                    this.activeSlot = (this.activeSlot + 1) % 3
+                    if (this.activeSlot == 2) {
+                        this.axisSwitch.broadcastAll()
+                        this.btnSwitch.broadcastAll()
+                        this.keySwitch.broadcastAll()
+                    } else {
+                        this.axisSwitch.setChannel(this.activeSlot)
+                        this.btnSwitch.setChannel(this.activeSlot)
+                        this.keySwitch.setChannel(this.activeSlot)
+                    }
+                    this.updateFocusVisuals()
+                }
+                this.prevSwitch = sw
+
+                .= this.win.frameManager.waitNextFrame()
+            }
+        }
+
+        catch (KilledException) {
+            this.kill()
+        }
+    }
+}
+
+host: ArcadeHost = new ArcadeHost()
+.= host.waitUntilKilled()
+
+catch (KilledException) {
+    host.kill()
+}

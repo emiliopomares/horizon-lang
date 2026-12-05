@@ -1,4 +1,4 @@
-// Generated from grammar/HorizonParser.g4 by ANTLR 4.13.2
+// Generated from grammar/HorizonParser.g4 by ANTLR 4.13.1
 // jshint ignore: start
 import antlr4 from 'antlr4';
 
@@ -722,6 +722,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#AddSubExpr.
 	visitAddSubExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#GenericCallExpr.
+	visitGenericCallExpr(ctx) {
 	  return this.visitChildren(ctx);
 	}
 

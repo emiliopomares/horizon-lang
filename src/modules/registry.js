@@ -22,6 +22,7 @@ import { InfoModule } from './system/info.js';
 import { LLMModule } from './llm.js';
 import { ui3dModule } from './ui3d.js';
 import { AudioOutModule } from './system/audio.js';
+import { ExternalModuleDef } from './system/external.js';
 
 // ─── Internal store ─────────────────────────────────────────────────
 
@@ -75,6 +76,7 @@ register(InfoModule);
 register(LLMModule);
 register(ui3dModule);
 register(AudioOutModule);
+register(ExternalModuleDef);
 
 
 // ─── Public API ─────────────────────────────────────────────────────
@@ -117,7 +119,12 @@ function isCppNamespace(cppPath) {
 function resolveCppNamespace(shortName) {
     const mod = _modules.get(shortName);
     if (mod && (mod.cppRoot || mod.cppNamespace)) {
-        return mod.cppRoot || mod.cppNamespace;
+        const cppRoot = mod.cppRoot || mod.cppNamespace;
+        const nsSym = mod.symbols?.[shortName];
+        if (nsSym && nsSym.type === 'Namespace') {
+            return `${cppRoot}::${nsSym.cppName || shortName}`;
+        }
+        return cppRoot;
     }
     return null;
 }

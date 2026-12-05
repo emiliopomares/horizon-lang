@@ -111,11 +111,61 @@ function main() {
             buildWasm(args[1], wasmOutput, metaOverrides);
             break;
 
+        case 'build-hzp': {
+            const hzpOpts = parseBuildHzpArgs(args.slice(1));
+            if (!hzpOpts.filePath) {
+                console.error('Error: No input file specified.');
+                process.exit(1);
+            }
+            buildHzp(hzpOpts.filePath, {
+                outputPath: hzpOpts.outputPath,
+                resourcesDir: hzpOpts.resourcesDir,
+                mount: hzpOpts.mount,
+                metaOverrides,
+            });
+            break;
+        }
+
         default:
             console.error(`Unknown command: ${command}`);
             printUsage();
             process.exit(1);
     }
+}
+
+function parseBuildHzpArgs(restArgs) {
+    let filePath = null;
+    let outputPath = null;
+    let resourcesDir = null;
+    let mount = 'Resources/Plugindata';
+    const valueFlags = new Set(['-o', '--output', '--resources', '--mount', '--target', '--plugin', '--load-plugin', '--exclude-plugin']);
+
+    for (let i = 0; i < restArgs.length; i++) {
+        const arg = restArgs[i];
+        if (arg === '-o' || arg === '--output') {
+            outputPath = restArgs[++i] || null;
+        } else if (arg.startsWith('-o=')) {
+            outputPath = arg.slice(3);
+        } else if (arg.startsWith('--output=')) {
+            outputPath = arg.slice(9);
+        } else if (arg === '--resources') {
+            resourcesDir = restArgs[++i] || null;
+        } else if (arg.startsWith('--resources=')) {
+            resourcesDir = arg.slice(12);
+        } else if (arg === '--mount') {
+            mount = restArgs[++i] || mount;
+        } else if (arg.startsWith('--mount=')) {
+            mount = arg.slice(8) || mount;
+        } else if (valueFlags.has(arg)) {
+            i++;
+        } else if (arg.startsWith('-')) {
+            continue;
+        } else if (!filePath) {
+            filePath = arg;
+        }
+    }
+
+    return { filePath, outputPath, resourcesDir, mount };
 }
 
 function printUsage() {
@@ -125,12 +175,15 @@ function printUsage() {
 Usage:
   hzc run <file.hz|file.hzc>            Compile & run a Horizon file (or run .hzc bytecode)
   hzc build <file.hz> [-o output]       Compile to native C++ binary (default) or WASM
+  hzc build-hzp <file.hz> [options]     Compile & package a Horizon plugin (.hzp)
   hzc compile-wasm <file.hz> [-o out]   Compile to WASM bytecode (.hzc)
 
 Options:
   --target <target>                     Compilation target:
                                           - cpp (default)
                                           - wasm, bytecode
+  --resources <dir>                     Directory of resource assets for build-hzp
+  --mount <virtualPath>                 VFS mount point for build-hzp (default: Resources/Plugindata)
   --plugin <path>                       Path to dynamic plugin manifest.json
   --load-plugin <name>                  Force load a discovered plugin (even if loadByDefault is false)
   --exclude-plugin <name>               Exclude a plugin from being loaded
@@ -138,6 +191,7 @@ Options:
 Examples:
   hzc run hello.hz
   hzc build hello.hz -o hello
+  hzc build-hzp plugin.hz --resources assets -o build/plugin.hzp
   hzc build hello.hz --target wasm -o hello.hzc
   hzc compile-wasm hello.hz -o hello.hzc
 `);
@@ -181,7 +235,18 @@ function runFile(filePath, metaOverrides = {}) {
     }
 }
 
-function loadAst(filePath, loadedFiles = new Set(), statements = []) {
+const IMPORTED_DECLARATION_TYPES = new Set([
+    'ImportDeclaration',
+    'ModuleDeclaration',
+    'FunctionDeclaration',
+    'StructDeclaration',
+    'ClassDeclaration',
+    'UnitDeclaration',
+    'InterfaceDeclaration',
+    'EnumDeclaration'
+]);
+
+function loadAst(filePath, loadedFiles = new Set(), statements = [], isImported = false) {
     if (!fs.existsSync(filePath)) {
         if (fs.existsSync(filePath + '.hz')) filePath += '.hz';
         else throw new Error(`File not found: ${filePath}`);
@@ -272,22 +337,24 @@ function loadAst(filePath, loadedFiles = new Set(), statements = []) {
                                 name: imp.name,
                                 filePath: path.resolve(resolvedImpPath)
                             });
-                            loadAst(resolvedImpPath, loadedFiles, statements);
+                            loadAst(resolvedImpPath, loadedFiles, statements, true);
                             anyFound = true;
                         }
                     }
                     if (!anyFound && isDir) {
                         const modHz = path.join(importPath, 'mod.hz');
-                        if (fs.existsSync(modHz)) loadAst(modHz, loadedFiles, statements);
+                        if (fs.existsSync(modHz)) loadAst(modHz, loadedFiles, statements, true);
                     }
                 } else if (found && !isDir) {
                     stmt._hzLoadedFile = path.resolve(fs.existsSync(importPath) ? importPath : importPath + '.hz');
-                    loadAst(importPath, loadedFiles, statements);
+                    loadAst(importPath, loadedFiles, statements, true);
                 }
             }
         }
-        // Add all statements (including imports so analyzer can use them)
-        statements.push(stmt);
+        // Add declarations (omit top-level executable statements when imported as a module)
+        if (!isImported || IMPORTED_DECLARATION_TYPES.has(stmt.type)) {
+            statements.push(stmt);
+        }
     }
 
     return { type: 'Program', statements, metadata: ast.metadata, catchClauses: ast.catchClauses || [] };
@@ -325,49 +392,14 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
     const runtimePath = path.join(projectRoot, 'src', 'runtime', 'cpp');
 
     try {
-        let compiler = process.env.HZ_CXX || (isMac ? 'clang++' : 'g++');
-        let platformFlags = '';
-        let platformLibs = '-lpthread';
-
-        if (isLinux) {
-            platformFlags = '-DHORIZON_HAS_X11';
-            platformLibs = '-lX11 -lpthread';
-        } else if (isMac) {
-            const hasXQuartz = fs.existsSync('/opt/X11/include/X11/Xlib.h');
-            if (hasXQuartz) {
-                platformFlags = '-DHORIZON_HAS_X11 -I/opt/X11/include';
-                platformLibs = '-L/opt/X11/lib -lX11 -lpthread';
-            } else {
-                platformFlags = '';
-                platformLibs = '-lpthread';
-            }
-        } else if (isWin) {
-            platformFlags = '';
-            platformLibs = '-lws2_32 -lpthread';
+        const compiler = process.env.HZ_CXX || (isMac ? 'clang++' : 'g++');
+        let { platformFlags, platformLibs } = getPlatformCompileFlags();
+        if (isLinux && cppCode.includes('horizon_external.hpp')) {
+            platformFlags += ' -rdynamic';
         }
 
         console.log(`[hzc] Compiling with ${compiler}...`);
-        let includeFlags = '';
-        let linkFlags = '';
-        for (const plugin of (emitter.usedPlugins || [])) {
-            if (plugin.cpp) {
-                if (plugin.cpp.includePaths) {
-                    for (const p of plugin.cpp.includePaths) {
-                        const resolvedPath = p.replace(/{projectRoot}/g, projectRoot);
-                        includeFlags += ` -I"${resolvedPath}"`;
-                    }
-                }
-                if (plugin.cpp.linkFlags) {
-                    let resolvedLink = plugin.cpp.linkFlags.replace(/{projectRoot}/g, projectRoot);
-                    if (isWin) {
-                        resolvedLink = resolvedLink.replace(/-Wl,-rpath,(?:"[^"]*"|'[^']*'|\S+)/g, '').replace(/\s+/g, ' ').trim();
-                    }
-                    if (resolvedLink) {
-                        linkFlags += ` ${resolvedLink}`;
-                    }
-                }
-            }
-        }
+        const { includeFlags, linkFlags } = collectPluginCompilerFlags(emitter.usedPlugins, projectRoot);
 
         const extraFlags = platformFlags ? ` ${platformFlags}` : '';
         const extraLibs = platformLibs ? ` ${platformLibs}` : '';
@@ -378,6 +410,175 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
     } catch (e) {
         console.error(`[hzc] C++ compilation failed!`);
         process.exit(1);
+    }
+}
+
+function getPlatformCompileFlags() {
+    let platformFlags = '';
+    let platformLibs = '-lpthread';
+
+    if (isLinux) {
+        platformFlags = '-DHORIZON_HAS_X11';
+        platformLibs = '-lX11 -lpthread';
+    } else if (isMac) {
+        const hasXQuartz = fs.existsSync('/opt/X11/include/X11/Xlib.h');
+        if (hasXQuartz) {
+            platformFlags = '-DHORIZON_HAS_X11 -I/opt/X11/include';
+            platformLibs = '-L/opt/X11/lib -lX11 -lpthread';
+        }
+    } else if (isWin) {
+        platformFlags = '';
+        platformLibs = '-lws2_32 -lpthread';
+    }
+    return { platformFlags, platformLibs };
+}
+
+function collectPluginCompilerFlags(usedPlugins, projectRoot) {
+    let includeFlags = '';
+    let linkFlags = '';
+    for (const plugin of (usedPlugins || [])) {
+        if (!plugin.cpp) continue;
+        if (plugin.cpp.includePaths) {
+            for (const p of plugin.cpp.includePaths) {
+                const resolvedPath = p.replace(/{projectRoot}/g, projectRoot);
+                includeFlags += ` -I"${resolvedPath}"`;
+            }
+        }
+        if (plugin.cpp.linkFlags) {
+            let resolvedLink = plugin.cpp.linkFlags.replace(/{projectRoot}/g, projectRoot);
+            if (isWin) {
+                resolvedLink = resolvedLink.replace(/-Wl,-rpath,(?:"[^"]*"|'[^']*'|\S+)/g, '').replace(/\s+/g, ' ').trim();
+            }
+            if (resolvedLink) {
+                linkFlags += ` ${resolvedLink}`;
+            }
+        }
+    }
+    return { includeFlags, linkFlags };
+}
+
+function collectResourceEntries(resourcesDir) {
+    if (!resourcesDir) return [];
+    const absRoot = path.resolve(resourcesDir);
+    if (!fs.existsSync(absRoot) || !fs.statSync(absRoot).isDirectory()) {
+        console.error(`Error: Resources directory not found: ${resourcesDir}`);
+        process.exit(1);
+    }
+    const entries = [];
+    const walk = (dir) => {
+        const items = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const item of items) {
+            const fullPath = path.join(dir, item.name);
+            if (item.isDirectory()) {
+                walk(fullPath);
+            } else if (item.isFile()) {
+                const relPosix = path.relative(absRoot, fullPath).split(path.sep).join('/');
+                entries.push({ archivePath: `resources/${relPosix}`, data: fs.readFileSync(fullPath) });
+            }
+        }
+    };
+    walk(absRoot);
+    return entries;
+}
+
+function packHzpArchive(entries) {
+    const chunks = [Buffer.from('HZP1', 'ascii')];
+    const countBuf = Buffer.alloc(4);
+    countBuf.writeUInt32LE(entries.length, 0);
+    chunks.push(countBuf);
+
+    for (const entry of entries) {
+        const pathBuf = Buffer.from(entry.archivePath, 'utf8');
+        const pathLenBuf = Buffer.alloc(4);
+        pathLenBuf.writeUInt32LE(pathBuf.length, 0);
+        const dataLenBuf = Buffer.alloc(8);
+        dataLenBuf.writeBigUInt64LE(BigInt(entry.data.length), 0);
+        chunks.push(pathLenBuf, pathBuf, dataLenBuf, entry.data);
+    }
+
+    return Buffer.concat(chunks);
+}
+
+function buildHzp(filePath, { outputPath = null, resourcesDir = null, mount = 'Resources/Plugindata', metaOverrides = {} } = {}) {
+    const ast = loadAst(filePath);
+
+    const analyzer = new SemanticAnalyzer();
+    try {
+        analyzer.analyze(ast, fileToSource);
+    } catch (e) {
+        if (e.prettyPrint) console.error(e.prettyPrint());
+        else console.error('Semantic Error:', e.message);
+        process.exit(1);
+    }
+
+    const emitter = new CppEmitter(metaOverrides, { isPlugin: true });
+    const cppCode = emitter.emit(ast);
+
+    const __filename = fileURLToPath(import.meta.url);
+    const projectRoot = path.resolve(path.dirname(__filename), '..');
+    const runtimePath = path.join(projectRoot, 'src', 'runtime', 'cpp');
+
+    const ext = isWin ? '.dll' : (isMac ? '.dylib' : '.so');
+    let archName = process.arch;
+    if (isLinux) {
+        archName = process.arch === 'x64' ? 'x86_64' : (process.arch === 'arm64' ? 'aarch64' : process.arch);
+    } else if (isMac) {
+        archName = process.arch === 'x64' ? 'x86_64' : process.arch;
+    }
+    const platformId = `${process.platform}-${archName}`;
+    const platformKey = `${platformId}${ext}`;
+
+    const baseName = path.basename(filePath, path.extname(filePath));
+    const outPath = outputPath || path.join('build', `${baseName}.hzp`);
+
+    const stamp = `${process.pid}_${Date.now()}`;
+    const tmpCppPath = path.join(os.tmpdir(), `hzc_hzp_${stamp}.cpp`);
+    const tmpLibPath = path.join(os.tmpdir(), `hzc_hzp_${stamp}${ext}`);
+
+    try {
+        fs.writeFileSync(tmpCppPath, cppCode);
+
+        const compiler = process.env.HZ_CXX || (isMac ? 'clang++' : 'g++');
+        const { platformFlags, platformLibs } = getPlatformCompileFlags();
+        const sharedFlags = isMac
+            ? '-shared -fPIC -undefined dynamic_lookup'
+            : (isWin ? '-shared' : '-shared -fPIC');
+        const { includeFlags, linkFlags } = collectPluginCompilerFlags(emitter.usedPlugins, projectRoot);
+        const extraFlags = platformFlags ? ` ${platformFlags}` : '';
+        const extraLibs = platformLibs ? ` ${platformLibs}` : '';
+
+        const cmd = `${compiler} ${sharedFlags} -std=c++20 -O3 -I"${projectRoot}" -I"${runtimePath}"${includeFlags}${extraFlags} "${tmpCppPath}" -o "${tmpLibPath}"${linkFlags}${extraLibs}`;
+        console.log(`[hzc] Compiling plugin with ${compiler}...`);
+        execSync(cmd, { stdio: 'inherit' });
+
+        const units = ast.statements
+            .filter(s => s.type === 'UnitDeclaration' && (!s.genericParams || s.genericParams.length === 0))
+            .map(s => s.name);
+
+        const manifest = {
+            name: baseName,
+            version: '1.0.0',
+            mount,
+            platform: platformId,
+            units,
+        };
+
+        const resourceEntries = collectResourceEntries(resourcesDir);
+        const entries = [
+            { archivePath: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
+            { archivePath: `code/${platformKey}`, data: fs.readFileSync(tmpLibPath) },
+            ...resourceEntries,
+        ];
+
+        fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+        fs.writeFileSync(outPath, packHzpArchive(entries));
+        console.log(`[hzc] Built HZP package -> ${outPath} (${resourceEntries.length} resources)`);
+    } catch (e) {
+        console.error(`[hzc] HZP plugin build failed!`);
+        process.exit(1);
+    } finally {
+        try { if (fs.existsSync(tmpCppPath)) fs.unlinkSync(tmpCppPath); } catch (_) {}
+        try { if (fs.existsSync(tmpLibPath)) fs.unlinkSync(tmpLibPath); } catch (_) {}
     }
 }
 

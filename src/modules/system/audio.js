@@ -31,5 +31,15 @@ export const AudioOutModule = {
                 kill: { kind: 'method', signature: '() -> void', returnType: 'void' },
             },
         },
+        VirtualAudioOut: {
+            type: 'Unit',
+            cppName: 'VirtualAudioOut',
+            outlets: {
+                output: { type: '[float32]' },
+            },
+            methods: {
+                kill: { kind: 'method', signature: '() -> void', returnType: 'void' },
+            },
+        },
     },
 };
