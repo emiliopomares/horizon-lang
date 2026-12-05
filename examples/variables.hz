@@ -1,19 +1,15 @@
 // Variables and basic operations in Horizon
+from Horizon.System.IO import Console
 
-let name: string = "Horizon"
-let mut counter: int = 0
+name: string = "Horizon"
+counter: int = 0
 const PI: float = 3.14159
 
 counter = counter + 1
 counter += 10
 
-let greeting: string = "Hello, " + name
-console.log(greeting)
-console.log("Counter: " + counter)
-console.log("PI is " + PI)
+greeting: string = "Hello, " + name
+Console.log(greeting)
+Console.log("Counter: " + counter)
+Console.log("PI is " + PI)
 
-// Type inference
-let inferred = 42
-let also_inferred = "a string"
-console.log(inferred)
-console.log(also_inferred)
