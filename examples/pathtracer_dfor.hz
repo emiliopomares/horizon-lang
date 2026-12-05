@@ -610,7 +610,7 @@ unit PathTracerApp {
             }
             this.prevToggle = tog
 
-            orb: bool = this.gp.north() || this.win.isKeyDown("o")
+            orb: bool = this.gp.buttonNorth() || this.win.isKeyDown("o")
             if (orb && !this.prevOrbit) {
                 this.orbitMode = !this.orbitMode
                 this.updateCamDesc()
