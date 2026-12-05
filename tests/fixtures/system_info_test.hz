@@ -1,0 +1,20 @@
+#meta = { appid = "com.horizon.test.sysinfo" }
+from Horizon.System import Info
+from Horizon.System.IO import Console
+
+cores: int32 = Info.cpuCores()
+threads: int32 = Info.cpuThreads()
+workers: int32 = Info.parallelWorkers()
+ramTotalMB: uint64 = Info.totalMemoryMB()
+ramAvailMB: uint64 = Info.availableMemoryMB()
+osName: string = Info.osName()
+arch: string = Info.arch()
+host: string = Info.hostname()
+
+Console.log($"OS={osName} ARCH={arch} HOST={host}")
+Console.log($"CORES={cores} THREADS={threads} WORKERS={workers}")
+Console.log($"RAM_TOTAL_MB={ramTotalMB} RAM_AVAIL_MB={ramAvailMB}")
+Console.log($"SUMMARY={Info.summary()}")
+
+ok: bool = cores >= 1 && threads >= 1 && workers >= 1 && ramTotalMB > 0 && osName != "unknown" && arch != "unknown"
+Console.log($"SYSINFO_OK={ok}")

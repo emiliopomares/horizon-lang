@@ -357,6 +357,18 @@ const negativeCategories = [
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Exception type 'GhostError' is not defined/,
                 source: `do {\n    x: int32 = 1\n} catch (e: GhostError) {\n    y: int32 = 2\n}\n`
+            },
+            {
+                name: 'Core affinity on non-parallel for loop',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /Core affinity '\[\.\.\.\]' is only allowed on 'pfor' or 'parallel for' loops/,
+                source: `for [0:2] i: int32 in 0..10 {\n    x: int32 = i\n}\n`
+            },
+            {
+                name: 'Non-integer core affinity slice bound',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /Core affinity slice start must be an integer type/,
+                source: `arr: [int32] = [int32].alloc(10)\npfor ["a":2] i: int32 in 0..10 {\n    arr[i] = i\n}\n`
             }
         ]
     }
@@ -366,6 +378,10 @@ const positiveCases = [
     {
         name: 'Safe pfor writing disjoint arr[i] = i * 2',
         source: `arr: [int32] = [int32].alloc(10)\npfor i in 0..10 {\n    arr[i] = i * 2\n}\n`
+    },
+    {
+        name: 'Valid pfor with slice and list core affinity',
+        source: `arr: [int32] = [int32].alloc(10)\npfor [:] i: int32 in 0..10 {\n    arr[i] = i\n}\npfor [0:2] i: int32 in 0..10 {\n    arr[i] = i * 2\n}\npfor [0, 1] i: int32 in 0..10 {\n    arr[i] = i * 3\n}\n`
     },
     {
         name: 'Valid cfor + afterUpdate + nested aggregate coercion + valid bool precondition',

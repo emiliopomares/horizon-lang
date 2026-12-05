@@ -1807,7 +1807,7 @@ export class CppEmitter {
             }
 
             case 'IfStatement': {
-                let code = `if (${this.visit(node.test)}) {\n`;
+                let code = `if (${this._emitCondition(node.test)}) {\n`;
                 this.indentLevel++;
                 code += this.visit(node.consequent);
                 this.indentLevel--;
@@ -1835,6 +1835,10 @@ export class CppEmitter {
                 this.declaredVars = oldDeclared;
 
                 if (node.isParallel) {
+                    const aff = this._emitAffinity(node.affinity);
+                    if (aff) {
+                        return `Horizon::System::parallel_for_range<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, ${aff}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${this.indent()}})`;
+                    }
                     return `Horizon::System::parallel_for_range<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${this.indent()}})`;
                 }
                 const cmp = node.inclusive ? '<=' : '<';
@@ -1869,9 +1873,11 @@ export class CppEmitter {
                     const bodyCode = this.visit(node.body);
                     this.indentLevel--;
                     this.declaredVars = oldDeclared;
+                    const aff = this._emitAffinity(node.affinity);
+                    const affArg = aff ? `${aff}, ` : '';
                     return `{\n` +
                            `${this.indent()}    auto&& _hz_items = ${iterExpr};\n` +
-                           `${this.indent()}    Horizon::System::parallel_for_range<size_t>(0, _hz_items.size(), false, [&](size_t _hz_idx) {\n` +
+                           `${this.indent()}    Horizon::System::parallel_for_range<size_t>(0, _hz_items.size(), false, ${affArg}[&](size_t _hz_idx) {\n` +
                            `${this.indent()}        auto& ${node.id} = _hz_items[_hz_idx];\n` +
                            `${bodyCode}` +
                            `${this.indent()}    });\n` +
@@ -2022,6 +2028,8 @@ export class CppEmitter {
                         }
                     }
                     const captureStr = loopVar ? `&, ${loopVar}` : '&';
+                    const aff = this._emitAffinity(node.affinity);
+                    const affArg = aff ? `${aff}, ` : '';
                     return `{\n` +
                            `${this.indent()}    std::vector<std::function<void()>> _tasks;\n` +
                            `${this.indent()}    for (${initCode}; ${condCode}; ${updateCode}) {\n` +
@@ -2029,7 +2037,7 @@ export class CppEmitter {
                            `${bodyCode}` +
                            `${this.indent()}        });\n` +
                            `${this.indent()}    }\n` +
-                           `${this.indent()}    Horizon::System::parallel_for_range<size_t>(0, _tasks.size(), false, [&](size_t _ti) { _tasks[_ti](); });\n` +
+                           `${this.indent()}    Horizon::System::parallel_for_range<size_t>(0, _tasks.size(), false, ${affArg}[&](size_t _ti) { _tasks[_ti](); });\n` +
                            `${this.indent()}}`;
                 }
 
@@ -2080,7 +2088,7 @@ export class CppEmitter {
                     this.declaredVars = oldDeclared;
                     return code;
                 } else {
-                    let code = `while (${this.visit(node.test)}) {\n`;
+                    let code = `while (${this._emitCondition(node.test)}) {\n`;
                     this.indentLevel++;
                     code += this.visit(node.body);
                     if (node.isConcurrent) {
@@ -2115,12 +2123,12 @@ export class CppEmitter {
                 if (!label) return `/* unresolved guard-goto ${node.target} */`;
                 if (node.resolvedThreadName && node.resolvedThreadName !== this._currentThreadName) {
                     const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
-                    return `if (${this.visit(node.condition)}) { { std::lock_guard<std::mutex> _slk(${prefix}->_interrupt_ctx.mtx); ${prefix}->_requested_state_${node.resolvedThreadName} = "${label}"; } ${prefix}->_interrupt_ctx.interrupt_all(); return; }`;
+                    return `if (${this._emitCondition(node.condition)}) { { std::lock_guard<std::mutex> _slk(${prefix}->_interrupt_ctx.mtx); ${prefix}->_requested_state_${node.resolvedThreadName} = "${label}"; } ${prefix}->_interrupt_ctx.interrupt_all(); return; }`;
                 }
                 if (this._hasStateTree) {
-                    return `if (${this.visit(node.condition)}) { _transition_to(_st.s_${label}); goto _state_${label}; }`;
+                    return `if (${this._emitCondition(node.condition)}) { _transition_to(_st.s_${label}); goto _state_${label}; }`;
                 }
-                return `if (${this.visit(node.condition)}) { goto _state_${label}; }`;
+                return `if (${this._emitCondition(node.condition)}) { goto _state_${label}; }`;
             }
 
             case 'EntryDeclaration':
@@ -2418,12 +2426,34 @@ export class CppEmitter {
         return (stmts || []).some(check);
     }
 
+    _emitAffinity(affinity) {
+        if (!affinity) return null;
+        if (affinity.kind === 'slice') {
+            const s = affinity.start ? `std::optional<int64_t>(static_cast<int64_t>(${this.visit(affinity.start)}))` : 'std::nullopt';
+            const e = affinity.stop  ? `std::optional<int64_t>(static_cast<int64_t>(${this.visit(affinity.stop)}))`  : 'std::nullopt';
+            const st = affinity.step ? `std::optional<int64_t>(static_cast<int64_t>(${this.visit(affinity.step)}))` : 'std::nullopt';
+            return `Horizon::System::resolve_affinity_slice(${s}, ${e}, ${st})`;
+        }
+        if (affinity.kind === 'list') {
+            const els = (affinity.elements || []).map(el => `static_cast<int64_t>(${this.visit(el)})`).join(', ');
+            return `Horizon::System::resolve_affinity_list({${els}})`;
+        }
+        return null;
+    }
+
+    _emitCondition(expr) {
+        if (expr && expr.type === 'BinaryExpression' && expr.operator !== '/') {
+            return `${this.visit(expr.left)} ${expr.operator} ${this.visit(expr.right)}`;
+        }
+        return this.visit(expr);
+    }
+
     _emitTransitionChecks() {
         if (!this._activeTransitions || this._activeTransitions.length === 0) return '';
         let code = '';
         for (const tr of this._activeTransitions) {
             if (!tr.resolvedStateName) continue;
-            const condCode = this.visit(tr.condition);
+            const condCode = this._emitCondition(tr.condition);
             if (this._hasStateTree) {
                 code += this.indent() + `if (${condCode}) { _transition_to(_st.s_${tr.resolvedStateName}); goto _state_${tr.resolvedStateName}; }\n`;
             } else {

@@ -582,10 +582,25 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.WhileStatement(test, body, isConcurrent);
     }
 
+    visitAffinitySlice(ctx) {
+        return {
+            kind: 'slice',
+            start: ctx.sliceStart ? this.visit(ctx.sliceStart) : null,
+            stop: ctx.sliceStop ? this.visit(ctx.sliceStop) : null,
+            step: ctx.sliceStep ? this.visit(ctx.sliceStep) : null,
+        };
+    }
+
+    visitAffinityList(ctx) {
+        const elements = ctx.expression().map(e => this.visit(e));
+        return { kind: 'list', elements };
+    }
+
     visitStmtForC(ctx) {
         const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
         const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.());
         const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
+        const affinity = ctx.affinitySpec?.() ? this.visit(ctx.affinitySpec()) : null;
         let init = null, test = null, update = null;
 
         let semiCount = 0;
@@ -612,31 +627,33 @@ class ASTBuilder extends HorizonParserVisitor {
         }
 
         const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
-        return AST.ForStatement(init, test, update, body, isParallel, decorators, isConcurrent);
+        return AST.ForStatement(init, test, update, body, isParallel, decorators, isConcurrent, affinity);
     }
 
     visitStmtForRange(ctx) {
         const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
         const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.());
         const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
+        const affinity = ctx.affinitySpec?.() ? this.visit(ctx.affinitySpec()) : null;
         const id = ctx.IDENT().getText();
         const varType = ctx.type() ? this.visit(ctx.type()) : 'int32';
         const start = this.visit(ctx.rangeStart);
         const end = this.visit(ctx.rangeEnd);
         const inclusive = ctx.RANGE_INCL() != null;
         const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
-        return AST.ForRangeStatement(id, varType, start, end, inclusive, body, isParallel, decorators, isConcurrent);
+        return AST.ForRangeStatement(id, varType, start, end, inclusive, body, isParallel, decorators, isConcurrent, affinity);
     }
 
     visitStmtForIn(ctx) {
         const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
         const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.());
         const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
+        const affinity = ctx.affinitySpec?.() ? this.visit(ctx.affinitySpec()) : null;
         const id = ctx.IDENT().getText();
         const varType = ctx.type() ? this.visit(ctx.type()) : null;
         const iterable = this.visit(ctx.expression());
         const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
-        return AST.ForInStatement(id, iterable, body, isParallel, varType, decorators, isConcurrent);
+        return AST.ForInStatement(id, iterable, body, isParallel, varType, decorators, isConcurrent, affinity);
     }
 
     // ─── Parameters & Assignments ───────────────────────────────────────

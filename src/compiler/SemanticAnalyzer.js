@@ -1787,6 +1787,7 @@ class SemanticAnalyzer {
             const blockLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
             this.checkNodeBlock(node.body, { ...ctx, lexicalScope: blockLexicalScope });
         } else if (node.type === 'ForStatement') {
+            this._checkParallelAffinity(node, node.isParallelRequested, ctx);
             const forScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
             const forCtx = { ...ctx, lexicalScope: forScope };
             if (node.init) this.checkNode(node.init, forCtx);
@@ -1798,6 +1799,7 @@ class SemanticAnalyzer {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, loopVar);
             }
         } else if (node.type === 'ForRangeStatement') {
+            this._checkParallelAffinity(node, node.isParallel, ctx);
             this.checkNode(node.start, ctx);
             this.checkNode(node.end, ctx);
             if (node.varType && !this.isValidType(node.varType, ctx)) {
@@ -1814,6 +1816,7 @@ class SemanticAnalyzer {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
             }
         } else if (node.type === 'ForInStatement') {
+            this._checkParallelAffinity(node, node.isParallel, ctx);
             const iterType = this.checkNode(node.iterable, ctx) || this.resolveType(node.iterable, ctx);
             let elemType = node.varType || 'auto';
             if ((!node.varType || node.varType === 'auto') && iterType && iterType.startsWith('[') && iterType.endsWith(']')) {
@@ -2456,6 +2459,30 @@ class SemanticAnalyzer {
         if (node.type === 'MemberAccess') return this._rootIdentName(node.object);
         if (node.type === 'IndexAccess') return this._rootIdentName(node.object);
         return null;
+    }
+
+    _checkParallelAffinity(node, isParallel, ctx) {
+        if (!node.affinity) return;
+        if (!isParallel) {
+            this.error("Core affinity '[...]' is only allowed on 'pfor' or 'parallel for' loops", node, ctx);
+        }
+        const intTypes = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'int', 'size_t']);
+        const checkIntExpr = (expr, label) => {
+            if (!expr) return;
+            const t = this.checkNode(expr, ctx) || this.resolveType(expr, ctx);
+            if (t && t !== 'any' && t !== 'auto' && !intTypes.has(t)) {
+                this.error(`Core affinity ${label} must be an integer type, got '${t}'`, expr, ctx);
+            }
+        };
+        if (node.affinity.kind === 'slice') {
+            checkIntExpr(node.affinity.start, 'slice start');
+            checkIntExpr(node.affinity.stop, 'slice stop');
+            checkIntExpr(node.affinity.step, 'slice step');
+        } else if (node.affinity.kind === 'list') {
+            for (const el of (node.affinity.elements || [])) {
+                checkIntExpr(el, 'core index');
+            }
+        }
     }
 
     analyzeForIndependence(forNode, forCtx, loopVarName = null) {

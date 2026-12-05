@@ -86,6 +86,12 @@ using GC = void*;
 #ifdef __linux__
 #include <linux/videodev2.h>
 #include <ucontext.h>
+#include <pthread.h>
+#include <sched.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#include <mach/thread_policy.h>
+#include <mach/thread_act.h>
 #endif
 
 #if defined(__APPLE__) && defined(__OBJC__)
@@ -947,6 +953,136 @@ namespace Horizon {
                 if (b == 0) throw ArithmeticException("Division by zero");
             }
             return a / b;
+        }
+
+        inline uint32_t default_parallel_workers() {
+            unsigned int hw = std::thread::hardware_concurrency();
+            return hw > 0 ? hw : 4U;
+        }
+
+        inline void pin_current_thread_to_core(int32_t coreId) {
+            if (coreId < 0) return;
+#if defined(__linux__)
+            cpu_set_t cpuset;
+            CPU_ZERO(&cpuset);
+            CPU_SET(static_cast<size_t>(coreId), &cpuset);
+            ::pthread_setaffinity_np(::pthread_self(), sizeof(cpu_set_t), &cpuset);
+#elif defined(_WIN32)
+            if (coreId < 64) {
+                ::SetThreadAffinityMask(::GetCurrentThread(), static_cast<DWORD_PTR>(1ULL) << coreId);
+            }
+#elif defined(__APPLE__)
+            // Best-effort affinity tag hint on XNU (macOS does not permit strict core pinning)
+            thread_affinity_policy_data_t policy = { static_cast<integer_t>(coreId + 1) };
+            ::thread_policy_set(
+                ::pthread_mach_thread_np(::pthread_self()),
+                THREAD_AFFINITY_POLICY,
+                reinterpret_cast<thread_policy_t>(&policy),
+                THREAD_AFFINITY_POLICY_COUNT
+            );
+#else
+            (void)coreId;
+#endif
+        }
+
+        inline std::vector<int32_t> resolve_affinity_slice(
+            std::optional<int64_t> startOpt,
+            std::optional<int64_t> stopOpt,
+            std::optional<int64_t> stepOpt
+        ) {
+            int64_t n = static_cast<int64_t>(default_parallel_workers());
+            int64_t step = stepOpt.value_or(1);
+            if (step == 0) throw ValueError("Core affinity slice step cannot be 0");
+
+            int64_t start = startOpt.has_value() ? *startOpt : (step > 0 ? 0 : n - 1);
+            int64_t stop  = stopOpt.has_value()  ? *stopOpt  : (step > 0 ? n : -n - 1);
+
+            if (start < 0) start += n;
+            if (stopOpt.has_value() && stop < 0) stop += n;
+
+            if (step > 0) {
+                if (start < 0) start = 0;
+                if (start > n) start = n;
+                if (stop < 0) stop = 0;
+                if (stop > n) stop = n;
+            } else {
+                if (start < -1) start = -1;
+                if (start >= n) start = n - 1;
+                if (stop < -1) stop = -1;
+                if (stop >= n) stop = n - 1;
+            }
+
+            std::vector<int32_t> cores;
+            if (step > 0) {
+                for (int64_t i = start; i < stop; i += step) {
+                    cores.push_back(static_cast<int32_t>(i));
+                }
+            } else {
+                for (int64_t i = start; i > stop; i += step) {
+                    cores.push_back(static_cast<int32_t>(i));
+                }
+            }
+            return cores;
+        }
+
+        inline std::vector<int32_t> resolve_affinity_list(std::initializer_list<int64_t> rawCores) {
+            int64_t n = static_cast<int64_t>(default_parallel_workers());
+            std::vector<int32_t> cores;
+            cores.reserve(rawCores.size());
+            for (int64_t c : rawCores) {
+                if (c < 0) c += n;
+                if (c >= 0 && c < n) {
+                    int32_t id = static_cast<int32_t>(c);
+                    if (std::find(cores.begin(), cores.end(), id) == cores.end()) {
+                        cores.push_back(id);
+                    }
+                }
+            }
+            return cores;
+        }
+
+        template<typename IndexType, typename BodyFn>
+        inline void parallel_for_range(IndexType start, IndexType end, bool inclusive, const std::vector<int32_t>& affinityCores, BodyFn&& body) {
+            long long s = static_cast<long long>(start);
+            long long e = static_cast<long long>(end) + (inclusive ? 1LL : 0LL);
+            long long total = e - s;
+            if (total <= 0) return;
+
+            long long maxWorkers = affinityCores.empty()
+                ? 1LL
+                : static_cast<long long>(affinityCores.size());
+            long long numWorkers = std::min<long long>(total, maxWorkers);
+
+            if (numWorkers <= 1) {
+                if (affinityCores.size() == 1) {
+                    std::thread single([&]() {
+                        pin_current_thread_to_core(affinityCores[0]);
+                        for (long long i = s; i < e; ++i) body(static_cast<IndexType>(i));
+                    });
+                    single.join();
+                } else {
+                    for (long long i = s; i < e; ++i) body(static_cast<IndexType>(i));
+                }
+                return;
+            }
+
+            std::atomic<long long> nextIdx{s};
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<size_t>(numWorkers));
+            for (long long w = 0; w < numWorkers; ++w) {
+                int32_t coreId = affinityCores[static_cast<size_t>(w)];
+                workers.emplace_back([&, coreId]() {
+                    pin_current_thread_to_core(coreId);
+                    while (true) {
+                        long long idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                        if (idx >= e) break;
+                        body(static_cast<IndexType>(idx));
+                    }
+                });
+            }
+            for (auto& t : workers) {
+                if (t.joinable()) t.join();
+            }
         }
 
         template<typename IndexType, typename BodyFn>

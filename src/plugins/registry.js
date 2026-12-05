@@ -6,6 +6,7 @@
  * and the host runtime.
  */
 
+import fs from 'fs';
 import { register as registerModule } from '../modules/registry.js';
 import { registerPluginImports } from '../runtime/wasm/imports.js';
 import { createRequire } from 'module';
@@ -17,6 +18,7 @@ class PluginRegistry {
         this.plugins = [];
         this.callMappings = new Map();
         this.hostImplementations = {};
+        this._hostLoaded = new Set();
     }
 
     /**
@@ -50,10 +52,8 @@ class PluginRegistry {
             this.callMappings.set(key, val);
         }
 
-        // 4. Load the host implementation (JS bridge + FFI dylib loading)
-        const hostImpl = this._loadHostImplementation(plugin);
-        this.hostImplementations[plugin.namespace] = hostImpl;
-
+        // 4. Defer loading the WASM host bridge / FFI dylib until getHostImplementations()
+        //    is actually called (avoids loading foreign-OS .so/.dylib/.dll files during C++ builds).
         console.log(`[plugin-registry] Registered plugin: ${plugin.name} (namespace: ${plugin.namespace})`);
     }
 
@@ -65,9 +65,22 @@ class PluginRegistry {
     }
 
     /**
+     * Ensure host implementations are loaded for all registered plugins (lazy).
+     */
+    _ensureHostImplementations() {
+        for (const plugin of this.plugins) {
+            if (!this._hostLoaded.has(plugin.namespace)) {
+                this._hostLoaded.add(plugin.namespace);
+                this.hostImplementations[plugin.namespace] = this._loadHostImplementation(plugin);
+            }
+        }
+    }
+
+    /**
      * Get the host implementations for the WASM runtime importObject.
      */
     getHostImplementations(runtimeInstance) {
+        this._ensureHostImplementations();
         const result = {};
         for (const [namespace, impl] of Object.entries(this.hostImplementations)) {
             // Bind the runtimeInstance (self/NodeWasmRuntime) to the host implementation functions
@@ -245,4 +258,3 @@ class PluginRegistry {
 }
 
 export const pluginRegistry = new PluginRegistry();
-import fs from 'fs';

@@ -327,7 +327,7 @@ const WhileStatement = (test, body, isConcurrent = false) => ({
     isConcurrent
 });
 
-const ForStatement = (init, test, update, body, isParallelRequested = false, decorators = [], isConcurrent = false) => ({
+const ForStatement = (init, test, update, body, isParallelRequested = false, decorators = [], isConcurrent = false, affinity = null) => ({
     type: 'ForStatement',
     init,
     test,
@@ -336,10 +336,11 @@ const ForStatement = (init, test, update, body, isParallelRequested = false, dec
     isParallelRequested,
     decorators,
     isDataIndependent: null,
-    isConcurrent
+    isConcurrent,
+    affinity
 });
 
-const ForRangeStatement = (id, varType, start, end, inclusive, body, isParallel = false, decorators = [], isConcurrent = false) => ({
+const ForRangeStatement = (id, varType, start, end, inclusive, body, isParallel = false, decorators = [], isConcurrent = false, affinity = null) => ({
     type: 'ForRangeStatement',
     id,
     varType,
@@ -350,11 +351,12 @@ const ForRangeStatement = (id, varType, start, end, inclusive, body, isParallel 
     isParallel,
     decorators,
     isDataIndependent: null,
-    isConcurrent
+    isConcurrent,
+    affinity
 });
 
-function ForInStatement(id, iterable, body, isParallel = false, varType = null, decorators = [], isConcurrent = false) {
-    return { type: 'ForInStatement', id, varType, iterable, body, isParallel, decorators, isDataIndependent: null, isConcurrent };
+function ForInStatement(id, iterable, body, isParallel = false, varType = null, decorators = [], isConcurrent = false, affinity = null) {
+    return { type: 'ForInStatement', id, varType, iterable, body, isParallel, decorators, isDataIndependent: null, isConcurrent, affinity };
 }
 
 function NewExpression(callee, args, genericArgs = []) {
