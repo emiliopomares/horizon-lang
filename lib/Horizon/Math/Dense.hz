@@ -1,4 +1,5 @@
 from Horizon.Math import sqrt, abs
+from Horizon.Math.Config import MathBackend
 
 vecZeros(n: int32): [float64] {
     if (n < 0) {
@@ -67,11 +68,7 @@ class DenseMatrix {
         }
         this.rows = rows
         this.cols = cols
-        this.data = []
-        total: int32 = rows * cols
-        for i: int32 in 0..total {
-            this.data.append(0.0)
-        }
+        this.data = [float64].alloc(rows * cols)
     }
 
     at(r: int32, c: int32): float64 {
@@ -168,36 +165,103 @@ class DenseMatrix {
         if (v.length != this.cols) {
             throw ValueError("DenseMatrix.matvec: dimension mismatch")
         }
-        res: [float64] = []
-        for r: int32 in 0..this.rows {
-            acc: float64 = 0.0
-            offset: int32 = r * this.cols
-            for c: int32 in 0..this.cols {
-                acc += this.data[offset + c] * v[c]
+        m: int32 = this.rows
+        n: int32 = this.cols
+        aData: [float64] = this.data
+        outData: [float64] = [float64].alloc(m)
+        execMode: int32 = MathBackend.resolve(m * n, 16384, 131072)
+
+        if (execMode == MathBackend.MODE_GPU) {
+            @gpu
+            pfor r: int32 in 0..m {
+                acc: float64 = 0.0
+                offset: int32 = r * n
+                for c: int32 in 0..n {
+                    acc = acc + aData[offset + c] * v[c]
+                }
+                outData[r] = acc
             }
-            res.append(acc)
+        } else if (execMode == MathBackend.MODE_CPU_MULTI) {
+            pfor [:] r: int32 in 0..m {
+                acc: float64 = 0.0
+                offset: int32 = r * n
+                for c: int32 in 0..n {
+                    acc = acc + aData[offset + c] * v[c]
+                }
+                outData[r] = acc
+            }
+        } else {
+            for r: int32 in 0..m {
+                acc: float64 = 0.0
+                offset: int32 = r * n
+                for c: int32 in 0..n {
+                    acc = acc + aData[offset + c] * v[c]
+                }
+                outData[r] = acc
+            }
         }
-        return res
+        return outData
     }
 
     matmul(other: DenseMatrix): DenseMatrix {
         if (this.cols != other.rows) {
             throw ValueError("DenseMatrix.matmul: dimension mismatch")
         }
-        res: DenseMatrix = new DenseMatrix(this.rows, other.cols)
-        for r: int32 in 0..this.rows {
-            rowOff: int32 = r * this.cols
-            resOff: int32 = r * other.cols
-            for k: int32 in 0..this.cols {
-                aVal: float64 = this.data[rowOff + k]
+        m: int32 = this.rows
+        kDim: int32 = this.cols
+        n: int32 = other.cols
+        total: int32 = m * n
+        res: DenseMatrix = new DenseMatrix(m, n)
+        aData: [float64] = this.data
+        bData: [float64] = other.data
+        outData: [float64] = [float64].alloc(total)
+        execMode: int32 = MathBackend.resolve(m * n * kDim, 32768, 262144)
+
+        if (execMode == MathBackend.MODE_GPU) {
+            @gpu
+            pfor idx: int32 in 0..total {
+                r: int32 = idx / n
+                c: int32 = idx % n
+                rowOff: int32 = r * kDim
+                acc: float64 = 0.0
+                for p: int32 in 0..kDim {
+                    acc = acc + aData[rowOff + p] * bData[p * n + c]
+                }
+                outData[idx] = acc
+            }
+            res.data = outData
+            return res
+        }
+
+        if (execMode == MathBackend.MODE_CPU_MULTI) {
+            pfor [:] idx: int32 in 0..total {
+                r: int32 = idx / n
+                c: int32 = idx % n
+                rowOff: int32 = r * kDim
+                acc: float64 = 0.0
+                for p: int32 in 0..kDim {
+                    acc = acc + aData[rowOff + p] * bData[p * n + c]
+                }
+                outData[idx] = acc
+            }
+            res.data = outData
+            return res
+        }
+
+        for r: int32 in 0..m {
+            rowOff: int32 = r * kDim
+            resOff: int32 = r * n
+            for p: int32 in 0..kDim {
+                aVal: float64 = aData[rowOff + p]
                 if (aVal != 0.0) {
-                    bOff: int32 = k * other.cols
-                    for c: int32 in 0..other.cols {
-                        res.data[resOff + c] += aVal * other.data[bOff + c]
+                    bOff: int32 = p * n
+                    for c: int32 in 0..n {
+                        outData[resOff + c] += aVal * bData[bOff + c]
                     }
                 }
             }
         }
+        res.data = outData
         return res
     }
 

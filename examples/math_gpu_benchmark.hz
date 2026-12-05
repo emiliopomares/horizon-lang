@@ -1,0 +1,251 @@
+from Horizon.System.IO import Console
+from Horizon.System.Time import getTimestamp
+from Horizon.System import Info
+from Horizon.System.GPU import GPU
+from Horizon.Math import abs, sin, cos
+from Horizon.Math.Config import MathBackend
+from Horizon.Math.Dense import DenseMatrix
+from Horizon.Math.Sparse import SparseMatrix, laplacian2D
+from Horizon.Math.Eigen import EigenResult, lanczosSmallest
+
+maxDiffList(a: [float64], b: [float64]): float64 {
+    m: float64 = 0.0
+    n: int32 = a.length
+    for i: int32 in 0..n {
+        d: float64 = abs(a[i] - b[i])
+        if (d > m) {
+            m = d
+        }
+    }
+    return m
+}
+
+safeRatio(num: int64, den: int64): float64 {
+    d: float64 = 1.0 * den
+    if (d < 1.0) {
+        d = 1.0
+    }
+    return (1.0 * num) / d
+}
+
+runBenchmark() {
+    Console.log("=================================================================")
+    Console.log("  Horizon.Math Benchmark: 1-Core vs Multi-Core vs @gpu")
+    Console.log("=================================================================")
+    Console.log($"System  : {Info.summary()}")
+    Console.log($"Workers : {Info.parallelWorkers()} CPU cores")
+    Console.log($"GPU     : {GPU.deviceName()} (backend={GPU.backend()}, available={GPU.isAvailable()})")
+    Console.log("")
+
+    // -----------------------------------------------------------------
+    // 1. Dense Matrix Multiplication (GEMM): 384 x 384 float64
+    // -----------------------------------------------------------------
+    nDense: int32 = 384
+    Console.log($"[1/4] Dense GEMM ({nDense}x{nDense} float64, ~113M FLOPs)")
+    A: DenseMatrix = new DenseMatrix(nDense, nDense)
+    B: DenseMatrix = new DenseMatrix(nDense, nDense)
+    for r: int32 in 0..nDense {
+        for c: int32 in 0..nDense {
+            A.set(r, c, sin(1.0 * (r + 1) * 0.13 + 1.0 * (c + 1) * 0.07))
+            B.set(r, c, cos(1.0 * (r + 1) * 0.05 - 1.0 * (c + 1) * 0.11))
+        }
+    }
+
+    // Warmup GPU kernel compilation
+    MathBackend.useGpu()
+    warmC: DenseMatrix = A.matmul(B)
+
+    MathBackend.useCpuSingle()
+    t0: int64 = getTimestamp()
+    cSingle: DenseMatrix = A.matmul(B)
+    tSingleGemm: int64 = getTimestamp() - t0
+
+    MathBackend.useCpuMulti()
+    t1: int64 = getTimestamp()
+    cMulti: DenseMatrix = A.matmul(B)
+    tMultiGemm: int64 = getTimestamp() - t1
+
+    MathBackend.useGpu()
+    t2: int64 = getTimestamp()
+    cGpu: DenseMatrix = A.matmul(B)
+    tGpuGemm: int64 = getTimestamp() - t2
+
+    errMultiGemm: float64 = maxDiffList(cSingle.data, cMulti.data)
+    errGpuGemm: float64 = maxDiffList(cSingle.data, cGpu.data)
+    spMultiGemm: float64 = safeRatio(tSingleGemm, tMultiGemm)
+    spGpuGemm: float64 = safeRatio(tSingleGemm, tGpuGemm)
+    Console.log($"  CPU 1-Core     : {tSingleGemm} ms (baseline)")
+    Console.log($"  CPU Multi-Core : {tMultiGemm} ms ({spMultiGemm}x) | maxErr={errMultiGemm}")
+    Console.log($"  @gpu (OpenCL)  : {tGpuGemm} ms ({spGpuGemm}x) | maxErr={errGpuGemm}")
+    Console.log("")
+
+    // -----------------------------------------------------------------
+    // 2. Sparse SpMV (CSR): 2D Laplacian 300x300 (N=90,000, ~448k nnz)
+    // -----------------------------------------------------------------
+    gridN: int32 = 300
+    spIters: int32 = 10
+    S: SparseMatrix = laplacian2D(gridN, gridN)
+    v: [float64] = [float64].alloc(S.rows)
+    for i: int32 in 0..S.rows {
+        v[i] = sin(1.0 * (i + 1) * 0.017)
+    }
+    Console.log($"[2/4] Sparse SpMV via S.matvec(v) ({S.rows}x{S.cols}, nnz={S.nnz()}, {spIters} calls)")
+
+    // Warmup GPU SpMV kernel
+    MathBackend.useGpu()
+    warmV: [float64] = S.matvec(v)
+
+    MathBackend.useCpuSingle()
+    ts0: int64 = getTimestamp()
+    ySingle: [float64] = v
+    for it: int32 in 0..spIters {
+        ySingle = S.matvec(v)
+    }
+    tSingleSp: int64 = getTimestamp() - ts0
+
+    MathBackend.useCpuMulti()
+    ts1: int64 = getTimestamp()
+    yMulti: [float64] = v
+    for it: int32 in 0..spIters {
+        yMulti = S.matvec(v)
+    }
+    tMultiSp: int64 = getTimestamp() - ts1
+
+    MathBackend.useGpu()
+    ts2: int64 = getTimestamp()
+    yGpu: [float64] = v
+    for it: int32 in 0..spIters {
+        yGpu = S.matvec(v)
+    }
+    tGpuSp: int64 = getTimestamp() - ts2
+
+    errGpuSp: float64 = maxDiffList(ySingle, yGpu)
+    Console.log($"  CPU 1-Core     : {tSingleSp} ms")
+    Console.log($"  CPU Multi-Core : {tMultiSp} ms")
+    Console.log($"  @gpu (per-call): {tGpuSp} ms (includes Host<->VRAM copy each call) | maxErr={errGpuSp}")
+    Console.log("")
+
+    // -----------------------------------------------------------------
+    // 3. VRAM-Resident @gpu { ... } Session (20 chained SpMV passes)
+    // -----------------------------------------------------------------
+    passes: int32 = 20
+    Console.log($"[3/4] VRAM-Resident @gpu session ({S.rows}x{S.cols}, {passes} chained SpMV passes, 0 intermediate PCIe)")
+    rp: [int32] = S.rowPtr
+    ci: [int32] = S.colIdx
+    vals: [float64] = S.values
+    mRows: int32 = S.rows
+
+    curCpu: [float64] = [float64].alloc(mRows)
+    nxtCpu: [float64] = [float64].alloc(mRows)
+    curMulti: [float64] = [float64].alloc(mRows)
+    nxtMulti: [float64] = [float64].alloc(mRows)
+    curGpu: [float64] = [float64].alloc(mRows)
+    nxtGpu: [float64] = [float64].alloc(mRows)
+    for i: int32 in 0..mRows {
+        initVal: float64 = sin(1.0 * (i + 1) * 0.017) * 0.001
+        curCpu[i] = initVal
+        curMulti[i] = initVal
+        curGpu[i] = initVal
+    }
+
+    tv0: int64 = getTimestamp()
+    for step: int32 in 0..passes {
+        for r: int32 in 0..mRows {
+            acc: float64 = 0.0
+            st: int32 = rp[r]
+            en: int32 = rp[r + 1]
+            for idx: int32 in st..en {
+                acc = acc + vals[idx] * curCpu[ci[idx]]
+            }
+            nxtCpu[r] = acc * 0.2
+        }
+        for r: int32 in 0..mRows {
+            curCpu[r] = nxtCpu[r]
+        }
+    }
+    tVramSingle: int64 = getTimestamp() - tv0
+
+    tv1: int64 = getTimestamp()
+    for step: int32 in 0..passes {
+        pfor [:] r: int32 in 0..mRows {
+            acc: float64 = 0.0
+            st: int32 = rp[r]
+            en: int32 = rp[r + 1]
+            for idx: int32 in st..en {
+                acc = acc + vals[idx] * curMulti[ci[idx]]
+            }
+            nxtMulti[r] = acc * 0.2
+        }
+        pfor [:] r: int32 in 0..mRows {
+            curMulti[r] = nxtMulti[r]
+        }
+    }
+    tVramMulti: int64 = getTimestamp() - tv1
+
+    // Warmup session kernels
+    @gpu {
+        pfor r: int32 in 0..mRows {
+            acc: float64 = 0.0
+            st: int32 = rp[r]
+            en: int32 = rp[r + 1]
+            for idx: int32 in st..en {
+                acc = acc + vals[idx] * curGpu[ci[idx]]
+            }
+            nxtGpu[r] = acc * 0.2
+        }
+        pfor r: int32 in 0..mRows {
+            curGpu[r] = nxtGpu[r]
+        }
+    }
+    for i: int32 in 0..mRows {
+        curGpu[i] = sin(1.0 * (i + 1) * 0.017) * 0.001
+    }
+
+    tv2: int64 = getTimestamp()
+    @gpu {
+        for step: int32 in 0..passes {
+            pfor r: int32 in 0..mRows {
+                acc: float64 = 0.0
+                st: int32 = rp[r]
+                en: int32 = rp[r + 1]
+                for idx: int32 in st..en {
+                    acc = acc + vals[idx] * curGpu[ci[idx]]
+                }
+                nxtGpu[r] = acc * 0.2
+            }
+            pfor r: int32 in 0..mRows {
+                curGpu[r] = nxtGpu[r]
+            }
+        }
+    }
+    tVramGpu: int64 = getTimestamp() - tv2
+
+    errVram: float64 = maxDiffList(curCpu, curGpu)
+    spVramGpu: float64 = safeRatio(tVramSingle, tVramGpu)
+    Console.log($"  CPU 1-Core       : {tVramSingle} ms (baseline)")
+    Console.log($"  CPU Multi-Core   : {tVramMulti} ms")
+    Console.log($"  @gpu VRAM-Session: {tVramGpu} ms ({spVramGpu}x) | maxErr={errVram}")
+    Console.log("")
+
+    // -----------------------------------------------------------------
+    // 4. Transparent Lanczos Eigenvalues via ComputeMode.Auto
+    // -----------------------------------------------------------------
+    L2D: SparseMatrix = laplacian2D(25, 25)
+    Console.log($"[4/4] Lanczos Eigenvalues on 2D Laplacian 25x25 (N={L2D.rows}, nnz={L2D.nnz()})")
+
+    MathBackend.useCpuSingle()
+    te0: int64 = getTimestamp()
+    eSingle: EigenResult = lanczosSmallest(L2D, 3, 24)
+    tEigSingle: int64 = getTimestamp() - te0
+
+    MathBackend.useAuto()
+    te1: int64 = getTimestamp()
+    eAuto: EigenResult = lanczosSmallest(L2D, 3, 24)
+    tEigAuto: int64 = getTimestamp() - te1
+
+    Console.log($"  CpuSingle : {tEigSingle} ms | lambda0={eSingle.values[0]} lambda1={eSingle.values[1]}")
+    Console.log($"  Auto mode : {tEigAuto} ms | lambda0={eAuto.values[0]} lambda1={eAuto.values[1]}")
+    Console.log("=================================================================")
+}
+
+runBenchmark()

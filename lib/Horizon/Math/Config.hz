@@ -1,0 +1,71 @@
+from Horizon.System.GPU import GPU
+
+singleton unit MathBackend {
+    MODE_AUTO: int32 = 0
+    MODE_CPU_SINGLE: int32 = 1
+    MODE_CPU_MULTI: int32 = 2
+    MODE_GPU: int32 = 3
+
+    mode: int32 = 0
+
+    useAuto() {
+        this.mode = this.MODE_AUTO
+    }
+
+    useCpuSingle() {
+        this.mode = this.MODE_CPU_SINGLE
+    }
+
+    useCpuMulti() {
+        this.mode = this.MODE_CPU_MULTI
+    }
+
+    useGpu() {
+        this.mode = this.MODE_GPU
+    }
+
+    setMode(m: int32) {
+        this.mode = m
+    }
+
+    getMode(): int32 {
+        return this.mode
+    }
+
+    modeName(): string {
+        if (this.mode == this.MODE_CPU_SINGLE) {
+            return "CPU 1-Core"
+        }
+        if (this.mode == this.MODE_CPU_MULTI) {
+            return "CPU Multi-Core"
+        }
+        if (this.mode == this.MODE_GPU) {
+            return $"GPU ({GPU.deviceName()})"
+        }
+        return "Auto"
+    }
+
+    // Resolves the concrete execution target for a workload of size `workSize`.
+    resolve(workSize: int32, multiThreshold: int32, gpuThreshold: int32): int32 {
+        if (this.mode == this.MODE_CPU_SINGLE) {
+            return this.MODE_CPU_SINGLE
+        }
+        if (this.mode == this.MODE_CPU_MULTI) {
+            return this.MODE_CPU_MULTI
+        }
+        if (this.mode == this.MODE_GPU) {
+            if (GPU.isAvailable()) {
+                return this.MODE_GPU
+            }
+            return this.MODE_CPU_MULTI
+        }
+        // MODE_AUTO
+        if (workSize >= gpuThreshold && GPU.isAvailable()) {
+            return this.MODE_GPU
+        }
+        if (workSize >= multiThreshold) {
+            return this.MODE_CPU_MULTI
+        }
+        return this.MODE_CPU_SINGLE
+    }
+}

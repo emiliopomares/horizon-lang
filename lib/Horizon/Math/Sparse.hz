@@ -1,5 +1,6 @@
 from Horizon.Math import abs
 from Horizon.Math.Dense import DenseMatrix
+from Horizon.Math.Config import MathBackend
 
 class SparseMatrix {
     rows: int32 = 0
@@ -55,17 +56,46 @@ class SparseMatrix {
         if (v.length != this.cols) {
             throw ValueError("SparseMatrix.matvec: dimension mismatch")
         }
-        res: [float64] = []
-        for r: int32 in 0..this.rows {
-            acc: float64 = 0.0
-            start: int32 = this.rowPtr[r]
-            endIdx: int32 = this.rowPtr[r + 1]
-            for idx: int32 in start..endIdx {
-                acc += this.values[idx] * v[this.colIdx[idx]]
+        m: int32 = this.rows
+        rp: [int32] = this.rowPtr
+        ci: [int32] = this.colIdx
+        vals: [float64] = this.values
+        outData: [float64] = [float64].alloc(m)
+        execMode: int32 = MathBackend.resolve(vals.length, 8192, 65536)
+
+        if (execMode == MathBackend.MODE_GPU) {
+            @gpu
+            pfor r: int32 in 0..m {
+                acc: float64 = 0.0
+                start: int32 = rp[r]
+                endIdx: int32 = rp[r + 1]
+                for idx: int32 in start..endIdx {
+                    acc = acc + vals[idx] * v[ci[idx]]
+                }
+                outData[r] = acc
             }
-            res.append(acc)
+        } else if (execMode == MathBackend.MODE_CPU_MULTI) {
+            pfor [:] r: int32 in 0..m {
+                acc: float64 = 0.0
+                start: int32 = rp[r]
+                endIdx: int32 = rp[r + 1]
+                for idx: int32 in start..endIdx {
+                    acc = acc + vals[idx] * v[ci[idx]]
+                }
+                outData[r] = acc
+            }
+        } else {
+            for r: int32 in 0..m {
+                acc: float64 = 0.0
+                start: int32 = rp[r]
+                endIdx: int32 = rp[r + 1]
+                for idx: int32 in start..endIdx {
+                    acc = acc + vals[idx] * v[ci[idx]]
+                }
+                outData[r] = acc
+            }
         }
-        return res
+        return outData
     }
 
     toDense(): DenseMatrix {
