@@ -202,9 +202,9 @@ affinitySpec
     ;
 
 forStmt
-    : (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | CFOR) affinitySpec? LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtForC
-    | (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | CFOR) affinitySpec? IDENT (COLON type)? IN rangeStart=expression (RANGE_EXCL | RANGE_INCL) rangeEnd=expression LBRACE nl* (statement nl*)* RBRACE # StmtForRange
-    | (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | CFOR) affinitySpec? IDENT (COLON type)? IN expression LBRACE nl* (statement nl*)* RBRACE # StmtForIn
+    : (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | DFOR | CFOR) affinitySpec? LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtForC
+    | (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | DFOR | CFOR) affinitySpec? IDENT (COLON type)? IN rangeStart=expression (RANGE_EXCL | RANGE_INCL) rangeEnd=expression LBRACE nl* (statement nl*)* RBRACE # StmtForRange
+    | (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | DFOR | CFOR) affinitySpec? IDENT (COLON type)? IN expression LBRACE nl* (statement nl*)* RBRACE # StmtForIn
     ;
 
 methodDecl

@@ -37,6 +37,7 @@ export class CppEmitter {
         this.hzNamespaceAliases = new Set();
         this.usedPlugins = new Set();
         this._gpuKernelCounter = 0;
+        this._dforKernels = [];
     }
 
     _splitTopLevel(str, sepChar = ',') {
@@ -198,10 +199,15 @@ export class CppEmitter {
     emit(ast) {
         this.ast = ast;
         this._gpuKernelCounter = 0;
+        this._dforKernels = [];
         this.output = '#include "src/runtime/cpp/horizon_runtime.hpp"\n';
         const hasGpuLoop = this._hasGpuLoop(ast);
         if (hasGpuLoop) {
             this.output += '#include "horizon_gpu.hpp"\n';
+        }
+        const hasDforLoop = this._hasDforLoop(ast);
+        if (hasDforLoop) {
+            this.output += '#include "horizon_dfor.hpp"\n';
         }
         const optionalHeaders = new Set();
         for (const stmt of (ast?.statements || [])) {
@@ -224,6 +230,9 @@ export class CppEmitter {
         }
         for (const hdr of optionalHeaders) {
             if (hasGpuLoop && (hdr === 'horizon_gpu.hpp' || hdr.endsWith('/horizon_gpu.hpp'))) {
+                continue;
+            }
+            if (hasDforLoop && (hdr === 'horizon_dfor.hpp' || hdr.endsWith('/horizon_dfor.hpp'))) {
                 continue;
             }
             this.output += `#include "${hdr}"\n`;
@@ -991,7 +1000,23 @@ export class CppEmitter {
                         }
                     }
 
+                    if (this._dforKernels.length > 0) {
+                        this.output += '\n';
+                        for (const k of this._dforKernels) {
+                            this.output += k.code + '\n';
+                        }
+                    }
+
                     this.output += `\nint main(int argc, char** argv) {\n`;
+                    if (this._dforKernels.length > 0) {
+                        this.output += `    // Register dfor kernels and check worker mode\n`;
+                        for (const k of this._dforKernels) {
+                            this.output += `    Horizon::Distributed::registerKernel("${k.id}", ${k.fnName});\n`;
+                        }
+                        this.output += `    if (argc >= 2 && std::string(argv[1]) == "--hz-dfor-worker") {\n`;
+                        this.output += `        return Horizon::Distributed::runWorkerLoop(argc, argv);\n`;
+                        this.output += `    }\n`;
+                    }
                     this.output += `    Horizon::System::install_signal_handlers();\n`;
                     this.output += `    auto& dm = Horizon::System::Distributed::DiscoveryManager::get();\n`;
                     this.output += `    std::string finalAppId = "${appId}";\n`;
@@ -1037,9 +1062,28 @@ export class CppEmitter {
                     }
                     this.output += `    ${entryUnitName}* app = ((new ${entryUnitName}())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n`;
                 } else {
+                    if (this._dforKernels.length > 0) {
+                        this.output += '\n';
+                        for (const k of this._dforKernels) {
+                            this.output += k.code + '\n';
+                        }
+                    }
+                    let dforPreamble = '';
+                    if (this._dforKernels.length > 0) {
+                        dforPreamble += `    // Register dfor kernels and check worker mode\n`;
+                        for (const k of this._dforKernels) {
+                            dforPreamble += `    Horizon::Distributed::registerKernel("${k.id}", ${k.fnName});\n`;
+                        }
+                        dforPreamble += `    if (argc >= 2 && std::string(argv[1]) == "--hz-dfor-worker") {\n`;
+                        dforPreamble += `        return Horizon::Distributed::runWorkerLoop(argc, argv);\n`;
+                        dforPreamble += `    }\n`;
+                    }
                     const mainUnitDecl = node.statements.find(s => s.type === 'UnitDeclaration' && s.name === 'Main');
                     if (mainUnitDecl) {
-                        this.output += `\nint main() {\n    Horizon::System::install_signal_handlers();\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n`;
+                        const sig = this._dforKernels.length > 0 ? 'int main(int argc, char** argv)' : 'int main()';
+                        this.output += `\n${sig} {\n${dforPreamble}    Horizon::System::install_signal_handlers();\n    Main* app = ((new Main())->_start_behavior()); app->wait(); app->kill(); delete app; return 0;\n}\n`;
+                    } else if (this._dforKernels.length > 0) {
+                        this.output += `\nint main(int argc, char** argv) {\n${dforPreamble}    Horizon::System::install_signal_handlers();\n    return 0;\n}\n`;
                     } else {
                         this.output += '\nint main() { Horizon::System::install_signal_handlers(); return 0; }\n';
                     }
@@ -2014,6 +2058,65 @@ export class CppEmitter {
                         `${ind2}    ${cpuFallback};\n` +
                         `${ind2}}\n` +
                         `${ind1}}\n` +
+                        `${ind}}`;
+                }
+
+                if (node.isDistributed && node._dforMeta) {
+                    const meta = node._dforMeta;
+                    const iterVar = meta.iterVar || node.id;
+                    const kernelId = `_hz_dfor_${this._dforKernels.length}`;
+                    const fnName = `${kernelId}_fn`;
+                    const ind = this.indent();
+                    const ind1 = ind + '    ';
+                    const ind2 = ind1 + '    ';
+
+                    const unpackLines = [];
+                    const packBackLines = [];
+                    const argLines = [];
+                    let argIdx = 0;
+
+                    for (const b of meta.buffers) {
+                        const elemCpp = this.mapType(b.elemType);
+                        unpackLines.push(`    auto ${b.name} = _hz_args[${argIdx}].toList<${elemCpp}>();`);
+                        if (b.write) {
+                            packBackLines.push(`    _hz_args[${argIdx}].fromList(${b.name});`);
+                        }
+                        argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::buffer(${b.name}, ${!b.write}, ${b.write}));`);
+                        argIdx++;
+                    }
+                    for (const s of meta.scalars) {
+                        if (s.type === 'string') {
+                            unpackLines.push(`    std::string ${s.name} = _hz_args[${argIdx}].strVal;`);
+                            argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::str(${s.name}));`);
+                        } else {
+                            const cppT = this.mapType(s.type);
+                            unpackLines.push(`    ${cppT} ${s.name} = _hz_args[${argIdx}].asScalar<${cppT}>();`);
+                            argLines.push(`${ind1}_hz_dargs.push_back(Horizon::Distributed::DforArg::scalar(${s.name}));`);
+                        }
+                        argIdx++;
+                    }
+
+                    const kernelFnCode =
+                        `static void ${fnName}(int32_t _hz_s, int32_t _hz_e, std::vector<Horizon::Distributed::DforArg>& _hz_args) {\n` +
+                        (unpackLines.length ? unpackLines.join('\n') + '\n' : '') +
+                        `    Horizon::System::parallel_for_range<int32_t>(_hz_s, _hz_e, false, [&](int32_t ${iterVar}) {\n` +
+                        `${bodyCode}` +
+                        `    });\n` +
+                        (packBackLines.length ? packBackLines.join('\n') + '\n' : '') +
+                        `}\n`;
+
+                    this._dforKernels.push({ id: kernelId, fnName, code: kernelFnCode });
+
+                    return `{\n` +
+                        `${ind1}int32_t _hz_ds = static_cast<int32_t>(${startCode});\n` +
+                        `${ind1}int32_t _hz_de = static_cast<int32_t>(${endCode})${node.inclusive ? ' + 1' : ''};\n` +
+                        `${ind1}std::vector<Horizon::Distributed::DforArg> _hz_dargs;\n` +
+                        (argLines.length ? argLines.join('\n') + '\n' : '') +
+                        `${ind1}Horizon::Distributed::DforRunner::get().dispatch("${kernelId}", _hz_ds, _hz_de, std::move(_hz_dargs), [&](int32_t _hz_ls, int32_t _hz_le) {\n` +
+                        `${ind2}Horizon::System::parallel_for_range<int32_t>(_hz_ls, _hz_le, false, [&](int32_t ${iterVar}) {\n` +
+                        `${bodyCode}` +
+                        `${ind2}});\n` +
+                        `${ind1}});\n` +
                         `${ind}}`;
                 }
 
@@ -3045,6 +3148,21 @@ export class CppEmitter {
                 if (val.some(v => this._hasGpuLoop(v))) return true;
             } else if (val && typeof val === 'object' && val.type) {
                 if (this._hasGpuLoop(val)) return true;
+            }
+        }
+        return false;
+    }
+
+    _hasDforLoop(node) {
+        if (!node || typeof node !== 'object') return false;
+        if (node.isDistributed && node._dforMeta) return true;
+        for (const key of Object.keys(node)) {
+            if (key === '_sourceFile') continue;
+            const val = node[key];
+            if (Array.isArray(val)) {
+                if (val.some(v => this._hasDforLoop(v))) return true;
+            } else if (val && typeof val === 'object' && val.type) {
+                if (this._hasDforLoop(val)) return true;
             }
         }
         return false;

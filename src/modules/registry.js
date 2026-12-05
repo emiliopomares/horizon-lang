@@ -24,6 +24,7 @@ import { ui3dModule } from './ui3d.js';
 import { AudioOutModule } from './system/audio.js';
 import { ExternalModuleDef } from './system/external.js';
 import { GPUModule } from './system/gpu.js';
+import { ClusterModule } from './system/cluster.js';
 
 // ─── Internal store ─────────────────────────────────────────────────
 
@@ -79,6 +80,7 @@ register(ui3dModule);
 register(AudioOutModule);
 register(ExternalModuleDef);
 register(GPUModule);
+register(ClusterModule);
 
 
 // ─── Public API ─────────────────────────────────────────────────────

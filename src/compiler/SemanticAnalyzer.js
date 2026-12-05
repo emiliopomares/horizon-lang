@@ -1904,6 +1904,9 @@ class SemanticAnalyzer {
             if (node.isParallel) {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
             }
+            if (node.isDistributed) {
+                this._analyzeDforLoop(node, forCtx);
+            }
             if (this._hasGpuDecorator(node) || (ctx.inGpuBlock && node.isParallel)) {
                 this._analyzeGpuLoop(node, forCtx);
             }
@@ -3089,6 +3092,230 @@ class SemanticAnalyzer {
             buffers: Array.from(buffers.values()),
             scalars: Array.from(scalars.values()),
             calledGpuFns
+        };
+    }
+
+    _analyzeDforLoop(node, ctx) {
+        const DFOR_SCALAR_TYPES = new Set([
+            'int8', 'int16', 'int32', 'int64',
+            'uint8', 'uint16', 'uint32', 'uint64',
+            'float32', 'float64', 'bool', 'int', 'float', 'string'
+        ]);
+        const DFOR_BUF_ELEM_TYPES = new Set([
+            'int8', 'int16', 'int32', 'int64',
+            'uint8', 'uint16', 'uint32', 'uint64',
+            'float32', 'float64', 'bool', 'int', 'float'
+        ]);
+        const DFOR_CONSTS = new Set(['PI', 'pi', 'E', 'e']);
+
+        const iterVar = node.id || node.iterator;
+        const buffers = new Map();
+        const scalars = new Map();
+
+        const recordBuffer = (arrNode, isRead, isWrite, errNode) => {
+            const t = this.resolveType(arrNode, ctx);
+            let elemType = null;
+            if (typeof t === 'string' && t.startsWith('[') && t.endsWith(']')) {
+                elemType = t.slice(1, -1).trim();
+            }
+            if (!elemType || !DFOR_BUF_ELEM_TYPES.has(elemType)) {
+                this.error(`'dfor' buffer '${arrNode.name}' must be a flat numeric/bool list, got '${t}'`, errNode, ctx);
+                return;
+            }
+            let entry = buffers.get(arrNode.name);
+            if (!entry) {
+                entry = { name: arrNode.name, elemType, read: false, write: false };
+                buffers.set(arrNode.name, entry);
+            }
+            if (isRead) entry.read = true;
+            if (isWrite) entry.write = true;
+        };
+
+        const isNonVariableIdent = (name) => {
+            if (!name) return true;
+            if (DFOR_CONSTS.has(name)) return true;
+            if (this.functions.has(name) || this.classes.has(name) || this.units.has(name) ||
+                this.structs.has(name) || this.interfaces.has(name)) {
+                return true;
+            }
+            if (this.importedModules?.has?.(name) || this.moduleNamespaces?.has?.(name)) {
+                return true;
+            }
+            if (this._getHzNamespaceFile(name, ctx)) {
+                return true;
+            }
+            if (ModuleRegistry.getModule(name)) {
+                return true;
+            }
+            return false;
+        };
+
+        const walkBlock = (stmts, localVars) => {
+            const blockLocals = new Set(localVars);
+            for (const stmt of stmts || []) {
+                walk(stmt, blockLocals);
+            }
+        };
+
+        const walk = (n, localVars) => {
+            if (!n || typeof n !== 'object') return;
+            switch (n.type) {
+                case 'ThisExpression': {
+                    this.error("'dfor' loop cannot capture 'this'; copy needed fields into local variables first", n, ctx);
+                    return;
+                }
+                case 'VariableDeclaration': {
+                    if (n.value) walk(n.value, localVars);
+                    if (n.name) localVars.add(n.name);
+                    return;
+                }
+                case 'DestructuringDeclaration': {
+                    if (n.value) walk(n.value, localVars);
+                    for (const name of n.names || []) localVars.add(name);
+                    return;
+                }
+                case 'ForRangeStatement': {
+                    walk(n.start, localVars);
+                    walk(n.end, localVars);
+                    const innerLocals = new Set(localVars);
+                    innerLocals.add(n.id || n.iterator);
+                    walkBlock(n.body, innerLocals);
+                    return;
+                }
+                case 'ForInStatement': {
+                    walk(n.iterable, localVars);
+                    const innerLocals = new Set(localVars);
+                    innerLocals.add(n.id || n.iterator);
+                    walkBlock(n.body, innerLocals);
+                    return;
+                }
+                case 'ForStatement': {
+                    const innerLocals = new Set(localVars);
+                    if (n.init) walk(n.init, innerLocals);
+                    if (n.test) walk(n.test, innerLocals);
+                    if (n.update) walk(n.update, innerLocals);
+                    walkBlock(n.body, innerLocals);
+                    return;
+                }
+                case 'IfStatement': {
+                    walk(n.test, localVars);
+                    walkBlock(n.consequent, localVars);
+                    if (n.alternate) walkBlock(n.alternate, localVars);
+                    return;
+                }
+                case 'WhileStatement': {
+                    walk(n.test, localVars);
+                    walkBlock(n.body, localVars);
+                    return;
+                }
+                case 'BlockStatement':
+                case 'DoStatement': {
+                    walkBlock(n.body, localVars);
+                    return;
+                }
+                case 'Assignment':
+                case 'AssignmentExpression': {
+                    const target = n.target || n.left;
+                    const rhs = n.value || n.right;
+                    if (target?.type === 'IndexAccess' && target.object?.type === 'Identifier' && !localVars.has(target.object.name)) {
+                        const isCompound = Boolean(n.operator && n.operator !== '=' && n.operator !== '.=');
+                        recordBuffer(target.object, isCompound, true, target);
+                        walk(target.index, localVars);
+                    } else {
+                        walk(target, localVars);
+                    }
+                    walk(rhs, localVars);
+                    return;
+                }
+                case 'UpdateExpression': {
+                    if (n.argument?.type === 'IndexAccess' && n.argument.object?.type === 'Identifier' && !localVars.has(n.argument.object.name)) {
+                        recordBuffer(n.argument.object, true, true, n.argument);
+                        walk(n.argument.index, localVars);
+                    } else {
+                        walk(n.argument, localVars);
+                    }
+                    return;
+                }
+                case 'IndexAccess': {
+                    if (n.object?.type === 'Identifier' && !localVars.has(n.object.name)) {
+                        recordBuffer(n.object, true, false, n);
+                        walk(n.index, localVars);
+                        return;
+                    }
+                    walk(n.object, localVars);
+                    walk(n.index, localVars);
+                    return;
+                }
+                case 'FunctionCall': {
+                    if (n.callee?.type === 'MemberAccess') {
+                        walk(n.callee.object, localVars);
+                    }
+                    for (const arg of (n.args || n.arguments || [])) {
+                        walk(arg.value ?? arg, localVars);
+                    }
+                    return;
+                }
+                case 'MemberAccess': {
+                    walk(n.object, localVars);
+                    return;
+                }
+                case 'Identifier': {
+                    if (n.name === 'this') {
+                        this.error("'dfor' loop cannot capture 'this'; copy needed fields into local variables first", n, ctx);
+                        return;
+                    }
+                    if (localVars.has(n.name) || buffers.has(n.name) || isNonVariableIdent(n.name)) {
+                        return;
+                    }
+                    const t = this.resolveType(n, ctx);
+                    if (!t || t === 'function' || t === 'HzModuleNamespace') {
+                        return;
+                    }
+                    if (DFOR_SCALAR_TYPES.has(t)) {
+                        if (!scalars.has(n.name)) {
+                            scalars.set(n.name, { name: n.name, type: t });
+                        }
+                    } else if (typeof t === 'string' && t.startsWith('[') && t.endsWith(']')) {
+                        const elemType = t.slice(1, -1).trim();
+                        if (DFOR_BUF_ELEM_TYPES.has(elemType)) {
+                            recordBuffer(n, true, false, n);
+                        } else {
+                            this.error(`'dfor' buffer '${n.name}' must be a flat numeric/bool list, got '${t}'`, n, ctx);
+                        }
+                    } else {
+                        this.error(`'dfor' loop cannot capture non-serializable variable '${n.name}' of type '${t}'`, n, ctx);
+                    }
+                    return;
+                }
+                case 'IntegerLiteral':
+                case 'FloatLiteral':
+                case 'BooleanLiteral':
+                case 'StringLiteral':
+                case 'CharacterLiteral':
+                case 'NullLiteral':
+                case 'VoidLiteral':
+                case 'BreakStatement':
+                case 'ContinueStatement':
+                    return;
+                default: {
+                    for (const key of Object.keys(n)) {
+                        if (key === '_sourceFile') continue;
+                        const val = n[key];
+                        if (Array.isArray(val)) {
+                            for (const item of val) walk(item, localVars);
+                        } else if (val && typeof val === 'object' && val.type) {
+                            walk(val, localVars);
+                        }
+                    }
+                }
+            }
+        };
+
+        walkBlock(node.body, new Set([iterVar]));
+        node._dforMeta = {
+            iterVar,
+            buffers: Array.from(buffers.values()),
+            scalars: Array.from(scalars.values())
         };
     }
 

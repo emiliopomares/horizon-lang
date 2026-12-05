@@ -25,6 +25,7 @@ EXCLUSIVE   : 'exclusive' ;
 PARALLEL    : 'parallel' ;
 CONCURRENT  : 'concurrent' ;
 PFOR        : 'pfor' ;
+DFOR        : 'dfor' ;
 CFOR        : 'cfor' ;
 CWHILE      : 'cwhile' ;
 GOTO        : 'goto' ;

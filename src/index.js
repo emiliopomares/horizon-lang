@@ -26,6 +26,7 @@ import { SemanticAnalyzer } from './compiler/SemanticAnalyzer.js';
 import { runPkgCommand, resolvePackageModulePath } from './pkg/manager.js';
 import { loadPluginsFromArgs } from './plugins/loader.js';
 import { pluginRegistry } from './plugins/registry.js';
+import { startNodeDaemon } from './distributed/node_daemon.js';
 
 function main() {
     const args = process.argv.slice(2);
@@ -131,6 +132,28 @@ function main() {
             runPkgCommand(args.slice(1));
             break;
 
+        case 'node': {
+            let port = 43001;
+            let name = os.hostname();
+            const rest = args.slice(1);
+            for (let i = 0; i < rest.length; i++) {
+                const a = rest[i];
+                if (a === '--port' && i + 1 < rest.length) {
+                    const parsed = parseInt(rest[++i], 10);
+                    if (!Number.isNaN(parsed) && parsed > 0 && parsed <= 65535) port = parsed;
+                } else if (a.startsWith('--port=')) {
+                    const parsed = parseInt(a.slice(7), 10);
+                    if (!Number.isNaN(parsed) && parsed > 0 && parsed <= 65535) port = parsed;
+                } else if (a === '--name' && i + 1 < rest.length) {
+                    name = rest[++i];
+                } else if (a.startsWith('--name=')) {
+                    name = a.slice(7);
+                }
+            }
+            startNodeDaemon({ port, name });
+            break;
+        }
+
         default:
             console.error(`Unknown command: ${command}`);
             printUsage();
@@ -182,6 +205,7 @@ Usage:
   hzc build <file.hz> [-o output]       Compile to native C++ binary (default) or WASM
   hzc build-hzp <file.hz> [options]     Compile & package a Horizon plugin (.hzp)
   hzc compile-wasm <file.hz> [-o out]   Compile to WASM bytecode (.hzc)
+  hzc node [--port <N>] [--name <id>]   Start a Horizon distributed dfor LAN worker daemon
 
 Options:
   --target <target>                     Compilation target:
@@ -192,6 +216,8 @@ Options:
   --plugin <path>                       Path to dynamic plugin manifest.json
   --load-plugin <name>                  Force load a discovered plugin (even if loadByDefault is false)
   --exclude-plugin <name>               Exclude a plugin from being loaded
+  --port <port>                         TCP port for hzc node daemon (default: 43001)
+  --name <label>                        Display name for hzc node daemon (default: hostname)
 
 Examples:
   hzc run hello.hz
@@ -199,6 +225,7 @@ Examples:
   hzc build-hzp plugin.hz --resources assets -o build/plugin.hzp
   hzc build hello.hz --target wasm -o hello.hzc
   hzc compile-wasm hello.hz -o hello.hzc
+  hzc node --port 43001 --name WorkerA
 `);
 }
 

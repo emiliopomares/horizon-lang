@@ -323,6 +323,12 @@ const negativeCategories = [
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /'@gpu' function 'bad'/,
                 source: `@gpu bad(s: string): int32 {\n    return 1\n}\n`
+            },
+            {
+                name: 'dfor capturing non-serializable class instance',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /'dfor' loop cannot capture non-serializable variable/,
+                source: `class Box {\n    val: int32 = 5\n}\nb: Box = new Box()\narr: [int32] = [int32].alloc(10)\ndfor i in 0..10 {\n    arr[i] = b.val + i\n}\n`
             }
         ]
     },

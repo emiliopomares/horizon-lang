@@ -1,0 +1,47 @@
+from Horizon.System.IO import Console
+from Horizon.System.Cluster import Cluster
+from Horizon.Math import sin, cos, abs
+
+heavyWork(idx: int32, rounds: int32): float64 {
+    acc: float64 = 0.0
+    base: float64 = 1.0 * (idx + 1) * 0.001
+    for r: int32 in 0..rounds {
+        acc = acc + sin(base + 1.0 * r * 0.01) * cos(base - 1.0 * r * 0.007)
+    }
+    return acc
+}
+
+runDforTest() {
+    n: int32 = 256
+    rounds: int32 = 400
+    outDist: [float64] = [float64].alloc(n)
+    owners: [int32] = [int32].alloc(n)
+
+    Cluster.discover()
+    Cluster.setChunkSize(32)
+    Cluster.bindRowOwners(owners)
+    Console.log($"CLUSTER={Cluster.summary()}")
+
+    dfor i: int32 in 0..n {
+        outDist[i] = heavyWork(i, rounds)
+    }
+
+    ok: bool = true
+    for i: int32 in 0..n {
+        expected: float64 = heavyWork(i, rounds)
+        if (abs(outDist[i] - expected) > 0.000001) {
+            ok = false
+            break
+        }
+    }
+
+    if (ok) {
+        Console.log("DFOR_OK=true")
+    } else {
+        Console.log("DFOR_OK=false")
+    }
+    Console.log($"STATS={Cluster.lastStats()}")
+    Console.log($"NODES={Cluster.nodeCount()} REMOTES={Cluster.remoteCount()} CORES={Cluster.totalCores()} GPUS={Cluster.totalGpus()}")
+}
+
+runDforTest()
