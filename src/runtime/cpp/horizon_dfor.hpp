@@ -32,6 +32,15 @@
 #include <sys/time.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#else
+#include <io.h>
+#include <fcntl.h>
+#ifndef STDIN_FILENO
+#define STDIN_FILENO 0
+#endif
+#ifndef STDOUT_FILENO
+#define STDOUT_FILENO 1
+#endif
 #endif
 
 #ifdef __APPLE__
@@ -454,14 +463,41 @@ inline int connectTcpWithTimeout(const std::string& host, int port, int connectT
     return fd;
 }
 
+#else
+
+inline bool writeAllFd(int fd, const void* buf, size_t n) {
+    const uint8_t* p = static_cast<const uint8_t*>(buf);
+    size_t written = 0;
+    while (written < n) {
+        int chunk = static_cast<int>(std::min<size_t>(n - written, 1 << 20));
+        int r = ::_write(fd, p + written, chunk);
+        if (r <= 0) return false;
+        written += static_cast<size_t>(r);
+    }
+    return true;
+}
+
+inline bool readAllFd(int fd, void* buf, size_t n) {
+    uint8_t* p = static_cast<uint8_t*>(buf);
+    size_t got = 0;
+    while (got < n) {
+        int chunk = static_cast<int>(std::min<size_t>(n - got, 1 << 20));
+        int r = ::_read(fd, p + got, chunk);
+        if (r <= 0) return false;
+        got += static_cast<size_t>(r);
+    }
+    return true;
+}
+
 #endif // !_WIN32
 
 // ─── Worker Mode Loop (--hz-dfor-worker --stdio) ─────────────────────────────
 
 inline int runWorkerLoop(int /*argc*/, char** /*argv*/) {
 #ifdef _WIN32
-    return 1;
-#else
+    ::_setmode(STDIN_FILENO, _O_BINARY);
+    ::_setmode(STDOUT_FILENO, _O_BINARY);
+#endif
     std::vector<uint8_t> reqBody;
     std::vector<uint8_t> replyBody;
 
@@ -616,7 +652,6 @@ inline int runWorkerLoop(int /*argc*/, char** /*argv*/) {
     }
 
     return 0;
-#endif
 }
 
 // ─── RemoteNode & DforRunner ─────────────────────────────────────────────────

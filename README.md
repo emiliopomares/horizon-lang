@@ -9,13 +9,14 @@ Horizon combines the familiarity of C-family syntax with built-in support for st
 ### 🐧 Linux Setup
 
 ```bash
-# Install dependencies and bootstrap SDKs/models
+# Install dependencies and register global `hzc` / `hc` commands
 npm install
+npm link
 make setup
 
 # Transpile and compile a Horizon program to a native binary
-hc -c tests/fixtures/sprite_test.hz
-./out
+hzc build tests/fixtures/sprite_test.hz -o build/sprite_test
+./build/sprite_test
 ```
 
 ### 🍎 macOS Setup
@@ -31,6 +32,7 @@ To compile and run graphics/UI features (such as sprites and viewports) on macOS
 2. **Bootstrap the project**:
    ```bash
    npm install
+   npm link
    make setup
    ```
    *This automatically configures Python, downloads the macOS Universal2 ONNX Runtime C++ SDK, and fetches the required ML models!*
@@ -38,9 +40,32 @@ To compile and run graphics/UI features (such as sprites and viewports) on macOS
 3. **Compile & Run**:
    Ensure XQuartz is launched, then compile and run your Horizon scripts:
    ```bash
-   hc -c tests/fixtures/sprite_test.hz
-   ./out
+   hzc build tests/fixtures/sprite_test.hz -o build/sprite_test
+   ./build/sprite_test
    ```
+
+### 🪟 Windows Setup
+
+1. **Prerequisites**:
+   - **Node.js** (v18+)
+   - **C++20 compiler (`g++`)**: install **MSYS2 / MinGW-w64** (`pacman -S mingw-w64-ucrt-x86_64-gcc`) and add `C:\msys64\ucrt64\bin` to your system `PATH` (verify with `g++ --version`).
+
+2. **Install & register the `hzc` CLI**:
+   ```powershell
+   npm install
+   npm link
+   ```
+   > **Note (PowerShell):** `npm install` alone does not add `hzc` to your `PATH` — you must run `npm link` once from the repo root. If PowerShell blocks `hzc.ps1` with an execution policy error, run:
+   > ```powershell
+   > Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+   > ```
+   > Alternatively, you can always invoke Horizon directly without `npm link`:
+   > ```powershell
+   > node src/index.js node --name WinPC
+   > ```
+
+3. **Firewall (for `dfor` distributed worker)**:
+   - Allow inbound **TCP port `43001`** (and UDP `42990`) on Private networks when Windows Defender Firewall prompts for `node.exe`.
 
 ## Hello, World
 
@@ -108,7 +133,7 @@ npx jest tests/grammar/variables.test.js
 
 ## Distributed Compute Node (`dfor` LAN Service)
 
-Horizon programs using `dfor` can automatically distribute parallel loops across other machines on your local network — including **heterogeneous clusters** (`linux-x86_64`, `linux-aarch64`, `darwin-arm64`, `darwin-x86_64`).
+Horizon programs using `dfor` can automatically distribute parallel loops across other machines on your local network — including **heterogeneous clusters** (`linux-x86_64`, `linux-aarch64`, `darwin-arm64`, `darwin-x86_64`, `win32-x86_64`).
 
 ### 1. Start the Node Daemon on Worker Machines
 

@@ -127,7 +127,8 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
     const workers = new Map(); // sha256 -> WorkerHandle
 
     function getBinPath(hash) {
-        return path.join(cacheDir, `${hash}.bin`);
+        const ext = process.platform === 'win32' ? '.exe' : '.bin';
+        return path.join(cacheDir, `${hash}${ext}`);
     }
 
     function getOrSpawnWorker(hash) {
@@ -229,11 +230,19 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
 
             console.log(`[hzd] Compiling remote worker ${hash.slice(0, 12)} for ${arch}...`);
 
+            const compilerArgs = [
+                '-std=c++20', '-O3', '-DHORIZON_NO_X11',
+                `-I${runtimeCppDir}`, tmpCpp, '-o', tmpBin, '-lpthread',
+            ];
+            if (process.platform === 'win32') {
+                compilerArgs.push('-lws2_32');
+            }
+
             const ok = await new Promise((resolve) => {
                 let stderr = '';
                 const proc = spawn(
                     compiler,
-                    ['-std=c++20', '-O3', '-DHORIZON_NO_X11', `-I${runtimeCppDir}`, tmpCpp, '-o', tmpBin, '-lpthread'],
+                    compilerArgs,
                     { stdio: ['ignore', 'pipe', 'pipe'] }
                 );
                 proc.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
