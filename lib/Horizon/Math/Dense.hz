@@ -1,6 +1,6 @@
 from Horizon.Math import sqrt, abs
 
-fn vecZeros(n: int32): [float64] {
+vecZeros(n: int32): [float64] {
     if (n < 0) {
         throw ValueError("vecZeros: size must be non-negative")
     }
@@ -11,7 +11,7 @@ fn vecZeros(n: int32): [float64] {
     return res
 }
 
-fn vecDot(a: [float64], b: [float64]): float64 {
+vecDot(a: [float64], b: [float64]): float64 {
     if (a.length != b.length) {
         throw ValueError("vecDot: vector length mismatch")
     }
@@ -22,11 +22,11 @@ fn vecDot(a: [float64], b: [float64]): float64 {
     return acc
 }
 
-fn vecNorm(a: [float64]): float64 {
+vecNorm(a: [float64]): float64 {
     return sqrt(vecDot(a, a))
 }
 
-fn vecScale(a: [float64], k: float64): [float64] {
+vecScale(a: [float64], k: float64): [float64] {
     res: [float64] = []
     for i: int32 in 0..a.length {
         res.append(a[i] * k)
@@ -34,7 +34,7 @@ fn vecScale(a: [float64], k: float64): [float64] {
     return res
 }
 
-fn vecAxpy(a: float64, x: [float64], y: [float64]): [float64] {
+vecAxpy(a: float64, x: [float64], y: [float64]): [float64] {
     if (x.length != y.length) {
         throw ValueError("vecAxpy: vector length mismatch")
     }
@@ -45,7 +45,7 @@ fn vecAxpy(a: float64, x: [float64], y: [float64]): [float64] {
     return res
 }
 
-fn vecSub(a: [float64], b: [float64]): [float64] {
+vecSub(a: [float64], b: [float64]): [float64] {
     if (a.length != b.length) {
         throw ValueError("vecSub: vector length mismatch")
     }
@@ -223,11 +223,11 @@ class DenseMatrix {
     }
 }
 
-fn zeros(r: int32, c: int32): DenseMatrix {
+zeros(r: int32, c: int32): DenseMatrix {
     return new DenseMatrix(r, c)
 }
 
-fn ones(r: int32, c: int32): DenseMatrix {
+ones(r: int32, c: int32): DenseMatrix {
     m: DenseMatrix = new DenseMatrix(r, c)
     total: int32 = m.data.length
     for i: int32 in 0..total {
@@ -236,7 +236,7 @@ fn ones(r: int32, c: int32): DenseMatrix {
     return m
 }
 
-fn eye(n: int32): DenseMatrix {
+eye(n: int32): DenseMatrix {
     m: DenseMatrix = new DenseMatrix(n, n)
     for i: int32 in 0..n {
         m.data[i * n + i] = 1.0
@@ -244,7 +244,7 @@ fn eye(n: int32): DenseMatrix {
     return m
 }
 
-fn diag(v: [float64]): DenseMatrix {
+diag(v: [float64]): DenseMatrix {
     n: int32 = v.length
     m: DenseMatrix = new DenseMatrix(n, n)
     for i: int32 in 0..n {
@@ -253,7 +253,7 @@ fn diag(v: [float64]): DenseMatrix {
     return m
 }
 
-fn fromRows(rows: [[float64]]): DenseMatrix {
+fromRows(rows: [[float64]]): DenseMatrix {
     rCount: int32 = rows.length
     if (rCount == 0) {
         return new DenseMatrix(0, 0)
@@ -274,7 +274,7 @@ fn fromRows(rows: [[float64]]): DenseMatrix {
     return m
 }
 
-fn solveLinear(A: DenseMatrix, b: [float64]): [float64] {
+solveLinear(A: DenseMatrix, b: [float64]): [float64] {
     if (A.rows != A.cols) {
         throw ValueError("solveLinear: matrix A must be square")
     }

@@ -4,18 +4,18 @@ from Horizon.Math import abs
 
 // Transitive @gpu fn: helper called by another @gpu fn
 @gpu
-fn squareF32(x: float32): float32 {
+squareF32(x: float32): float32 {
     return x * x
 }
 
 @gpu
-fn polyF32(x: float32, c: float32): float32 {
+polyF32(x: float32, c: float32): float32 {
     return squareF32(x) + c
 }
 
 // @gpu fn using float64 (tests auto cl_khr_fp64 pragma detection via calledGpuFns)
 @gpu
-fn mandelIter(cr: float64, ci: float64, maxIter: int32): int32 {
+mandelIter(cr: float64, ci: float64, maxIter: int32): int32 {
     zr: float64 = 0.0
     zi: float64 = 0.0
     it: int32 = 0
@@ -32,7 +32,7 @@ fn mandelIter(cr: float64, ci: float64, maxIter: int32): int32 {
     return it
 }
 
-fn runTest() {
+runTest() {
     Console.log("BACKEND=" + GPU.backend() + " DEVICE=" + GPU.deviceName())
 
     // 1. Test @gpu fn called from CPU AND from @gpu pfor

@@ -57,7 +57,7 @@ const negativeCategories = [
                 name: 'Unclosed brace',
                 expectedKind: 'HorizonSyntaxError',
                 expectedPattern: /expecting|missing|mismatched|extraneous|<EOF>/i,
-                source: `fn broken() {\n    x: int32 = 1\n`
+                source: `broken() {\n    x: int32 = 1\n`
             },
             {
                 name: 'Missing operand in expression',
@@ -98,13 +98,13 @@ const negativeCategories = [
                 name: 'Undefined type in function parameter',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Type 'GhostType' is not defined/,
-                source: `fn f(a: GhostType) {\n    return\n}\n`
+                source: `f(a: GhostType) {\n    return\n}\n`
             },
             {
                 name: 'Undefined return type',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Type 'GhostType' is not defined/,
-                source: `fn f(): GhostType {\n    return 1\n}\n`
+                source: `f(): GhostType {\n    return 1\n}\n`
             },
             {
                 name: 'Variable redeclaration in same scope',
@@ -134,7 +134,7 @@ const negativeCategories = [
                 name: 'Return type mismatch',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Return type mismatch: cannot return 'string' from function returning 'int32'/,
-                source: `fn f(): int32 {\n    return "oops"\n}\n`
+                source: `f(): int32 {\n    return "oops"\n}\n`
             },
             {
                 name: 'Numeric list method called on non-numeric list',
@@ -151,31 +151,31 @@ const negativeCategories = [
                 name: 'Unknown named argument',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Unknown named argument 'nope'/,
-                source: `fn f(a: int32, b: int32) {\n    return\n}\nf(nope=1)\n`
+                source: `f(a: int32, b: int32) {\n    return\n}\nf(nope=1)\n`
             },
             {
                 name: 'Duplicate named/positional argument',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Duplicate argument for parameter 'a'/,
-                source: `fn f(a: int32, b: int32) {\n    return\n}\nf(1, a=2)\n`
+                source: `f(a: int32, b: int32) {\n    return\n}\nf(1, a=2)\n`
             },
             {
                 name: 'Positional argument after named argument',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Positional arguments cannot follow named arguments/,
-                source: `fn f(a: int32, b: int32) {\n    return\n}\nf(a=1, 2)\n`
+                source: `f(a: int32, b: int32) {\n    return\n}\nf(a=1, 2)\n`
             },
             {
                 name: 'Too many arguments',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Too many arguments: expected at most 2, got 4/,
-                source: `fn f(a: int32, b: int32) {\n    return\n}\nf(1, 2, 3, a=1)\n`
+                source: `f(a: int32, b: int32) {\n    return\n}\nf(1, 2, 3, a=1)\n`
             },
             {
                 name: 'Missing required argument',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Missing required argument for parameter 'a'/,
-                source: `fn f(a: int32, b: int32 = 10) {\n    return\n}\nf()\n`
+                source: `f(a: int32, b: int32 = 10) {\n    return\n}\nf()\n`
             }
         ]
     },
@@ -322,7 +322,7 @@ const negativeCategories = [
                 name: '@gpu fn with non-numeric parameter type',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /'@gpu' function 'bad'/,
-                source: `@gpu fn bad(s: string): int32 {\n    return 1\n}\n`
+                source: `@gpu bad(s: string): int32 {\n    return 1\n}\n`
             }
         ]
     },
@@ -363,13 +363,13 @@ const negativeCategories = [
                 name: 'Precondition guard not evaluating to bool',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Precondition guard '\[\.\.\.\]' must be a boolean expression/,
-                source: `fn f(x: int32) [x + 1] {\n    return\n}\n`
+                source: `f(x: int32) [x + 1] {\n    return\n}\n`
             },
             {
                 name: 'Precondition guard containing async .=',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Precondition guard '\[\.\.\.\]' cannot contain async '\.=' expressions/,
-                source: `fn helper(): Future<bool> {\n    return true\n}\nfn f() [.= helper()] {\n    return\n}\n`
+                source: `helper(): Future<bool> {\n    return true\n}\nf() [.= helper()] {\n    return\n}\n`
             }
         ]
     },
@@ -380,7 +380,7 @@ const negativeCategories = [
                 name: 'Direct .get() on a Future',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Cannot call '\.get\(\)' on a Future/,
-                source: `fn work(): Future<int32> {\n    return 42\n}\nf: Future<int32> = work()\nx: int32 = f.get()\n`
+                source: `work(): Future<int32> {\n    return 42\n}\nf: Future<int32> = work()\nx: int32 = f.get()\n`
             },
             {
                 name: 'Catching undefined exception type',
@@ -415,7 +415,7 @@ const positiveCases = [
     },
     {
         name: 'Valid cfor + afterUpdate + nested aggregate coercion + valid bool precondition',
-        source: `struct Vec2 {\n    x: float32\n    y: float32\n}\nstruct Box {\n    pos: Vec2\n    size: Vec2\n}\nfn clampPositive(x: int32): int32 [x >= 0] {\n    return x\n}\nunit Worker {\n    box: Box = { pos = { x = 1.0, y = 2.0 }, size = { 3.0, 4.0 } }\n    behavior {\n        idle: {\n            v: int32 = clampPositive(5)\n        }\n        idle.afterUpdate(s: State) {\n            cfor i in 0..3 {\n                stepVal: int32 = i + 1\n            }\n        }\n    }\n}\n`
+        source: `struct Vec2 {\n    x: float32\n    y: float32\n}\nstruct Box {\n    pos: Vec2\n    size: Vec2\n}\nclampPositive(x: int32): int32 [x >= 0] {\n    return x\n}\nunit Worker {\n    box: Box = { pos = { x = 1.0, y = 2.0 }, size = { 3.0, 4.0 } }\n    behavior {\n        idle: {\n            v: int32 = clampPositive(5)\n        }\n        idle.afterUpdate(s: State) {\n            cfor i in 0..3 {\n                stepVal: int32 = i + 1\n            }\n        }\n    }\n}\n`
     }
 ];
 

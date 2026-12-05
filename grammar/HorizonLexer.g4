@@ -4,7 +4,6 @@ lexer grammar HorizonLexer;
 LET         : 'let' ;
 CONST       : 'const' ;
 MUT         : 'mut' ;
-FN          : 'fn' ;
 RETURN      : 'return' ;
 IF          : 'if' ;
 ELSE        : 'else' ;

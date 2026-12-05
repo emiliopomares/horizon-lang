@@ -19,7 +19,7 @@ class PCAResult {
 }
 
 // Fits PCA on sample-by-feature matrix X and projects onto nComponents principal axes.
-fn pca(X: DenseMatrix, nComponents: int32): PCAResult {
+pca(X: DenseMatrix, nComponents: int32): PCAResult {
     let n: int32 = X.rows
     let d: int32 = X.cols
     if (d <= 0) {
@@ -103,7 +103,7 @@ fn pca(X: DenseMatrix, nComponents: int32): PCAResult {
 }
 
 // Centers X using model.mean and projects onto model.components.
-fn pcaTransform(X: DenseMatrix, model: PCAResult): DenseMatrix {
+pcaTransform(X: DenseMatrix, model: PCAResult): DenseMatrix {
     let n: int32 = X.rows
     let d: int32 = X.cols
     let Xc: DenseMatrix = zeros(n, d)
@@ -116,7 +116,7 @@ fn pcaTransform(X: DenseMatrix, model: PCAResult): DenseMatrix {
 }
 
 // Reconstructs data in original feature space from projected coordinates Z.
-fn pcaInverseTransform(Z: DenseMatrix, model: PCAResult): DenseMatrix {
+pcaInverseTransform(Z: DenseMatrix, model: PCAResult): DenseMatrix {
     let Xhat: DenseMatrix = Z.matmul(model.components)
     let n: int32 = Xhat.rows
     let d: int32 = Xhat.cols

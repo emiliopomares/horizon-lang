@@ -108,7 +108,7 @@ baseTypeList
     ;
 
 fnDecl
-    : (decorator nl*)* EXPORT? FN IDENT genericParams? LPAREN parameterList? RPAREN (COLON type)? (LBRACKET guard=expression RBRACKET)? blockWithCatch
+    : (decorator nl*)* EXPORT? IDENT genericParams? LPAREN parameterList? RPAREN (COLON type)? (LBRACKET guard=expression RBRACKET)? blockWithCatch
     ;
 
 // ─── Struct, Class, Unit, and Interface Declarations ────────────────

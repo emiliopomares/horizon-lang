@@ -16,11 +16,11 @@ struct ColorRGB {
     b: int32 = 255
 }
 
-fn describir(t: TrianguloRotado): string {
+describir(t: TrianguloRotado): string {
     return $"pos=({t.posicion.x},{t.posicion.y}) rot={t.rotacion}"
 }
 
-fn crearOrigen(): Vector2D {
+crearOrigen(): Vector2D {
     return { x = 1, y = 2 }
 }
 

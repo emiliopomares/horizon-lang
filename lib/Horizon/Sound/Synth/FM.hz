@@ -3,7 +3,7 @@
 
 from Horizon.Math import sin, pow, PI
 
-fn midiToFreq(note: int32): float32 {
+midiToFreq(note: int32): float32 {
     return 440.0 * pow(2.0, (note - 69.0) / 12.0)
 }
 

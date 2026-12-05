@@ -19,7 +19,7 @@ Never emit legacy/vibe-coded syntax variants when writing or refactoring `.hz` c
 | **Mutable bindings** | `count: int32 = 0` (explicit `: Type` required) | `let count = 0`, `let mut count: int32 = 0`, bare `count = 0` |
 | **Constants** | `const MAX_ITEMS: int32 = 100` | `let MAX_ITEMS = 100` |
 | **Imports** | `from Horizon.System import IO, Async` | `import math`, `import { x } from y`, unimported `console.log` |
-| **Functions** | Top-level `fn add(a: int32, b: int32 = 0): int32 { ... }`; unit methods omit `fn` | `async fn ...`, `throws` / `Result<T>` coloring |
+| **Functions** | Top-level and unit/class methods omit `fn`: `add(a: int32, b: int32 = 0): int32 { ... }` | `fn add(...)`, `async fn ...`, `throws` / `Result<T>` coloring |
 | **Async & Await** | `.= Async.delay(1.0)`, `v: int32 .= fetch()`, `(a: T1, b: T2) .= f1() && f2()`, `.= f1() \|\| f2()` | `await expr`, `await { a \n b }`, `.get()` on `Future<T>` |
 | **Structs, Classes, Units** | Value `struct Vec2` $\rightarrow$ `Vec2(1.0, 2.0)` (no `new`); Local OOP `class Node` $\rightarrow$ `new Node()` (no `behavior` or `+` RPC); Distributed/reactive `unit Server` $\rightarrow$ `new Server()` (`behavior` optional; passive server units spawn 0 threads and use `.= server.waitUntilKilled()`) | `new Vec2(...)`, `Node()` or `Server()` without `new`, putting `behavior` or `+method` in a `class`, fake `behavior { loop { delay } }` on passive servers |
 | **Singletons** | `singleton unit AudioBus { ... }` | Implicit singleton via constructor-less `unit` |

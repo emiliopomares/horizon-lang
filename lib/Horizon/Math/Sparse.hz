@@ -81,7 +81,7 @@ class SparseMatrix {
     }
 }
 
-fn _sparseSiftDown(colsArr: [int32], valsArr: [float64], base: int32, heapSize: int32, rootInit: int32) {
+_sparseSiftDown(colsArr: [int32], valsArr: [float64], base: int32, heapSize: int32, rootInit: int32) {
     root: int32 = rootInit
     while (true) {
         left: int32 = 2 * root + 1
@@ -109,7 +109,7 @@ fn _sparseSiftDown(colsArr: [int32], valsArr: [float64], base: int32, heapSize: 
     }
 }
 
-fn _sparseSortRow(colsArr: [int32], valsArr: [float64], start: int32, endIdx: int32) {
+_sparseSortRow(colsArr: [int32], valsArr: [float64], start: int32, endIdx: int32) {
     len: int32 = endIdx - start
     if (len <= 1) {
         return
@@ -236,7 +236,7 @@ class SparseBuilder {
     }
 }
 
-fn fromDense(m: DenseMatrix, tol: float64 = 0.000000000001): SparseMatrix {
+fromDense(m: DenseMatrix, tol: float64 = 0.000000000001): SparseMatrix {
     res: SparseMatrix = new SparseMatrix(m.rows, m.cols)
     res.rowPtr[0] = 0
     for r: int32 in 0..m.rows {
@@ -253,7 +253,7 @@ fn fromDense(m: DenseMatrix, tol: float64 = 0.000000000001): SparseMatrix {
     return res
 }
 
-fn laplacian1D(n: int32): SparseMatrix {
+laplacian1D(n: int32): SparseMatrix {
     if (n < 0) {
         throw ValueError("laplacian1D: n must be non-negative")
     }
@@ -275,7 +275,7 @@ fn laplacian1D(n: int32): SparseMatrix {
     return res
 }
 
-fn laplacian2D(nx: int32, ny: int32): SparseMatrix {
+laplacian2D(nx: int32, ny: int32): SparseMatrix {
     if (nx < 0 || ny < 0) {
         throw ValueError("laplacian2D: grid dimensions must be non-negative")
     }

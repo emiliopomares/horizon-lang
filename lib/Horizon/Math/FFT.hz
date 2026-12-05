@@ -38,7 +38,7 @@ class FFTResult {
 }
 
 // Returns the smallest power of 2 greater than or equal to n (minimum 1).
-fn nextPow2(n: int32): int32 {
+nextPow2(n: int32): int32 {
     if (n <= 1) {
         return 1
     }
@@ -50,7 +50,7 @@ fn nextPow2(n: int32): int32 {
 }
 
 // Generates a Hann window of length n.
-fn hannWindow(n: int32): [float64] {
+hannWindow(n: int32): [float64] {
     if (n <= 0) {
         return [float64].alloc(0)
     }
@@ -68,7 +68,7 @@ fn hannWindow(n: int32): [float64] {
 }
 
 // Iterative Cooley-Tukey Radix-2 FFT / inverse FFT core.
-fn _fftCore(reIn: [float64], imIn: [float64], inverse: bool): FFTResult {
+_fftCore(reIn: [float64], imIn: [float64], inverse: bool): FFTResult {
     let inLen: int32 = reIn.length
     let imLen: int32 = imIn.length
     let N: int32 = nextPow2(inLen)
@@ -151,17 +151,17 @@ fn _fftCore(reIn: [float64], imIn: [float64], inverse: bool): FFTResult {
 }
 
 // Forward complex FFT (zero-padded to next power of 2).
-fn fft(re: [float64], im: [float64]): FFTResult {
+fft(re: [float64], im: [float64]): FFTResult {
     return _fftCore(re, im, false)
 }
 
 // Forward FFT on a real-valued signal.
-fn rfft(signal: [float64]): FFTResult {
+rfft(signal: [float64]): FFTResult {
     let im: [float64] = [float64].alloc(signal.length)
     return _fftCore(signal, im, false)
 }
 
 // Inverse FFT from a frequency-domain FFTResult.
-fn ifft(spec: FFTResult): FFTResult {
+ifft(spec: FFTResult): FFTResult {
     return _fftCore(spec.re, spec.im, true)
 }

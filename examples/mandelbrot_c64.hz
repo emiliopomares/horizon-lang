@@ -10,7 +10,7 @@ from Horizon.System.Devices.Gamepad import Gamepad
 
 // Shared CPU + GPU device function used by all 5 render modes
 @gpu
-fn mandelIter(cr: float64, ci: float64, limit: int32): int32 {
+mandelIter(cr: float64, ci: float64, limit: int32): int32 {
     zr: float64 = 0.0
     zi: float64 = 0.0
     iter: int32 = 0

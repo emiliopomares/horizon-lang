@@ -1,20 +1,20 @@
 from Horizon.System import IO, Async
 
 // Synchronous top-level fn with default & named arguments
-fn clampVal(v: int32, lo: int32 = 0, hi: int32 = 100): int32 {
+clampVal(v: int32, lo: int32 = 0, hi: int32 = 100): int32 {
     if (v < lo) { return lo }
     if (v > hi) { return hi }
     return v
 }
 
 // Compiler-deduced async fn (no 'async' keyword needed!)
-fn delayedMultiply(a: int32, b: int32): int32 {
+delayedMultiply(a: int32, b: int32): int32 {
     .= Async.delay(0.05)
     return a * b
 }
 
 // Transitive async deduction (calls delayedMultiply)
-fn computeTotal(x: int32): int32 {
+computeTotal(x: int32): int32 {
     part: int32 .= delayedMultiply(x, 10)
     return part + 2
 }

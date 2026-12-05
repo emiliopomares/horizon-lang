@@ -9,7 +9,7 @@ const WIDTH: int32 = 800
 const HEIGHT: int32 = 600
 const MAX_ITER: int32 = 500
 
-fn computeMandelbrotIter(cx: float64, cy: float64): int32 {
+computeMandelbrotIter(cx: float64, cy: float64): int32 {
     zx: float64 = 0.0
     zy: float64 = 0.0
     iter: int32 = 0
@@ -22,7 +22,7 @@ fn computeMandelbrotIter(cx: float64, cy: float64): int32 {
     return iter
 }
 
-fn renderRow(canvas: FrameBufferCanvas, y: int32) {
+renderRow(canvas: FrameBufferCanvas, y: int32) {
     cy: float64 = -1.2 + (2.4 * y) / HEIGHT
     for x: int32 in 0..WIDTH {
         cx: float64 = -2.2 + (3.2 * x) / WIDTH

@@ -1,10 +1,10 @@
 from Horizon.System import IO
 
-fn esPar(x: int32): bool {
+esPar(x: int32): bool {
     return x % 2 == 0
 }
 
-fn cuadrado(x: int32): int32 {
+cuadrado(x: int32): int32 {
     return x * x
 }
 

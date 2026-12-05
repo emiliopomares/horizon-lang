@@ -14,7 +14,7 @@ export class SVDResult {
     }
 }
 
-fn _cgs2(vec: [float64], basis: [[float64]], dim: int32): [float64] {
+_cgs2(vec: [float64], basis: [[float64]], dim: int32): [float64] {
     let mut w: [float64] = vec
     let count: int32 = basis.length
     for passIdx: int32 in 0..2 {
@@ -28,7 +28,7 @@ fn _cgs2(vec: [float64], basis: [[float64]], dim: int32): [float64] {
     return w
 }
 
-fn _orthonormalCompletion(basis: [[float64]], dim: int32): [float64] {
+_orthonormalCompletion(basis: [[float64]], dim: int32): [float64] {
     let mut bestVec: [float64] = [float64].alloc(dim)
     let mut bestNorm: float64 = -1.0
 
@@ -54,7 +54,7 @@ fn _orthonormalCompletion(basis: [[float64]], dim: int32): [float64] {
     return bestVec
 }
 
-fn _finishSingularVector(vec: [float64], basis: [[float64]], dim: int32, tol: float64): [float64] {
+_finishSingularVector(vec: [float64], basis: [[float64]], dim: int32, tol: float64): [float64] {
     let mut w: [float64] = _cgs2(vec, basis, dim)
     let wNorm: float64 = vecNorm(w)
     if (wNorm > tol) {
@@ -66,7 +66,7 @@ fn _finishSingularVector(vec: [float64], basis: [[float64]], dim: int32, tol: fl
     return _orthonormalCompletion(basis, dim)
 }
 
-export fn svd(A: DenseMatrix): SVDResult {
+export svd(A: DenseMatrix): SVDResult {
     let m: int32 = A.rows
     let n: int32 = A.cols
     if (m <= 0 || n <= 0) {
@@ -164,7 +164,7 @@ export fn svd(A: DenseMatrix): SVDResult {
     return new SVDResult(U, S, Vt)
 }
 
-export fn svdReconstruct(res: SVDResult, rank: int32 = 0): DenseMatrix {
+export svdReconstruct(res: SVDResult, rank: int32 = 0): DenseMatrix {
     let m: int32 = res.U.rows
     let n: int32 = res.Vt.cols
     let sLen: int32 = res.S.length

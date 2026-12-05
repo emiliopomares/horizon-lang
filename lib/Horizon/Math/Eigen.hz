@@ -16,7 +16,7 @@ export class EigenResult {
     }
 }
 
-export fn jacobiEigen(A: DenseMatrix, maxIter: int32 = 200, tol: float64 = 0.0000000001): EigenResult {
+export jacobiEigen(A: DenseMatrix, maxIter: int32 = 200, tol: float64 = 0.0000000001): EigenResult {
     let n: int32 = A.rows
     if (n <= 0) {
         return new EigenResult([], [])
@@ -132,7 +132,7 @@ export fn jacobiEigen(A: DenseMatrix, maxIter: int32 = 200, tol: float64 = 0.000
     return new EigenResult(vals, vecs)
 }
 
-export fn rayleighResidual(A: SparseMatrix, lambda: float64, v: [float64]): float64 {
+export rayleighResidual(A: SparseMatrix, lambda: float64, v: [float64]): float64 {
     let av: [float64] = A.matvec(v)
     let n: int32 = v.length
     let mut sumSq: float64 = 0.0
@@ -143,7 +143,7 @@ export fn rayleighResidual(A: SparseMatrix, lambda: float64, v: [float64]): floa
     return sqrt(sumSq)
 }
 
-fn _lanczosThickRestart(A: SparseMatrix, k: int32, krylovDim: int32, wantLargest: bool, maxRestarts: int32 = 30, tol: float64 = 0.000000001): EigenResult {
+_lanczosThickRestart(A: SparseMatrix, k: int32, krylovDim: int32, wantLargest: bool, maxRestarts: int32 = 30, tol: float64 = 0.000000001): EigenResult {
     let n: int32 = A.rows
     if (n <= 0 || k <= 0) {
         return new EigenResult([], [])
@@ -336,14 +336,14 @@ fn _lanczosThickRestart(A: SparseMatrix, k: int32, krylovDim: int32, wantLargest
     return new EigenResult(bestVals, bestVecs)
 }
 
-export fn lanczosSmallest(A: SparseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
+export lanczosSmallest(A: SparseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
     return _lanczosThickRestart(A, k, krylovDim, false)
 }
 
-export fn lanczosLargest(A: SparseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
+export lanczosLargest(A: SparseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
     return _lanczosThickRestart(A, k, krylovDim, true)
 }
 
-export fn lanczosSmallestDense(A: DenseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
+export lanczosSmallestDense(A: DenseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
     return lanczosSmallest(fromDense(A), k, krylovDim)
 }

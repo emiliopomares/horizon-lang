@@ -1,10 +1,10 @@
 from Horizon.System import IO
 
-fn checkUnder20(x: int32): string [x < 20] {
+checkUnder20(x: int32): string [x < 20] {
     return $"ok:{x}"
 }
 
-fn clampPercent(p: int32): int32 [p >= 0 && p <= 100] {
+clampPercent(p: int32): int32 [p >= 0 && p <= 100] {
     return p
 }
 
