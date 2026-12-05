@@ -310,7 +310,7 @@ unit RenderSpinner {
                     dots = "..."
                 }
                 elapsedSec: int64 = (getTimestamp() - this.startMs) / 1000
-                this.lbl.setText($"{this.prefix} {dots}  ({elapsedSec}s)")
+                this.lbl.setText($"{this.prefix} ({elapsedSec}s) {dots}")
                 this.step = (this.step + 1) % 3
             }
             .= Async.delay(0.35)
