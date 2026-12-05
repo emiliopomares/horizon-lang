@@ -40,3 +40,4 @@ broadcast_server
 faiss_db/
 logs/
 tmp/
+.horizon/

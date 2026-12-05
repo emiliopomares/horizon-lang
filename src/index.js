@@ -23,6 +23,7 @@ import { WasmEmitter } from './targets/wasm/WasmEmitter.js';
 import { NodeWasmRuntime } from './runtime/wasm/node_runtime.js';
 import { preprocess } from './compiler/preprocessor.js';
 import { SemanticAnalyzer } from './compiler/SemanticAnalyzer.js';
+import { runPkgCommand, resolvePackageModulePath } from './pkg/manager.js';
 import { loadPluginsFromArgs } from './plugins/loader.js';
 import { pluginRegistry } from './plugins/registry.js';
 
@@ -125,6 +126,10 @@ function main() {
             });
             break;
         }
+
+        case 'pkg':
+            runPkgCommand(args.slice(1));
+            break;
 
         default:
             console.error(`Unknown command: ${command}`);
@@ -312,6 +317,16 @@ function loadAst(filePath, loadedFiles = new Set(), statements = [], isImported 
                 const __filename = fileURLToPath(import.meta.url);
                 const projectRoot = path.resolve(path.dirname(__filename), '..');
 
+                // 2. Check installed project packages (.horizon/packages/)
+                if (!found) {
+                    const pkgPath = resolvePackageModulePath(baseDir, modNameStr);
+                    if (pkgPath) {
+                        importPath = pkgPath;
+                        found = true;
+                    }
+                }
+
+                // 3. Fallback to stdlib (lib/)
                 if (!found) {
                     const libRelativePath = modNameStr.replace(/\./g, '/');
                     importPath = path.join(projectRoot, 'lib', libRelativePath);
@@ -328,7 +343,8 @@ function loadAst(filePath, loadedFiles = new Set(), statements = [], isImported 
                     const libRelativePath = modNameStr.replace(/\./g, '/');
                     let anyFound = false;
                     for (const imp of stmt.imports) {
-                        const impPath = path.join(projectRoot, 'lib', libRelativePath, imp.name);
+                        const pkgImp = resolvePackageModulePath(baseDir, `${modNameStr}.${imp.name}`);
+                        const impPath = pkgImp || path.join(projectRoot, 'lib', libRelativePath, imp.name);
                         const resolvedImpPath = fs.existsSync(impPath) ? impPath : (fs.existsSync(impPath + '.hz') ? impPath + '.hz' : null);
                         if (resolvedImpPath && !fs.lstatSync(resolvedImpPath).isDirectory()) {
                             stmt._hzNamespaceImports = stmt._hzNamespaceImports || [];
