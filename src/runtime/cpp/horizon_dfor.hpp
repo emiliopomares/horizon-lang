@@ -713,13 +713,14 @@ public:
             }
         }
 
-        // 2) UDP multicast discovery on 239.255.42.99:42990
+        // 2) UDP multicast + broadcast discovery on port 42990
 #ifndef _WIN32
         {
             int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
             if (sock >= 0) {
                 int reuse = 1;
                 ::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+                ::setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &reuse, sizeof(reuse));
 #ifdef SO_REUSEPORT
                 ::setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
 #endif

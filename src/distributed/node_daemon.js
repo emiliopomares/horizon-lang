@@ -335,7 +335,29 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
         });
     });
 
-    // ─── UDP Multicast Announcer ─────────────────────────────────────────────
+    // ─── UDP Multicast + Broadcast Announcer (macOS / Linux / WiFi friendly) ─
+    function getLanTargets() {
+        const ifaces = os.networkInterfaces();
+        const ips = [];
+        const broadcasts = new Set(['255.255.255.255']);
+        for (const entries of Object.values(ifaces)) {
+            if (!entries) continue;
+            for (const info of entries) {
+                if (info.family !== 'IPv4' || info.internal) continue;
+                ips.push(info.address);
+                if (info.netmask) {
+                    const ipParts = info.address.split('.').map(Number);
+                    const maskParts = info.netmask.split('.').map(Number);
+                    if (ipParts.length === 4 && maskParts.length === 4) {
+                        const bcast = ipParts.map((p, i) => (p | (~maskParts[i] & 255))).join('.');
+                        broadcasts.add(bcast);
+                    }
+                }
+            }
+        }
+        return { ips, broadcasts: Array.from(broadcasts) };
+    }
+
     const udpSocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
     const announcement = Buffer.from(JSON.stringify({
         magic: 'HZN1',
@@ -353,19 +375,35 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
 
     udpSocket.bind(0, () => {
         try {
+            udpSocket.setBroadcast(true);
             udpSocket.setMulticastTTL(1);
             udpSocket.setMulticastLoopback(true);
         } catch (_) {}
 
         const sendBeacon = () => {
+            const { ips, broadcasts } = getLanTargets();
+            // 1) Multicast on default interface (works for localhost + default LAN)
             udpSocket.send(announcement, 0, announcement.length, MULTICAST_PORT, MULTICAST_ADDR, () => {});
+            // 2) Multicast explicitly on each LAN IPv4 interface (fixes macOS utun/lo0 default)
+            for (const ip of ips) {
+                try {
+                    udpSocket.setMulticastInterface(ip);
+                    udpSocket.send(announcement, 0, announcement.length, MULTICAST_PORT, MULTICAST_ADDR, () => {});
+                } catch (_) {}
+            }
+            // 3) Subnet + global UDP broadcast (traverses WiFi routers that drop multicast)
+            for (const bcast of broadcasts) {
+                udpSocket.send(announcement, 0, announcement.length, MULTICAST_PORT, bcast, () => {});
+            }
         };
         sendBeacon();
         announceTimer = setInterval(sendBeacon, 400);
     });
 
     tcpServer.listen(port, '0.0.0.0', () => {
-        console.log(`[hzd] Node "${name}" listening on tcp://0.0.0.0:${port} (${arch}, ${cores} cores, multicast ${MULTICAST_ADDR}:${MULTICAST_PORT})`);
+        const { ips } = getLanTargets();
+        const ipHint = ips.length > 0 ? ips.join(', ') : '0.0.0.0';
+        console.log(`[hzd] Node "${name}" listening on tcp://${ipHint}:${port} (${arch}, ${cores} cores, discovery udp:${MULTICAST_PORT})`);
     });
 
     const shutdown = () => {
