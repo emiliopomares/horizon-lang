@@ -83,14 +83,16 @@ unit SpinGlassPTApp {
     spinner: SimSpinner
     gp: Gamepad
 
-    // 3D EA ±J lattice & PT parameters
-    L: int32 = 6                 // 6x6x6 = 216 spins per replica
-    N: int32 = 216
-    R: int32 = 16                // 16 PT temperatures spanning Tc ~ 1.102
-    numSamples: int32 = 256      // 256 independent disorder realizations
-    thermSweeps: int32 = 200
-    measSweeps: int32 = 300
+    // 3D EA ±J lattice & PT parameters (8x8x8 = 512 spins)
+    L: int32 = 8
+    N: int32 = 512
+    R: int32 = 20                // 20 PT temperatures from T=0.45 to T=2.35 (crosses Tc ~ 1.102)
+    numSamples: int32 = 128      // 128 independent disorder realizations
+    thermSweeps: int32 = 250
+    measSweeps: int32 = 350
     swapEvery: int32 = 5
+    traceEvery: int32 = 10
+    numBins: int32 = 60          // (250 + 350) / 10 = 60 MC time bins
 
     temps: [float32] = []
     betas: [float32] = []
@@ -98,13 +100,15 @@ unit SpinGlassPTApp {
     eOut: [float32] = []
     e2Out: [float32] = []
     accOut: [float32] = []
+    eTrace: [float32] = []
 
     // Averaged observables per temperature
     avgE: [float64] = []
     avgCv: [float64] = []
     avgAcc: [float64] = []
+    avgTrace: [float64] = []
 
-    selectedTemp: int32 = 7      // Starts near Tc ~ 1.10
+    selectedTemp: int32 = 0      // Starts at lowest T=0.45 to inspect low-T thermalization
     distributedMode: bool = false
     localBaselineMs: int64 = 0
 
@@ -127,10 +131,10 @@ unit SpinGlassPTApp {
         this.gp = new Gamepad(0)
         this.spinner = new SimSpinner(this.hudLabel)
 
-        // Geometric temperature ladder from T=0.55 to T=2.45 (crosses 3D EA Tc ~ 1.102)
-        tMin: float64 = 0.55
-        tMax: float64 = 2.45
-        ratio: float64 = exp((1.0 / (this.R - 1)) * 1.493925) // ln(2.45 / 0.55) = 1.493925
+        // Geometric temperature ladder from T=0.45 to T=2.35 (crosses 3D EA Tc ~ 1.102)
+        tMin: float64 = 0.45
+        tMax: float64 = 2.35
+        ratio: float64 = exp((1.0 / (this.R - 1)) * 1.652923) // ln(2.35 / 0.45) = 1.652923
         curT: float64 = tMin
         for r: int32 in 0..this.R {
             tf: float32 = curT
@@ -147,6 +151,8 @@ unit SpinGlassPTApp {
         this.eOut = [float32].alloc(this.numSamples * this.R)
         this.e2Out = [float32].alloc(this.numSamples * this.R)
         this.accOut = [float32].alloc(this.numSamples * this.R)
+        this.eTrace = [float32].alloc(this.numSamples * this.R * this.numBins)
+        this.avgTrace = [float64].alloc(this.R * this.numBins)
 
         this.hudLabel.setPosition(16, 22).setColor(251, 191, 36)
         this.tempLabel.setPosition(16, 44).setColor(56, 189, 248)
@@ -160,8 +166,8 @@ unit SpinGlassPTApp {
         this.root.add(this.helpLabel)
         this.win.root = this.root
 
-        Cluster.setChunkSize(32)
-        Console.log($"3D EA ±J Spin Glass PT ready | L={this.L} (N={this.N}) | R={this.R} temps | Samples={this.numSamples}")
+        Cluster.setChunkSize(16)
+        Console.log($"3D EA ±J Spin Glass PT ready | L={this.L} (N={this.N}) | R={this.R} temps | Samples={this.numSamples} | Sweeps={this.thermSweeps + this.measSweeps}")
         Console.log($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) | {Info.summary()}")
     }
 
@@ -174,11 +180,14 @@ unit SpinGlassPTApp {
         nMeas: int32 = this.measSweeps
         nTotalSweeps: int32 = nTherm + nMeas
         nSwapEvery: int32 = this.swapEvery
+        nTraceEvery: int32 = this.traceEvery
+        nBins: int32 = this.numBins
         betasArr: [float32] = this.betas
         spinsArr: [int32] = this.spins
         eRes: [float32] = this.eOut
         e2Res: [float32] = this.e2Out
         accRes: [float32] = this.accOut
+        eTraceArr: [float32] = this.eTrace
 
         t0: int64 = getTimestamp()
 
@@ -186,7 +195,7 @@ unit SpinGlassPTApp {
         dfor s: int32 in 0..nSamples {
             rng: uint32 = (s + 1) * 747796405 + 2891336453
             strideS: int32 = nReps * nSites
-            sBase: int32 = s * strideS
+            traceStrideS: int32 = nReps * nBins
             l2: int32 = lDim * lDim
 
             // Initialize random ±1 spins for all R temperature replicas of sample s
@@ -314,9 +323,11 @@ unit SpinGlassPTApp {
                     }
                 }
 
-                // 3) Measure energy per spin during measurement phase
-                if (sw >= nTherm) {
+                // 3) Measure energy per spin (for MC thermalization trace & equilibrium averages)
+                recordBin: bool = ((sw + 1) % nTraceEvery == 0)
+                if (recordBin || sw >= nTherm) {
                     invN: float32 = 1.0 / (1.0 * nSites)
+                    binIdx: int32 = sw / nTraceEvery
                     for r: int32 in 0..nReps {
                         en: int32 = 0
                         for site: int32 in 0..nSites {
@@ -331,8 +342,13 @@ unit SpinGlassPTApp {
                             en = en - spVal * (eaBondJ(s, site, 0) * spinsArr[s * strideS + r * nSites + nxp] + eaBondJ(s, site, 1) * spinsArr[s * strideS + r * nSites + nyp] + eaBondJ(s, site, 2) * spinsArr[s * strideS + r * nSites + nzp])
                         }
                         ePerSpin: float32 = (1.0 * en) * invN
-                        eRes[s * nReps + r] = eRes[s * nReps + r] + ePerSpin
-                        e2Res[s * nReps + r] = e2Res[s * nReps + r] + ePerSpin * ePerSpin
+                        if (recordBin && binIdx < nBins) {
+                            eTraceArr[s * traceStrideS + r * nBins + binIdx] = ePerSpin
+                        }
+                        if (sw >= nTherm) {
+                            eRes[s * nReps + r] = eRes[s * nReps + r] + ePerSpin
+                            e2Res[s * nReps + r] = e2Res[s * nReps + r] + ePerSpin * ePerSpin
+                        }
                     }
                 }
             }
@@ -352,6 +368,7 @@ unit SpinGlassPTApp {
         this.eOut = eRes
         this.e2Out = e2Res
         this.accOut = accRes
+        this.eTrace = eTraceArr
         return dt
     }
 
@@ -380,6 +397,15 @@ unit SpinGlassPTApp {
             this.avgE[r] = mE
             this.avgCv[r] = cv
             this.avgAcc[r] = mAcc
+
+            for bin: int32 in 0..this.numBins {
+                sumTr: float64 = 0.0
+                for s: int32 in 0..this.numSamples {
+                    sumTr = sumTr + this.eTrace[s * this.R * this.numBins + r * this.numBins + bin]
+                }
+                this.avgTrace[r * this.numBins + bin] = sumTr * invS
+            }
+
             Console.log($"   {r}   | {this.temps[r]} | {mE} | {cv} | {mAcc}%")
         }
         Console.log("---------------------------------------------------------------")
@@ -570,7 +596,7 @@ unit SpinGlassPTApp {
 
                     // 3D DDA traversal through L x L x L translucent spin voxels
                     steps: int32 = 0
-                    while (steps < 24 && trans > 0.03) {
+                    while (steps < 32 && trans > 0.03) {
                         tNext: float64 = tMaxX
                         axis: int32 = 0
                         if (tMaxY < tNext) {
@@ -597,12 +623,12 @@ unit SpinGlassPTApp {
                             if (fz < 0.09 || fz > 0.91) { edgeHits = edgeHits + 1 }
 
                             spVal: int32 = spinsArr[rBase + iz * l2 + iy * lDim + ix]
-                            sigma: float64 = 1.45
+                            sigma: float64 = 1.25
                             vr: float64 = 42.0
                             vg: float64 = 148.0
                             vb: float64 = 250.0
                             if (spVal > 0) {
-                                sigma = 1.85
+                                sigma = 1.60
                                 vr = 252.0
                                 vg = 186.0
                                 vb = 40.0
@@ -657,7 +683,7 @@ unit SpinGlassPTApp {
         this.canvas.beginFrame()
         this.canvas.clear("#0c111d")
 
-        // Left chart: Expected Energy <E(T)>/N vs Temperature T
+        // Left chart: Monte Carlo Thermalization Evolution E(t)/N vs MC Sweep t
         px0: int32 = 44
         py0: int32 = 100
         pw: int32 = 416
@@ -671,38 +697,82 @@ unit SpinGlassPTApp {
         // Subtle border around 3D voxel viewport
         this.canvas.drawRect(480, 100, 300, 340, "#334155", 0)
 
-        // Horizontal grid lines for E/N = -2.0, -1.5, -1.0, -0.5
+        // Horizontal grid lines for E/N in [-2.0, -0.4]
         for g: int32 in 0..4 {
             gy: int32 = py0 + (g * ph) / 4
             this.canvas.drawLine(px0, gy, px0 + pw, gy, "#22304a", 1.0)
         }
 
-        // Critical temperature vertical guide line Tc ~ 1.102
-        tMin: float64 = this.temps[0]
-        tMax: float64 = this.temps[this.R - 1]
-        tcX: int32 = px0 + ((1.102 - tMin) / (tMax - tMin)) * pw
-        this.canvas.drawLine(tcX, py0, tcX, py0 + ph, "#ef4444", 2.0)
+        // Vertical guide line at end of thermalization window (t = thermSweeps)
+        totalSw: float64 = 1.0 * (this.thermSweeps + this.measSweeps)
+        thermX: int32 = px0 + ((1.0 * this.thermSweeps) / totalSw) * pw
+        this.canvas.drawLine(thermX, py0, thermX, py0 + ph, "#ef4444", 1.5)
 
-        // Plot <E>/N curve (range [-2.0, -0.4])
         eMin: float64 = -2.0
         eMax: float64 = -0.4
+        nB: int32 = this.numBins
+        rSel: int32 = this.selectedTemp
+
+        // 1) Faint background fan: disorder-averaged E(t)/N for all other temperatures
+        for r: int32 in 0..this.R {
+            if (r != rSel) {
+                pX: int32 = -1
+                pY: int32 = -1
+                for b: int32 in 0..nB {
+                    tx: int32 = px0 + (((1.0 * (b + 1)) / (1.0 * nB)) * pw)
+                    valE: float64 = this.avgTrace[r * nB + b]
+                    normE: float64 = (valE - eMin) / (eMax - eMin)
+                    if (normE < 0.0) { normE = 0.0 }
+                    if (normE > 1.0) { normE = 1.0 }
+                    ty: int32 = py0 + ph - normE * ph
+                    if (pX >= 0) {
+                        this.canvas.drawLine(pX, pY, tx, ty, "#243552", 1.0)
+                    }
+                    pX = tx
+                    pY = ty
+                }
+            }
+        }
+
+        // 2) Horizontal equilibrium reference line <E(T_sel)>/N
+        eqNorm: float64 = (this.avgE[rSel] - eMin) / (eMax - eMin)
+        if (eqNorm < 0.0) { eqNorm = 0.0 }
+        if (eqNorm > 1.0) { eqNorm = 1.0 }
+        eqY: int32 = py0 + ph - eqNorm * ph
+        this.canvas.drawLine(px0, eqY, px0 + pw, eqY, "#22c55e", 1.0)
+
+        // 3) Single-sample (sample 0) trajectory at T_sel in cyan (shows PT jumps & fluctuations)
+        sPrevX: int32 = -1
+        sPrevY: int32 = -1
+        for b: int32 in 0..nB {
+            tx: int32 = px0 + (((1.0 * (b + 1)) / (1.0 * nB)) * pw)
+            valS: float64 = this.eTrace[rSel * nB + b]
+            normS: float64 = (valS - eMin) / (eMax - eMin)
+            if (normS < 0.0) { normS = 0.0 }
+            if (normS > 1.0) { normS = 1.0 }
+            ty: int32 = py0 + ph - normS * ph
+            if (sPrevX >= 0) {
+                this.canvas.drawLine(sPrevX, sPrevY, tx, ty, "#38bdf8", 1.0)
+            }
+            sPrevX = tx
+            sPrevY = ty
+        }
+
+        // 4) Disorder-averaged thermalization curve <E(t; T_sel)>/N in bright gold
         prevX: int32 = -1
         prevY: int32 = -1
-        for r: int32 in 0..this.R {
-            tx: int32 = px0 + ((this.temps[r] - tMin) / (tMax - tMin)) * pw
-            normE: float64 = (this.avgE[r] - eMin) / (eMax - eMin)
+        for b: int32 in 0..nB {
+            tx: int32 = px0 + (((1.0 * (b + 1)) / (1.0 * nB)) * pw)
+            valE: float64 = this.avgTrace[rSel * nB + b]
+            normE: float64 = (valE - eMin) / (eMax - eMin)
             if (normE < 0.0) { normE = 0.0 }
             if (normE > 1.0) { normE = 1.0 }
             ty: int32 = py0 + ph - normE * ph
-
             if (prevX >= 0) {
-                this.canvas.drawLine(prevX, prevY, tx, ty, "#38bdf8", 2.0)
+                this.canvas.drawLine(prevX, prevY, tx, ty, "#fbbf24", 2.0)
             }
-            if (r == this.selectedTemp) {
-                this.canvas.drawLine(tx, py0, tx, py0 + ph, "#fbbf24", 1.0)
-                this.canvas.drawCircle(tx, ty, 7, "#fbbf24", 1)
-            } else {
-                this.canvas.drawCircle(tx, ty, 4, "#4ade80", 1)
+            if (b % 4 == 0 || b == nB - 1) {
+                this.canvas.drawCircle(tx, ty, 3, "#fbbf24", 1)
             }
             prevX = tx
             prevY = ty
@@ -710,8 +780,7 @@ unit SpinGlassPTApp {
 
         this.canvas.present()
 
-        rSel: int32 = this.selectedTemp
-        this.tempLabel.setText($"Temp [{rSel}/{this.R - 1}] T={this.temps[rSel]} | <E>/N={this.avgE[rSel]} | Cv={this.avgCv[rSel]} | PT Accept={this.avgAcc[rSel]}% (Red: Tc=1.102)")
+        this.tempLabel.setText($"E(t)/N vs MC Sweeps (0..{this.thermSweeps + this.measSweeps}) | T[{rSel}]={this.temps[rSel]} | <E>/N={this.avgE[rSel]} | Cv={this.avgCv[rSel]} | PT={this.avgAcc[rSel]}%")
     }
 
     runSimulation() {
