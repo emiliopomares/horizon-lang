@@ -47,12 +47,33 @@ hitSphere(cx: float64, cy: float64, cz: float64, rad: float64, ox: float64, oy: 
 }
 
 // Trace a single Monte Carlo path-traced pixel (returns packed 0xFFRRGGBB)
-tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32): uint32 {
+tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: float64, pitch: float64, dist: float64, fovScale: float64): uint32 {
     accR: float64 = 0.0
     accG: float64 = 0.0
     accB: float64 = 0.0
     aspect: float64 = (1.0 * w) / (1.0 * h)
     rng: uint32 = ((py + 1) * 73856093) + ((px + 1) * 19349663) + 83492791
+
+    // Orbit camera rig: rotate around vertical axis (azimuth), then tilt around local X (pitch)
+    sinAz: float64 = sin(azimuth)
+    cosAz: float64 = cos(azimuth)
+    sinPt: float64 = sin(pitch)
+    cosPt: float64 = cos(pitch)
+
+    // Scene centered at (0, 0.7, 0)
+    camX: float64 = dist * cosPt * sinAz
+    camY: float64 = 0.7 + dist * sinPt
+    camZ: float64 = dist * cosPt * cosAz
+
+    // Orthonormal camera basis (forward -> target, right = local X, up = local Y)
+    fwdX: float64 = -cosPt * sinAz
+    fwdY: float64 = -sinPt
+    fwdZ: float64 = -cosPt * cosAz
+    rightX: float64 = cosAz
+    rightZ: float64 = -sinAz
+    upX: float64 = -sinPt * sinAz
+    upY: float64 = cosPt
+    upZ: float64 = -sinPt * cosAz
 
     for sp: int32 in 0..samples {
         rng = nextRandState(rng)
@@ -60,16 +81,15 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32): uint32 {
         rng = nextRandState(rng)
         jy: float64 = randFloat(rng)
 
-        u: float64 = ((1.0 * px + jx) / (1.0 * w) - 0.5) * 2.0 * aspect
-        v: float64 = (0.5 - (1.0 * py + jy) / (1.0 * h)) * 2.0
+        u: float64 = ((1.0 * px + jx) / (1.0 * w) - 0.5) * 2.0 * aspect * fovScale
+        v: float64 = (0.5 - (1.0 * py + jy) / (1.0 * h)) * 2.0 * fovScale
 
-        // Camera at (0, 1.15, 3.6) looking slightly down at (0, 0.55, 0)
-        ox: float64 = 0.0
-        oy: float64 = 1.15
-        oz: float64 = 3.6
-        dx: float64 = u * 0.62
-        dy: float64 = v * 0.62 - 0.16
-        dz: float64 = -1.0
+        ox: float64 = camX
+        oy: float64 = camY
+        oz: float64 = camZ
+        dx: float64 = fwdX + rightX * u + upX * v
+        dy: float64 = fwdY + upY * v
+        dz: float64 = fwdZ + rightZ * u + upZ * v
         invLen: float64 = 1.0 / sqrt(dx * dx + dy * dy + dz * dz)
         dx = dx * invLen
         dy = dy * invLen
@@ -326,7 +346,7 @@ unit PathTracerApp {
     canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 400)
     hudLabel: Label = new Label("Initializing Path Tracer 3D...")
     clusterLabel: Label = new Label("Cluster: scanning...")
-    helpLabel: Label = new Label("Select / Space: Toggle 1-Node <-> Distributed dfor | L1/R1: Samples | Esc: Quit")
+    helpLabel: Label = new Label("Select/Space: 1-Node <-> Distributed | Start/R: New Angle | L1/R1: Samples | Esc: Quit")
     spinner: RenderSpinner
     gp: Gamepad
 
@@ -338,7 +358,16 @@ unit PathTracerApp {
     pixels: [uint32] = []
     rowOwners: [int32] = []
 
+    // Orbit camera rig state (randomized on every shot)
+    camRng: uint32 = 1337
+    camAzimuth: float64 = 0.0
+    camPitch: float64 = 0.28
+    camDist: float64 = 3.8
+    camFovScale: float64 = 0.52
+    camDesc: string = ""
+
     prevToggle: bool = false
+    prevReshoot: bool = false
     prevL1: bool = false
     prevR1: bool = false
 
@@ -348,6 +377,8 @@ unit PathTracerApp {
         this.spinner = new RenderSpinner(this.hudLabel)
         this.pixels = [uint32].alloc(this.width * this.height)
         this.rowOwners = [int32].alloc(this.height)
+        tsSeed: int64 = getTimestamp() % 2147483647
+        this.camRng = tsSeed + 918273
 
         this.hudLabel.setPosition(14, 22).setColor(251, 191, 36)
         this.clusterLabel.setPosition(14, 42).setColor(56, 189, 248)
@@ -361,6 +392,42 @@ unit PathTracerApp {
 
         Cluster.setChunkSize(16)
         Console.log($"PathTracer 3D ready | {Info.summary()}")
+    }
+
+    randomizeCamera() {
+        s: uint32 = nextRandState(this.camRng)
+        rAz: float64 = randFloat(s)
+        s = nextRandState(s)
+        rPt: float64 = randFloat(s)
+        s = nextRandState(s)
+        rDst: float64 = randFloat(s)
+        s = nextRandState(s)
+        rFov: float64 = randFloat(s)
+        this.camRng = s
+
+        // Azimuth: 0..360 deg around vertical axis
+        azDeg: float64 = rAz * 360.0
+        this.camAzimuth = azDeg * 0.0174532925
+
+        // Pitch (local X tilt): 12..42 deg above horizon
+        ptDeg: float64 = 12.0 + rPt * 30.0
+        this.camPitch = ptDeg * 0.0174532925
+
+        // Distance from scene center (0, 0.7, 0): 2.8..5.0
+        this.camDist = 2.8 + rDst * 2.2
+
+        // Vertical FOV: 38..68 deg -> tan(fov/2) approximated via sin/cos
+        fovDeg: float64 = 38.0 + rFov * 30.0
+        halfFovRad: float64 = (fovDeg * 0.5) * 0.0174532925
+        this.camFovScale = sin(halfFovRad) / cos(halfFovRad)
+
+        azI: int32 = azDeg
+        ptI: int32 = ptDeg
+        fovI: int32 = fovDeg
+        dist10: int32 = this.camDist * 10.0
+        distWhole: int32 = dist10 / 10
+        distFrac: int32 = dist10 % 10
+        this.camDesc = $"Cam az={azI}deg pitch={ptI}deg d={distWhole}.{distFrac} fov={fovI}deg"
     }
 
     presentBuffer() {
@@ -402,6 +469,10 @@ unit PathTracerApp {
         w: int32 = this.width
         h: int32 = this.height
         spp: int32 = this.samples
+        az: float64 = this.camAzimuth
+        pt: float64 = this.camPitch
+        dst: float64 = this.camDist
+        fov: float64 = this.camFovScale
         outPixels: [uint32] = this.pixels
         owners: [int32] = this.rowOwners
 
@@ -410,7 +481,7 @@ unit PathTracerApp {
 
         dfor y: int32 in 0..h {
             for x: int32 in 0..w {
-                outPixels[y * w + x] = tracePixel(x, y, w, h, spp)
+                outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov)
             }
         }
 
@@ -421,20 +492,21 @@ unit PathTracerApp {
     }
 
     renderScene() {
+        this.randomizeCamera()
         spp: int32 = this.samples
 
         if (this.distributedMode) {
             Cluster.discover()
             Cluster.setDistributedEnabled(true)
             this.hudLabel.setColor(74, 222, 128)
-            this.clusterLabel.setText($"Cluster: {Cluster.summary()}")
+            this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
             this.spinner.start($"Rendering DISTRIBUTED ({spp} spp | Nodes={Cluster.nodeCount()} Cores={Cluster.totalCores()} GPUs={Cluster.totalGpus()})")
         } else {
             Cluster.setDistributedEnabled(false)
             this.hudLabel.setColor(251, 191, 36)
             localGpuInit: int32 = 0
             if (GPU.isAvailable()) { localGpuInit = 1 }
-            this.clusterLabel.setText($"Cluster: 1 local node ({Info.parallelWorkers()} cores) — press Select/Space for Distributed dfor")
+            this.clusterLabel.setText($"1 local node ({Info.parallelWorkers()} cores) | {this.camDesc}")
             this.spinner.start($"Rendering LOCAL 1-NODE ({spp} spp | Cores={Info.parallelWorkers()} GPUs={localGpuInit})")
         }
 
@@ -447,9 +519,9 @@ unit PathTracerApp {
             localGpus: int32 = 0
             if (GPU.isAvailable()) { localGpus = 1 }
             this.hudLabel.setText($"[LOCAL 1-NODE] {dt} ms | {spp} spp | Nodes: 1 | Cores: {Info.parallelWorkers()} | GPUs: {localGpus}")
-            this.clusterLabel.setText("Press Select (Gamepad) or Space (Keyboard) to switch to Distributed LAN (dfor)")
-            this.win.setTitle($"Path Tracer 3D — LOCAL 1-NODE: {dt} ms ({Info.parallelWorkers()} cores)")
-            Console.log($"[LOCAL 1-NODE] {dt} ms | {spp} spp | Nodes=1 Cores={Info.parallelWorkers()} GPUs={localGpus}")
+            this.clusterLabel.setText($"{this.camDesc} — Select/Space: Distributed")
+            this.win.setTitle($"Path Tracer 3D — LOCAL 1-NODE: {dt} ms ({this.camDesc})")
+            Console.log($"[LOCAL 1-NODE] {dt} ms | {spp} spp | Nodes=1 Cores={Info.parallelWorkers()} GPUs={localGpus} | {this.camDesc}")
         } else {
             nodes: int32 = Cluster.nodeCount()
             cores: int32 = Cluster.totalCores()
@@ -459,9 +531,9 @@ unit PathTracerApp {
                 speedup = (1.0 * this.localBaselineMs) / (1.0 * dt)
             }
             this.hudLabel.setText($"[DISTRIBUTED dfor] {dt} ms ({speedup}x) | {spp} spp | Nodes: {nodes} | Cores: {cores} | GPUs: {gpus}")
-            this.clusterLabel.setText($"Chunks: {Cluster.lastStats()}")
+            this.clusterLabel.setText($"{Cluster.lastStats()} | {this.camDesc}")
             this.win.setTitle($"Path Tracer 3D — DISTRIBUTED dfor: {dt} ms ({nodes} nodes, {cores} cores, {gpus} GPUs)")
-            Console.log($"[DISTRIBUTED dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus} | {Cluster.lastStats()}")
+            Console.log($"[DISTRIBUTED dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus} | {Cluster.lastStats()} | {this.camDesc}")
         }
     }
 
@@ -482,6 +554,12 @@ unit PathTracerApp {
                 this.renderScene()
             }
             this.prevToggle = tog
+
+            reshoot: bool = this.gp.start() || this.win.isKeyDown("r")
+            if (reshoot && !this.prevReshoot) {
+                this.renderScene()
+            }
+            this.prevReshoot = reshoot
 
             bL1: bool = this.gp.l1() || this.win.isKeyDown("minus")
             bR1: bool = this.gp.r1() || this.win.isKeyDown("equal")
