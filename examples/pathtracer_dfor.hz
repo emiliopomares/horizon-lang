@@ -363,7 +363,7 @@ unit PathTracerApp {
     canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 400)
     hudLabel: Label = new Label("Initializing Path Tracer 3D...")
     clusterLabel: Label = new Label("Cluster: scanning...")
-    helpLabel: Label = new Label("Select/Space: 1-Node <-> Distributed | Start/R: New Angle | L1/R1: Samples | Esc: Quit")
+    helpLabel: Label = new Label("Select/Space: 1-Node<->dfor | O/North: Orbit | Start/R: Angle | L1/R1: spp | Esc: Quit")
     spinner: RenderSpinner
     gp: Gamepad
 
@@ -371,12 +371,17 @@ unit PathTracerApp {
     height: int32 = 400
     samples: int32 = 1024
     distributedMode: bool = false
+    orbitMode: bool = false
+    clusterReady: bool = false
     localBaselineMs: int64 = 0
     pixels: [uint32] = []
     rowOwners: [int32] = []
 
-    // Orbit camera rig state (randomized on every shot)
+    // Orbit camera rig state (randomized on every shot, or orbited smoothly in Orbit mode)
     camRng: uint32 = 1337
+    camAzDeg: float64 = 0.0
+    camPtDeg: float64 = 24.0
+    camFovDeg: float64 = 52.0
     camAzimuth: float64 = 0.0
     camPitch: float64 = 0.28
     camDist: float64 = 3.8
@@ -386,6 +391,7 @@ unit PathTracerApp {
 
     prevToggle: bool = false
     prevReshoot: bool = false
+    prevOrbit: bool = false
     prevL1: bool = false
     prevR1: bool = false
 
@@ -412,6 +418,30 @@ unit PathTracerApp {
         Console.log($"PathTracer 3D ready | {Info.summary()}")
     }
 
+    updateCamDesc() {
+        azI: int32 = this.camAzDeg
+        ptI: int32 = this.camPtDeg
+        fovI: int32 = this.camFovDeg
+        dist10: int32 = this.camDist * 10.0
+        distWhole: int32 = dist10 / 10
+        distFrac: int32 = dist10 % 10
+        ap100: int32 = this.camAperture * 100.0
+        orbitTag: string = ""
+        if (this.orbitMode) {
+            orbitTag = " [ORBIT]"
+        }
+        this.camDesc = $"Cam az={azI}deg pt={ptI}deg d={distWhole}.{distFrac} fov={fovI}deg DoF=0.{ap100}{orbitTag}"
+    }
+
+    stepOrbit(degStep: float64) {
+        this.camAzDeg = this.camAzDeg + degStep
+        if (this.camAzDeg >= 360.0) {
+            this.camAzDeg = this.camAzDeg - 360.0
+        }
+        this.camAzimuth = this.camAzDeg * 0.0174532925
+        this.updateCamDesc()
+    }
+
     randomizeCamera() {
         s: uint32 = nextRandState(this.camRng)
         rAz: float64 = randFloat(s)
@@ -426,32 +456,24 @@ unit PathTracerApp {
         this.camRng = s
 
         // Azimuth: 0..360 deg around vertical axis
-        azDeg: float64 = rAz * 360.0
-        this.camAzimuth = azDeg * 0.0174532925
+        this.camAzDeg = rAz * 360.0
+        this.camAzimuth = this.camAzDeg * 0.0174532925
 
         // Pitch (local X tilt): 12..42 deg above horizon
-        ptDeg: float64 = 12.0 + rPt * 30.0
-        this.camPitch = ptDeg * 0.0174532925
+        this.camPtDeg = 12.0 + rPt * 30.0
+        this.camPitch = this.camPtDeg * 0.0174532925
 
         // Distance from scene center (0, 0.7, 0): 2.8..5.0
         this.camDist = 2.8 + rDst * 2.2
 
         // Vertical FOV: 38..68 deg -> tan(fov/2)
-        fovDeg: float64 = 38.0 + rFov * 30.0
-        halfFovRad: float64 = (fovDeg * 0.5) * 0.0174532925
+        this.camFovDeg = 38.0 + rFov * 30.0
+        halfFovRad: float64 = (this.camFovDeg * 0.5) * 0.0174532925
         this.camFovScale = sin(halfFovRad) / cos(halfFovRad)
 
         // Thin-lens aperture: 0.10..0.24 (creamy bokeh DoF focused on scene center)
         this.camAperture = 0.10 + rAp * 0.14
-
-        azI: int32 = azDeg
-        ptI: int32 = ptDeg
-        fovI: int32 = fovDeg
-        dist10: int32 = this.camDist * 10.0
-        distWhole: int32 = dist10 / 10
-        distFrac: int32 = dist10 % 10
-        ap100: int32 = this.camAperture * 100.0
-        this.camDesc = $"Cam az={azI}deg pt={ptI}deg d={distWhole}.{distFrac} fov={fovI}deg DoF=0.{ap100}"
+        this.updateCamDesc()
     }
 
     presentBuffer() {
@@ -516,12 +538,19 @@ unit PathTracerApp {
         return dt
     }
 
-    renderScene() {
-        this.randomizeCamera()
+    renderScene(keepCamera: bool = false) {
+        if (!keepCamera) {
+            this.randomizeCamera()
+        } else {
+            this.updateCamDesc()
+        }
         spp: int32 = this.samples
 
         if (this.distributedMode) {
-            Cluster.discover()
+            if (!keepCamera || !this.clusterReady) {
+                Cluster.discover()
+                this.clusterReady = true
+            }
             Cluster.setDistributedEnabled(true)
             this.hudLabel.setColor(74, 222, 128)
             this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
@@ -564,7 +593,7 @@ unit PathTracerApp {
 
     behavior {
         // First render automatically on 1 local node
-        this.renderScene()
+        this.renderScene(false)
 
         loop {
             if (this.win.isKeyDown("Escape")) {
@@ -576,13 +605,22 @@ unit PathTracerApp {
             tog: bool = this.gp.select() || this.win.isKeyDown("Space") || this.win.isKeyDown("Return")
             if (tog && !this.prevToggle) {
                 this.distributedMode = !this.distributedMode
-                this.renderScene()
+                this.clusterReady = false
+                this.renderScene(this.orbitMode)
             }
             this.prevToggle = tog
 
+            orb: bool = this.gp.north() || this.win.isKeyDown("o")
+            if (orb && !this.prevOrbit) {
+                this.orbitMode = !this.orbitMode
+                this.updateCamDesc()
+                Console.log($"Orbit mode: {this.orbitMode}")
+            }
+            this.prevOrbit = orb
+
             reshoot: bool = this.gp.start() || this.win.isKeyDown("r")
             if (reshoot && !this.prevReshoot) {
-                this.renderScene()
+                this.renderScene(false)
             }
             this.prevReshoot = reshoot
 
@@ -590,16 +628,21 @@ unit PathTracerApp {
             bR1: bool = this.gp.r1() || this.win.isKeyDown("equal")
             if (bL1 && !this.prevL1 && this.samples > 64) {
                 this.samples = this.samples / 2
-                this.renderScene()
+                this.renderScene(this.orbitMode)
             }
             if (bR1 && !this.prevR1 && this.samples < 4096) {
                 this.samples = this.samples * 2
-                this.renderScene()
+                this.renderScene(this.orbitMode)
             }
             this.prevL1 = bL1
             this.prevR1 = bR1
 
-            .= this.win.frameManager.waitNextFrame()
+            if (this.orbitMode) {
+                this.stepOrbit(12.0)
+                this.renderScene(true)
+            } else {
+                .= this.win.frameManager.waitNextFrame()
+            }
         }
     } catch (KilledException) {
         this.gp.kill()
