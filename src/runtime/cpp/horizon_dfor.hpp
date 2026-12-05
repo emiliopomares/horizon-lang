@@ -834,16 +834,32 @@ public:
                     }
 
                     if (!pfds.empty()) {
-                        ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 450);
-                        for (size_t i = 0; i < pfds.size(); ++i) {
-                            if ((pfds[i].revents & POLLOUT) != 0) {
-                                int err = 0;
-                                socklen_t len = sizeof(err);
-                                if (::getsockopt(pfds[i].fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
-                                    addCandidate(batchIps[i], defaultPort);
+                        auto batchDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(450);
+                        while (!pfds.empty()) {
+                            auto now = std::chrono::steady_clock::now();
+                            if (now >= batchDeadline) break;
+                            int remMs = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(batchDeadline - now).count());
+                            if (remMs <= 0) break;
+
+                            int pr = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), remMs);
+                            if (pr <= 0) break;
+
+                            for (size_t i = pfds.size(); i-- > 0; ) {
+                                if (pfds[i].revents == 0) continue;
+                                if ((pfds[i].revents & POLLOUT) != 0) {
+                                    int err = 0;
+                                    socklen_t len = sizeof(err);
+                                    if (::getsockopt(pfds[i].fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
+                                        addCandidate(batchIps[i], defaultPort);
+                                    }
                                 }
+                                ::close(pfds[i].fd);
+                                pfds.erase(pfds.begin() + static_cast<ptrdiff_t>(i));
+                                batchIps.erase(batchIps.begin() + static_cast<ptrdiff_t>(i));
                             }
-                            ::close(pfds[i].fd);
+                        }
+                        for (const auto& pfd : pfds) {
+                            ::close(pfd.fd);
                         }
                     }
                 }
