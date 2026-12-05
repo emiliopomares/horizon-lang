@@ -1572,6 +1572,13 @@ namespace Horizon {
 
             static inline thread_local HierarchyNode* current_owner = nullptr;
             static inline thread_local std::string active_inherit_sig;
+            static inline std::atomic<int64_t> _live_nodes{0};
+            static int64_t liveNodes() { return _live_nodes.load(std::memory_order_acquire); }
+
+            std::atomic<int32_t> _active_fibers{0};
+            std::atomic<bool> _owned_by_parent{false};
+            std::atomic<bool> _pending_delete{false};
+            std::atomic<bool> _deleted{false};
 
             struct OwnerScope {
                 HierarchyNode* prev;
@@ -1586,28 +1593,21 @@ namespace Horizon {
             };
 
             HierarchyNode() {
+                _live_nodes.fetch_add(1, std::memory_order_relaxed);
                 if (current_owner && current_owner != this) {
                     _parent = current_owner;
+                    _owned_by_parent.store(true, std::memory_order_release);
                     current_owner->_attachChild(this);
                 }
             }
 
             virtual ~HierarchyNode() {
+                _live_nodes.fetch_sub(1, std::memory_order_relaxed);
                 if (_parent) {
                     _parent->_detachChild(this);
                     _parent = nullptr;
                 }
-                std::vector<HierarchyNode*> kids;
-                {
-                    std::lock_guard<std::mutex> lock(_hierarchy_mtx);
-                    kids.swap(_children);
-                }
-                for (auto* c : kids) {
-                    if (c) {
-                        std::lock_guard<std::mutex> clock(c->_hierarchy_mtx);
-                        if (c->_parent == this) c->_parent = nullptr;
-                    }
-                }
+                _releaseOwnedChildren();
             }
 
             void _attachChild(HierarchyNode* child) {
@@ -1641,6 +1641,33 @@ namespace Horizon {
                 for (auto* c : kids) {
                     if (c && !c->_isKilledNode()) {
                         c->_killIfUnit();
+                    }
+                }
+            }
+
+            void _tryReap() {
+                if (!_pending_delete.load(std::memory_order_acquire)) return;
+                if (_active_fibers.load(std::memory_order_acquire) != 0) return;
+                if (_deleted.exchange(true, std::memory_order_acq_rel)) return;
+                delete this;
+            }
+
+            void _releaseOwnedChildren() {
+                std::vector<HierarchyNode*> kids;
+                {
+                    std::lock_guard<std::mutex> lock(_hierarchy_mtx);
+                    kids.swap(_children);
+                }
+                for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
+                    HierarchyNode* c = *it;
+                    if (!c) continue;
+                    {
+                        std::lock_guard<std::mutex> clock(c->_hierarchy_mtx);
+                        if (c->_parent == this) c->_parent = nullptr;
+                    }
+                    if (c->_owned_by_parent.load(std::memory_order_acquire)) {
+                        c->_pending_delete.store(true, std::memory_order_release);
+                        c->_tryReap();
                     }
                 }
             }
@@ -2740,6 +2767,11 @@ namespace Horizon {
                             task->done = true;
                         }
                         task->done_cv.notify_all();
+                        auto* finishedUnit = task->unit;
+                        task->unit = nullptr;
+                        if (finishedUnit && finishedUnit->_active_fibers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                            finishedUnit->_tryReap();
+                        }
                     }
                 }
             }
@@ -2846,17 +2878,22 @@ namespace Horizon {
                 uint32_t lo = static_cast<uint32_t>(ptr & 0xFFFFFFFFu);
                 uint32_t hi = static_cast<uint32_t>(ptr >> 32);
                 makecontext(&task->ctx, reinterpret_cast<void(*)()>(fiber_trampoline), 2, static_cast<int>(lo), static_cast<int>(hi));
+                unit->_active_fibers.fetch_add(1, std::memory_order_acq_rel);
                 {
                     std::lock_guard<std::mutex> lock(unit->_fibers_mtx);
                     unit->_fibers.push_back(task);
                 }
                 lp->enqueue(std::move(task));
 #else
+                unit->_active_fibers.fetch_add(1, std::memory_order_acq_rel);
                 std::lock_guard<std::mutex> lock(unit->_threads_mtx);
                 unit->_threads.emplace_back([unit, fn = std::move(fn)]() mutable {
                     Distributed::current_unit = unit;
                     HierarchyNode::current_owner = unit;
                     fn();
+                    if (unit->_active_fibers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                        unit->_tryReap();
+                    }
                 });
 #endif
             }
@@ -2947,6 +2984,7 @@ namespace Horizon {
                 EventLoopPool::get().notifyLoop(_event_loop_idx);
                 Registry::get().unregisterInstance(this);
                 this->_killChildren();
+                this->_releaseOwnedChildren();
             }
         }
 
@@ -3991,6 +4029,7 @@ namespace Horizon {
 
             AppWindow(std::string title = "Horizon View") : BaseUnit("Window") {
                 frameManager = new FrameManager();
+                frameManager->_owned_by_parent.store(false, std::memory_order_release);
                 if (auto* vw = this->_resolveInherited<VirtualWindow>(false, "VirtualWindow", "Window")) {
                     attachedVirtual = vw;
                     vw->attach(this);
@@ -4170,7 +4209,21 @@ namespace Horizon {
                 if (display) { XCloseDisplay(display); display = nullptr; }
 #endif
             }
-            void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
+            void wait() {}
+            void kill() {
+                if (attachedVirtual) {
+                    attachedVirtual->detach(this);
+                    attachedVirtual = nullptr;
+                }
+                ui_active = false;
+                {
+                    std::lock_guard<std::mutex> lock(root_mtx);
+                    root = nullptr;
+                }
+                if (frameManager) frameManager->close();
+                BaseUnit::kill();
+            }
+            void dispatchNotify(const std::string&, const std::string&) override {}
         };
 
         inline void VirtualWindow::setKey(const std::string& key, bool down) {

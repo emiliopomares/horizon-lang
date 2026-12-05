@@ -1,0 +1,349 @@
+from Horizon.Math import sin, cos, sqrt, abs
+from Horizon.Math.Dense import DenseMatrix, eye, zeros, vecZeros, vecDot, vecNorm
+from Horizon.Math.Sparse import SparseMatrix, fromDense
+
+export class EigenResult {
+    values: [float64] = []
+    vectors: [[float64]] = []
+
+    constructor(values: [float64], vectors: [[float64]]) {
+        this.values = values
+        this.vectors = vectors
+    }
+
+    count(): int32 {
+        return this.values.length
+    }
+}
+
+export fn jacobiEigen(A: DenseMatrix, maxIter: int32 = 200, tol: float64 = 0.0000000001): EigenResult {
+    let n: int32 = A.rows
+    if (n <= 0) {
+        return new EigenResult([], [])
+    }
+    if (n == 1) {
+        let vals1: [float64] = [A.at(0, 0)]
+        let vecs1: [[float64]] = [[1.0]]
+        return new EigenResult(vals1, vecs1)
+    }
+
+    let M: DenseMatrix = A.clone()
+    // Ensure exact symmetry on working copy
+    for i: int32 in 0..n {
+        for j: int32 in (i + 1)..n {
+            let avg: float64 = 0.5 * (M.at(i, j) + M.at(j, i))
+            M.set(i, j, avg)
+            M.set(j, i, avg)
+        }
+    }
+
+    let V: DenseMatrix = eye(n)
+    let skipThresh: float64 = tol * 0.001
+
+    let mut sweep: int32 = 0
+    while (sweep < maxIter) {
+        let mut maxOff: float64 = 0.0
+        for p: int32 in 0..n {
+            for q: int32 in (p + 1)..n {
+                let offVal: float64 = abs(M.at(p, q))
+                if (offVal > maxOff) {
+                    maxOff = offVal
+                }
+            }
+        }
+        if (maxOff <= tol) {
+            break
+        }
+
+        for p: int32 in 0..n {
+            for q: int32 in (p + 1)..n {
+                let apq: float64 = M.at(p, q)
+                if (abs(apq) == 0.0 || abs(apq) <= skipThresh) {
+                    continue
+                }
+                let app: float64 = M.at(p, p)
+                let aqq: float64 = M.at(q, q)
+                let tau: float64 = (aqq - app) / (2.0 * apq)
+                let denom: float64 = abs(tau) + sqrt(1.0 + tau * tau)
+                let mut t: float64 = 0.0
+                if (tau >= 0.0) {
+                    t = 1.0 / denom
+                } else {
+                    t = -1.0 / denom
+                }
+                let c: float64 = 1.0 / sqrt(1.0 + t * t)
+                let s: float64 = t * c
+                let tauRot: float64 = s / (1.0 + c)
+
+                M.set(p, p, app - t * apq)
+                M.set(q, q, aqq + t * apq)
+                M.set(p, q, 0.0)
+                M.set(q, p, 0.0)
+
+                for r: int32 in 0..n {
+                    if (r != p && r != q) {
+                        let mrp: float64 = M.at(r, p)
+                        let mrq: float64 = M.at(r, q)
+                        let newMrp: float64 = mrp - s * (mrq + tauRot * mrp)
+                        let newMrq: float64 = mrq + s * (mrp - tauRot * mrq)
+                        M.set(r, p, newMrp)
+                        M.set(p, r, newMrp)
+                        M.set(r, q, newMrq)
+                        M.set(q, r, newMrq)
+                    }
+                }
+
+                for r: int32 in 0..n {
+                    let vrp: float64 = V.at(r, p)
+                    let vrq: float64 = V.at(r, q)
+                    V.set(r, p, vrp - s * (vrq + tauRot * vrp))
+                    V.set(r, q, vrq + s * (vrp - tauRot * vrq))
+                }
+            }
+        }
+        sweep = sweep + 1
+    }
+
+    let mut vals: [float64] = []
+    let mut vecs: [[float64]] = []
+    for i: int32 in 0..n {
+        vals.append(M.at(i, i))
+        vecs.append(V.col(i))
+    }
+
+    // Sort eigenpairs in ascending order of eigenvalue
+    for i: int32 in 0..n {
+        let mut minIdx: int32 = i
+        for j: int32 in (i + 1)..n {
+            if (vals[j] < vals[minIdx]) {
+                minIdx = j
+            }
+        }
+        if (minIdx != i) {
+            let tmpVal: float64 = vals[i]
+            vals[i] = vals[minIdx]
+            vals[minIdx] = tmpVal
+            let tmpVec: [float64] = vecs[i]
+            vecs[i] = vecs[minIdx]
+            vecs[minIdx] = tmpVec
+        }
+    }
+
+    return new EigenResult(vals, vecs)
+}
+
+export fn rayleighResidual(A: SparseMatrix, lambda: float64, v: [float64]): float64 {
+    let av: [float64] = A.matvec(v)
+    let n: int32 = v.length
+    let mut sumSq: float64 = 0.0
+    for i: int32 in 0..n {
+        let diff: float64 = av[i] - lambda * v[i]
+        sumSq = sumSq + diff * diff
+    }
+    return sqrt(sumSq)
+}
+
+fn _lanczosThickRestart(A: SparseMatrix, k: int32, krylovDim: int32, wantLargest: bool, maxRestarts: int32 = 30, tol: float64 = 0.000000001): EigenResult {
+    let n: int32 = A.rows
+    if (n <= 0 || k <= 0) {
+        return new EigenResult([], [])
+    }
+
+    let mut targetK: int32 = k
+    if (targetK > n) {
+        targetK = n
+    }
+
+    let mut m: int32 = krylovDim
+    if (m <= 0) {
+        m = targetK * 3 + 20
+    }
+    if (m < targetK + 4) {
+        m = targetK + 4
+    }
+    if (m > n) {
+        m = n
+    }
+
+    let mut pKeep: int32 = targetK + 4
+    if (pKeep > m - 2) {
+        pKeep = m - 2
+    }
+    if (pKeep < targetK) {
+        pKeep = targetK
+    }
+
+    let mut q0: [float64] = vecZeros(n)
+    for i: int32 in 0..n {
+        let fi: float64 = 1.0 * (i + 1)
+        q0[i] = sin(fi * 1.6180339) + 0.5 * cos(fi * 0.73205)
+    }
+    let q0Norm: float64 = vecNorm(q0)
+    if (q0Norm > 0.0) {
+        for i: int32 in 0..n {
+            q0[i] = q0[i] / q0Norm
+        }
+    }
+
+    let mut Q: [[float64]] = []
+    Q.append(q0)
+    let mut T: DenseMatrix = zeros(m, m)
+    let mut startJ: int32 = 0
+    let tolBeta: float64 = 0.000000000001
+
+    let mut bestVals: [float64] = []
+    let mut bestVecs: [[float64]] = []
+
+    let mut restart: int32 = 0
+    while (restart <= maxRestarts) {
+        let mut kDim: int32 = startJ
+        let mut lastBeta: float64 = 0.0
+        let mut lastResidual: [float64] = vecZeros(n)
+        let mut invariantHit: bool = false
+
+        for j: int32 in startJ..m {
+            let mut w: [float64] = A.matvec(Q[j])
+            let aj: float64 = vecDot(Q[j], w)
+            T.set(j, j, aj)
+
+            // Two-pass classical Gram-Schmidt (CGS2) full reorthogonalization against Q[0..j]
+            for passIdx: int32 in 0..2 {
+                for i: int32 in 0..(j + 1) {
+                    let h: float64 = vecDot(Q[i], w)
+                    for r: int32 in 0..n {
+                        w[r] = w[r] - h * Q[i][r]
+                    }
+                }
+            }
+
+            let beta: float64 = vecNorm(w)
+            kDim = j + 1
+            lastBeta = beta
+            lastResidual = w
+
+            if (beta < tolBeta) {
+                invariantHit = true
+                break
+            }
+            if (j + 1 < m) {
+                T.set(j, j + 1, beta)
+                T.set(j + 1, j, beta)
+                let mut qNext: [float64] = vecZeros(n)
+                for r: int32 in 0..n {
+                    qNext[r] = w[r] / beta
+                }
+                Q.append(qNext)
+            }
+        }
+
+        let Tsub: DenseMatrix = zeros(kDim, kDim)
+        for r: int32 in 0..kDim {
+            for c: int32 in 0..kDim {
+                Tsub.set(r, c, T.at(r, c))
+            }
+        }
+        let eigT: EigenResult = jacobiEigen(Tsub, 200, 0.000000000001)
+
+        let mut take: int32 = targetK
+        if (take > kDim) {
+            take = kDim
+        }
+
+        let mut curVals: [float64] = []
+        let mut curVecs: [[float64]] = []
+        let mut maxBound: float64 = 0.0
+
+        for idx: int32 in 0..take {
+            let mut sel: int32 = idx
+            if (wantLargest) {
+                sel = kDim - 1 - idx
+            }
+            let y: [float64] = eigT.vectors[sel]
+            let ritzErr: float64 = abs(lastBeta * y[kDim - 1])
+            if (ritzErr > maxBound) {
+                maxBound = ritzErr
+            }
+            curVals.append(eigT.values[sel])
+            let mut u: [float64] = vecZeros(n)
+            for j: int32 in 0..kDim {
+                let yj: float64 = y[j]
+                for r: int32 in 0..n {
+                    u[r] = u[r] + yj * Q[j][r]
+                }
+            }
+            let uNorm: float64 = vecNorm(u)
+            if (uNorm > 0.0) {
+                for r: int32 in 0..n {
+                    u[r] = u[r] / uNorm
+                }
+            }
+            curVecs.append(u)
+        }
+
+        bestVals = curVals
+        bestVecs = curVecs
+
+        if (invariantHit || kDim >= n || maxBound <= tol || restart == maxRestarts || pKeep >= m - 1) {
+            break
+        }
+
+        // Thick-restart: keep pKeep Ritz vectors + normalized residual f / lastBeta
+        let mut keepNow: int32 = pKeep
+        if (keepNow > kDim - 1) {
+            keepNow = kDim - 1
+        }
+        let mut Qnext: [[float64]] = []
+        let Tnext: DenseMatrix = zeros(m, m)
+
+        for idx: int32 in 0..keepNow {
+            let mut sel: int32 = idx
+            if (wantLargest) {
+                sel = kDim - 1 - idx
+            }
+            let y: [float64] = eigT.vectors[sel]
+            let mut u: [float64] = vecZeros(n)
+            for j: int32 in 0..kDim {
+                let yj: float64 = y[j]
+                for r: int32 in 0..n {
+                    u[r] = u[r] + yj * Q[j][r]
+                }
+            }
+            let uNorm: float64 = vecNorm(u)
+            if (uNorm > 0.0) {
+                for r: int32 in 0..n {
+                    u[r] = u[r] / uNorm
+                }
+            }
+            Qnext.append(u)
+            Tnext.set(idx, idx, eigT.values[sel])
+            let coupling: float64 = lastBeta * y[kDim - 1]
+            Tnext.set(idx, keepNow, coupling)
+            Tnext.set(keepNow, idx, coupling)
+        }
+
+        let mut fUnit: [float64] = vecZeros(n)
+        for r: int32 in 0..n {
+            fUnit[r] = lastResidual[r] / lastBeta
+        }
+        Qnext.append(fUnit)
+
+        Q = Qnext
+        T = Tnext
+        startJ = keepNow
+        restart = restart + 1
+    }
+
+    return new EigenResult(bestVals, bestVecs)
+}
+
+export fn lanczosSmallest(A: SparseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
+    return _lanczosThickRestart(A, k, krylovDim, false)
+}
+
+export fn lanczosLargest(A: SparseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
+    return _lanczosThickRestart(A, k, krylovDim, true)
+}
+
+export fn lanczosSmallestDense(A: DenseMatrix, k: int32, krylovDim: int32 = 0): EigenResult {
+    return lanczosSmallest(fromDense(A), k, krylovDim)
+}

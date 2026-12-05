@@ -28,6 +28,7 @@ export class CppEmitter {
         this.unitNames = new Set();
         this.singletonUnits = new Set();
         this.functionDecls = new Map();
+        this.userMethodReturnTypes = new Map();
         this._memberVars = new Set();
         this.varTypeMap = new Map();
         this.currentPath = [];
@@ -415,6 +416,8 @@ export class CppEmitter {
                         }
                     }
                     const { baseClassName } = this._extractBaseClassName(objType);
+                    const userRet = this.userMethodReturnTypes.get(`${baseClassName}.${expr.callee.member}`);
+                    if (userRet) return this.mapType(userRet);
                     const found = this._findModuleSymbol(baseClassName);
                     const mRet = this._resolveSymbolReturnType(found?.sym?.methods?.[expr.callee.member]);
                     if (mRet) return mRet;
@@ -859,8 +862,18 @@ export class CppEmitter {
                     if (s.type === 'UnitDeclaration') {
                         this.unitNames.add(s.name);
                         if (s.isSingleton) this.singletonUnits.add(s.name);
+                        for (const b of (s.body || [])) {
+                            if (b.type === 'MethodDeclaration') {
+                                this.userMethodReturnTypes.set(`${s.name}.${b.name}`, b.returnType || 'void');
+                            }
+                        }
                     } else if (s.type === 'ClassDeclaration') {
                         this.classNames.add(s.name);
+                        for (const b of (s.body || [])) {
+                            if (b.type === 'MethodDeclaration') {
+                                this.userMethodReturnTypes.set(`${s.name}.${b.name}`, b.returnType || 'void');
+                            }
+                        }
                     } else if (s.type === 'StructDeclaration') {
                         this.structNames.add(s.name);
                     } else if (s.type === 'FunctionDeclaration') {
@@ -2093,7 +2106,9 @@ export class CppEmitter {
             }
 
             case 'ReturnStatement': {
-                if (!node.argument) return 'return;';
+                if (!node.argument) {
+                    return this.currentReturnType === 'Horizon::System::Signal' ? 'return {};' : 'return;';
+                }
                 const arg = this.visit(node.argument);
                 return `return ${arg}${arg.endsWith(';') ? '' : ';'}`;
             }
@@ -2919,7 +2934,7 @@ export class CppEmitter {
             const prefix = (this._inBehavior) ? '_self_ptr' : 'this';
             this.output += this.indent() + '// Wait for top-level instantiated units to finish\n';
             for (const v of waitVars) {
-                this.output += this.indent() + `if (${prefix}->${v}) ${prefix}->${v}->wait();\n`;
+                this.output += this.indent() + `if (!${prefix}->_is_killed && ${prefix}->${v}) ${prefix}->${v}->wait();\n`;
             }
         }
 

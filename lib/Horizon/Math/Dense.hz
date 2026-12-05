@@ -1,0 +1,344 @@
+from Horizon.Math import sqrt, abs
+
+fn vecZeros(n: int32): [float64] {
+    if (n < 0) {
+        throw ValueError("vecZeros: size must be non-negative")
+    }
+    res: [float64] = []
+    for i: int32 in 0..n {
+        res.append(0.0)
+    }
+    return res
+}
+
+fn vecDot(a: [float64], b: [float64]): float64 {
+    if (a.length != b.length) {
+        throw ValueError("vecDot: vector length mismatch")
+    }
+    acc: float64 = 0.0
+    for i: int32 in 0..a.length {
+        acc += a[i] * b[i]
+    }
+    return acc
+}
+
+fn vecNorm(a: [float64]): float64 {
+    return sqrt(vecDot(a, a))
+}
+
+fn vecScale(a: [float64], k: float64): [float64] {
+    res: [float64] = []
+    for i: int32 in 0..a.length {
+        res.append(a[i] * k)
+    }
+    return res
+}
+
+fn vecAxpy(a: float64, x: [float64], y: [float64]): [float64] {
+    if (x.length != y.length) {
+        throw ValueError("vecAxpy: vector length mismatch")
+    }
+    res: [float64] = []
+    for i: int32 in 0..x.length {
+        res.append(a * x[i] + y[i])
+    }
+    return res
+}
+
+fn vecSub(a: [float64], b: [float64]): [float64] {
+    if (a.length != b.length) {
+        throw ValueError("vecSub: vector length mismatch")
+    }
+    res: [float64] = []
+    for i: int32 in 0..a.length {
+        res.append(a[i] - b[i])
+    }
+    return res
+}
+
+class DenseMatrix {
+    rows: int32 = 0
+    cols: int32 = 0
+    data: [float64] = []
+
+    constructor(rows: int32, cols: int32) {
+        if (rows < 0 || cols < 0) {
+            throw ValueError("DenseMatrix: dimensions must be non-negative")
+        }
+        this.rows = rows
+        this.cols = cols
+        this.data = []
+        total: int32 = rows * cols
+        for i: int32 in 0..total {
+            this.data.append(0.0)
+        }
+    }
+
+    at(r: int32, c: int32): float64 {
+        if (r < 0 || r >= this.rows || c < 0 || c >= this.cols) {
+            throw ValueError("DenseMatrix.at: index out of bounds")
+        }
+        return this.data[r * this.cols + c]
+    }
+
+    set(r: int32, c: int32, val: float64) {
+        if (r < 0 || r >= this.rows || c < 0 || c >= this.cols) {
+            throw ValueError("DenseMatrix.set: index out of bounds")
+        }
+        this.data[r * this.cols + c] = val
+    }
+
+    row(r: int32): [float64] {
+        if (r < 0 || r >= this.rows) {
+            throw ValueError("DenseMatrix.row: row index out of bounds")
+        }
+        res: [float64] = []
+        offset: int32 = r * this.cols
+        for c: int32 in 0..this.cols {
+            res.append(this.data[offset + c])
+        }
+        return res
+    }
+
+    col(c: int32): [float64] {
+        if (c < 0 || c >= this.cols) {
+            throw ValueError("DenseMatrix.col: column index out of bounds")
+        }
+        res: [float64] = []
+        for r: int32 in 0..this.rows {
+            res.append(this.data[r * this.cols + c])
+        }
+        return res
+    }
+
+    clone(): DenseMatrix {
+        res: DenseMatrix = new DenseMatrix(this.rows, this.cols)
+        total: int32 = this.data.length
+        for i: int32 in 0..total {
+            res.data[i] = this.data[i]
+        }
+        return res
+    }
+
+    transpose(): DenseMatrix {
+        res: DenseMatrix = new DenseMatrix(this.cols, this.rows)
+        for r: int32 in 0..this.rows {
+            rowOff: int32 = r * this.cols
+            for c: int32 in 0..this.cols {
+                res.data[c * this.rows + r] = this.data[rowOff + c]
+            }
+        }
+        return res
+    }
+
+    add(other: DenseMatrix): DenseMatrix {
+        if (this.rows != other.rows || this.cols != other.cols) {
+            throw ValueError("DenseMatrix.add: dimension mismatch")
+        }
+        res: DenseMatrix = new DenseMatrix(this.rows, this.cols)
+        total: int32 = this.data.length
+        for i: int32 in 0..total {
+            res.data[i] = this.data[i] + other.data[i]
+        }
+        return res
+    }
+
+    sub(other: DenseMatrix): DenseMatrix {
+        if (this.rows != other.rows || this.cols != other.cols) {
+            throw ValueError("DenseMatrix.sub: dimension mismatch")
+        }
+        res: DenseMatrix = new DenseMatrix(this.rows, this.cols)
+        total: int32 = this.data.length
+        for i: int32 in 0..total {
+            res.data[i] = this.data[i] - other.data[i]
+        }
+        return res
+    }
+
+    scale(k: float64): DenseMatrix {
+        res: DenseMatrix = new DenseMatrix(this.rows, this.cols)
+        total: int32 = this.data.length
+        for i: int32 in 0..total {
+            res.data[i] = this.data[i] * k
+        }
+        return res
+    }
+
+    matvec(v: [float64]): [float64] {
+        if (v.length != this.cols) {
+            throw ValueError("DenseMatrix.matvec: dimension mismatch")
+        }
+        res: [float64] = []
+        for r: int32 in 0..this.rows {
+            acc: float64 = 0.0
+            offset: int32 = r * this.cols
+            for c: int32 in 0..this.cols {
+                acc += this.data[offset + c] * v[c]
+            }
+            res.append(acc)
+        }
+        return res
+    }
+
+    matmul(other: DenseMatrix): DenseMatrix {
+        if (this.cols != other.rows) {
+            throw ValueError("DenseMatrix.matmul: dimension mismatch")
+        }
+        res: DenseMatrix = new DenseMatrix(this.rows, other.cols)
+        for r: int32 in 0..this.rows {
+            rowOff: int32 = r * this.cols
+            resOff: int32 = r * other.cols
+            for k: int32 in 0..this.cols {
+                aVal: float64 = this.data[rowOff + k]
+                if (aVal != 0.0) {
+                    bOff: int32 = k * other.cols
+                    for c: int32 in 0..other.cols {
+                        res.data[resOff + c] += aVal * other.data[bOff + c]
+                    }
+                }
+            }
+        }
+        return res
+    }
+
+    trace(): float64 {
+        if (this.rows != this.cols) {
+            throw ValueError("DenseMatrix.trace: matrix must be square")
+        }
+        acc: float64 = 0.0
+        for i: int32 in 0..this.rows {
+            acc += this.data[i * this.cols + i]
+        }
+        return acc
+    }
+
+    frobeniusNorm(): float64 {
+        acc: float64 = 0.0
+        total: int32 = this.data.length
+        for i: int32 in 0..total {
+            val: float64 = this.data[i]
+            acc += val * val
+        }
+        return sqrt(acc)
+    }
+}
+
+fn zeros(r: int32, c: int32): DenseMatrix {
+    return new DenseMatrix(r, c)
+}
+
+fn ones(r: int32, c: int32): DenseMatrix {
+    m: DenseMatrix = new DenseMatrix(r, c)
+    total: int32 = m.data.length
+    for i: int32 in 0..total {
+        m.data[i] = 1.0
+    }
+    return m
+}
+
+fn eye(n: int32): DenseMatrix {
+    m: DenseMatrix = new DenseMatrix(n, n)
+    for i: int32 in 0..n {
+        m.data[i * n + i] = 1.0
+    }
+    return m
+}
+
+fn diag(v: [float64]): DenseMatrix {
+    n: int32 = v.length
+    m: DenseMatrix = new DenseMatrix(n, n)
+    for i: int32 in 0..n {
+        m.data[i * n + i] = v[i]
+    }
+    return m
+}
+
+fn fromRows(rows: [[float64]]): DenseMatrix {
+    rCount: int32 = rows.length
+    if (rCount == 0) {
+        return new DenseMatrix(0, 0)
+    }
+    firstRow: [float64] = rows[0]
+    cCount: int32 = firstRow.length
+    m: DenseMatrix = new DenseMatrix(rCount, cCount)
+    for r: int32 in 0..rCount {
+        curRow: [float64] = rows[r]
+        if (curRow.length != cCount) {
+            throw ValueError("fromRows: inconsistent row lengths")
+        }
+        rowOff: int32 = r * cCount
+        for c: int32 in 0..cCount {
+            m.data[rowOff + c] = curRow[c]
+        }
+    }
+    return m
+}
+
+fn solveLinear(A: DenseMatrix, b: [float64]): [float64] {
+    if (A.rows != A.cols) {
+        throw ValueError("solveLinear: matrix A must be square")
+    }
+    n: int32 = A.rows
+    if (b.length != n) {
+        throw ValueError("solveLinear: dimension mismatch between A and b")
+    }
+    if (n == 0) {
+        emptyRes: [float64] = []
+        return emptyRes
+    }
+
+    M: DenseMatrix = A.clone()
+    rhs: [float64] = []
+    for i: int32 in 0..n {
+        rhs.append(b[i])
+    }
+
+    for col: int32 in 0..n {
+        pivotRow: int32 = col
+        maxVal: float64 = abs(M.data[col * n + col])
+        for r: int32 in (col + 1)..n {
+            cand: float64 = abs(M.data[r * n + col])
+            if (cand > maxVal) {
+                maxVal = cand
+                pivotRow = r
+            }
+        }
+
+        if (maxVal <= 0.000000000000001) {
+            throw ValueError("solveLinear: matrix is singular")
+        }
+
+        if (pivotRow != col) {
+            for c: int32 in col..n {
+                tmp: float64 = M.data[col * n + c]
+                M.data[col * n + c] = M.data[pivotRow * n + c]
+                M.data[pivotRow * n + c] = tmp
+            }
+            tmpB: float64 = rhs[col]
+            rhs[col] = rhs[pivotRow]
+            rhs[pivotRow] = tmpB
+        }
+
+        pivotVal: float64 = M.data[col * n + col]
+        for r2: int32 in (col + 1)..n {
+            factor: float64 = M.data[r2 * n + col] / pivotVal
+            M.data[r2 * n + col] = 0.0
+            for c2: int32 in (col + 1)..n {
+                M.data[r2 * n + c2] = M.data[r2 * n + c2] - factor * M.data[col * n + c2]
+            }
+            rhs[r2] = rhs[r2] - factor * rhs[col]
+        }
+    }
+
+    x: [float64] = vecZeros(n)
+    rowIdx: int32 = n - 1
+    while (rowIdx >= 0) {
+        sumVal: float64 = rhs[rowIdx]
+        for j: int32 in (rowIdx + 1)..n {
+            sumVal = sumVal - M.data[rowIdx * n + j] * x[j]
+        }
+        x[rowIdx] = sumVal / M.data[rowIdx * n + rowIdx]
+        rowIdx = rowIdx - 1
+    }
+    return x
+}

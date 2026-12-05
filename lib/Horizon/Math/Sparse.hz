@@ -1,0 +1,310 @@
+from Horizon.Math import abs
+from Horizon.Math.Dense import DenseMatrix
+
+class SparseMatrix {
+    rows: int32 = 0
+    cols: int32 = 0
+    rowPtr: [int32] = []
+    colIdx: [int32] = []
+    values: [float64] = []
+
+    constructor(rows: int32, cols: int32) {
+        if (rows < 0 || cols < 0) {
+            throw ValueError("SparseMatrix: dimensions must be non-negative")
+        }
+        this.rows = rows
+        this.cols = cols
+        this.rowPtr = []
+        for i: int32 in 0..(rows + 1) {
+            this.rowPtr.append(0)
+        }
+        this.colIdx = []
+        this.values = []
+    }
+
+    nnz(): int32 {
+        return this.values.length
+    }
+
+    density(): float64 {
+        rFloat: float64 = this.rows
+        cFloat: float64 = this.cols
+        total: float64 = rFloat * cFloat
+        if (total == 0.0) {
+            return 0.0
+        }
+        nnzVal: float64 = this.values.length
+        return nnzVal / total
+    }
+
+    at(r: int32, c: int32): float64 {
+        if (r < 0 || r >= this.rows || c < 0 || c >= this.cols) {
+            throw ValueError("SparseMatrix.at: index out of bounds")
+        }
+        start: int32 = this.rowPtr[r]
+        endIdx: int32 = this.rowPtr[r + 1]
+        for idx: int32 in start..endIdx {
+            if (this.colIdx[idx] == c) {
+                return this.values[idx]
+            }
+        }
+        return 0.0
+    }
+
+    matvec(v: [float64]): [float64] {
+        if (v.length != this.cols) {
+            throw ValueError("SparseMatrix.matvec: dimension mismatch")
+        }
+        res: [float64] = []
+        for r: int32 in 0..this.rows {
+            acc: float64 = 0.0
+            start: int32 = this.rowPtr[r]
+            endIdx: int32 = this.rowPtr[r + 1]
+            for idx: int32 in start..endIdx {
+                acc += this.values[idx] * v[this.colIdx[idx]]
+            }
+            res.append(acc)
+        }
+        return res
+    }
+
+    toDense(): DenseMatrix {
+        res: DenseMatrix = new DenseMatrix(this.rows, this.cols)
+        for r: int32 in 0..this.rows {
+            start: int32 = this.rowPtr[r]
+            endIdx: int32 = this.rowPtr[r + 1]
+            for idx: int32 in start..endIdx {
+                res.set(r, this.colIdx[idx], this.values[idx])
+            }
+        }
+        return res
+    }
+}
+
+fn _sparseSiftDown(colsArr: [int32], valsArr: [float64], base: int32, heapSize: int32, rootInit: int32) {
+    root: int32 = rootInit
+    while (true) {
+        left: int32 = 2 * root + 1
+        if (left >= heapSize) {
+            break
+        }
+        largest: int32 = root
+        if (colsArr[base + left] > colsArr[base + largest]) {
+            largest = left
+        }
+        right: int32 = left + 1
+        if (right < heapSize && colsArr[base + right] > colsArr[base + largest]) {
+            largest = right
+        }
+        if (largest == root) {
+            break
+        }
+        tmpC: int32 = colsArr[base + root]
+        colsArr[base + root] = colsArr[base + largest]
+        colsArr[base + largest] = tmpC
+        tmpV: float64 = valsArr[base + root]
+        valsArr[base + root] = valsArr[base + largest]
+        valsArr[base + largest] = tmpV
+        root = largest
+    }
+}
+
+fn _sparseSortRow(colsArr: [int32], valsArr: [float64], start: int32, endIdx: int32) {
+    len: int32 = endIdx - start
+    if (len <= 1) {
+        return
+    }
+    i: int32 = len / 2 - 1
+    while (i >= 0) {
+        _sparseSiftDown(colsArr, valsArr, start, len, i)
+        i = i - 1
+    }
+    endOffset: int32 = len - 1
+    while (endOffset > 0) {
+        tmpC: int32 = colsArr[start]
+        colsArr[start] = colsArr[start + endOffset]
+        colsArr[start + endOffset] = tmpC
+        tmpV: float64 = valsArr[start]
+        valsArr[start] = valsArr[start + endOffset]
+        valsArr[start + endOffset] = tmpV
+        _sparseSiftDown(colsArr, valsArr, start, endOffset, 0)
+        endOffset = endOffset - 1
+    }
+}
+
+class SparseBuilder {
+    rows: int32 = 0
+    cols: int32 = 0
+    rIdx: [int32] = []
+    cIdx: [int32] = []
+    vals: [float64] = []
+
+    constructor(rows: int32, cols: int32) {
+        if (rows < 0 || cols < 0) {
+            throw ValueError("SparseBuilder: dimensions must be non-negative")
+        }
+        this.rows = rows
+        this.cols = cols
+        this.rIdx = []
+        this.cIdx = []
+        this.vals = []
+    }
+
+    add(r: int32, c: int32, val: float64) {
+        if (r < 0 || r >= this.rows || c < 0 || c >= this.cols) {
+            throw ValueError("SparseBuilder.add: index out of bounds")
+        }
+        if (val == 0.0) {
+            return
+        }
+        this.rIdx.append(r)
+        this.cIdx.append(c)
+        this.vals.append(val)
+    }
+
+    build(): SparseMatrix {
+        mat: SparseMatrix = new SparseMatrix(this.rows, this.cols)
+        totalEntries: int32 = this.rIdx.length
+        if (totalEntries == 0) {
+            return mat
+        }
+
+        counts: [int32] = []
+        for r: int32 in 0..this.rows {
+            counts.append(0)
+        }
+        for k: int32 in 0..totalEntries {
+            rowNum: int32 = this.rIdx[k]
+            counts[rowNum] = counts[rowNum] + 1
+        }
+
+        offsets: [int32] = []
+        cursor: [int32] = []
+        running: int32 = 0
+        offsets.append(0)
+        for r2: int32 in 0..this.rows {
+            cursor.append(running)
+            running = running + counts[r2]
+            offsets.append(running)
+        }
+
+        bucketCol: [int32] = []
+        bucketVal: [float64] = []
+        for k2: int32 in 0..totalEntries {
+            bucketCol.append(0)
+            bucketVal.append(0.0)
+        }
+        for k3: int32 in 0..totalEntries {
+            r3: int32 = this.rIdx[k3]
+            pos: int32 = cursor[r3]
+            bucketCol[pos] = this.cIdx[k3]
+            bucketVal[pos] = this.vals[k3]
+            cursor[r3] = pos + 1
+        }
+
+        mat.rowPtr[0] = 0
+        for r4: int32 in 0..this.rows {
+            start: int32 = offsets[r4]
+            endIdx: int32 = offsets[r4 + 1]
+            if (start < endIdx) {
+                _sparseSortRow(bucketCol, bucketVal, start, endIdx)
+                curCol: int32 = bucketCol[start]
+                curVal: float64 = bucketVal[start]
+                for p: int32 in (start + 1)..endIdx {
+                    colNum: int32 = bucketCol[p]
+                    valNum: float64 = bucketVal[p]
+                    if (colNum == curCol) {
+                        curVal = curVal + valNum
+                    } else {
+                        if (curVal != 0.0) {
+                            mat.colIdx.append(curCol)
+                            mat.values.append(curVal)
+                        }
+                        curCol = colNum
+                        curVal = valNum
+                    }
+                }
+                if (curVal != 0.0) {
+                    mat.colIdx.append(curCol)
+                    mat.values.append(curVal)
+                }
+            }
+            mat.rowPtr[r4 + 1] = mat.colIdx.length
+        }
+
+        return mat
+    }
+}
+
+fn fromDense(m: DenseMatrix, tol: float64 = 0.000000000001): SparseMatrix {
+    res: SparseMatrix = new SparseMatrix(m.rows, m.cols)
+    res.rowPtr[0] = 0
+    for r: int32 in 0..m.rows {
+        rowOff: int32 = r * m.cols
+        for c: int32 in 0..m.cols {
+            val: float64 = m.data[rowOff + c]
+            if (abs(val) > tol) {
+                res.colIdx.append(c)
+                res.values.append(val)
+            }
+        }
+        res.rowPtr[r + 1] = res.colIdx.length
+    }
+    return res
+}
+
+fn laplacian1D(n: int32): SparseMatrix {
+    if (n < 0) {
+        throw ValueError("laplacian1D: n must be non-negative")
+    }
+    res: SparseMatrix = new SparseMatrix(n, n)
+    res.rowPtr[0] = 0
+    for i: int32 in 0..n {
+        if (i > 0) {
+            res.colIdx.append(i - 1)
+            res.values.append(-1.0)
+        }
+        res.colIdx.append(i)
+        res.values.append(2.0)
+        if (i + 1 < n) {
+            res.colIdx.append(i + 1)
+            res.values.append(-1.0)
+        }
+        res.rowPtr[i + 1] = res.colIdx.length
+    }
+    return res
+}
+
+fn laplacian2D(nx: int32, ny: int32): SparseMatrix {
+    if (nx < 0 || ny < 0) {
+        throw ValueError("laplacian2D: grid dimensions must be non-negative")
+    }
+    n: int32 = nx * ny
+    res: SparseMatrix = new SparseMatrix(n, n)
+    res.rowPtr[0] = 0
+    for iy: int32 in 0..ny {
+        for ix: int32 in 0..nx {
+            idx: int32 = iy * nx + ix
+            if (iy > 0) {
+                res.colIdx.append(idx - nx)
+                res.values.append(-1.0)
+            }
+            if (ix > 0) {
+                res.colIdx.append(idx - 1)
+                res.values.append(-1.0)
+            }
+            res.colIdx.append(idx)
+            res.values.append(4.0)
+            if (ix + 1 < nx) {
+                res.colIdx.append(idx + 1)
+                res.values.append(-1.0)
+            }
+            if (iy + 1 < ny) {
+                res.colIdx.append(idx + nx)
+                res.values.append(-1.0)
+            }
+            res.rowPtr[idx + 1] = res.colIdx.length
+        }
+    }
+    return res
+}

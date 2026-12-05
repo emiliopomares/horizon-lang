@@ -1,0 +1,89 @@
+from Horizon.System.IO import Console
+from Horizon.Math import sin, cos, abs, PI
+from Horizon.Math.Dense import DenseMatrix, fromRows, solveLinear, vecSub, vecNorm
+from Horizon.Math.Sparse import SparseMatrix, laplacian1D, laplacian2D
+from Horizon.Math.Eigen import EigenResult, jacobiEigen, lanczosSmallest, rayleighResidual
+from Horizon.Math.SVD import SVDResult, svd, svdReconstruct
+from Horizon.Math.PCA import PCAResult, pca, pcaInverseTransform
+from Horizon.Math.FFT import FFTResult, rfft, ifft
+
+// 1. Dense linear solver (Gaussian elimination with partial pivoting)
+A: DenseMatrix = fromRows([
+    [3.0, 2.0, -1.0],
+    [2.0, -2.0, 4.0],
+    [-1.0, 0.5, -1.0]
+])
+b: [float64] = [1.0, -2.0, 0.0]
+x: [float64] = solveLinear(A, b)
+linErr: float64 = vecNorm(vecSub(A.matvec(x), b))
+Console.log($"DENSE_SOLVE_OK={linErr < 0.000000001}")
+
+// 2. Sparse CSR + Krylov Thick-Restart Lanczos (4 smallest eigenpairs of 1D Laplacian N=60, krylovDim=24)
+L1: SparseMatrix = laplacian1D(60)
+eig1: EigenResult = lanczosSmallest(L1, 4, 24)
+maxEigErr: float64 = 0.0
+maxRes: float64 = 0.0
+for k: int32 in 0..4 {
+    exact: float64 = 2.0 - 2.0 * cos(PI * (1.0 * (k + 1)) / 61.0)
+    err: float64 = abs(eig1.values[k] - exact)
+    if (err > maxEigErr) { maxEigErr = err }
+    res: float64 = rayleighResidual(L1, eig1.values[k], eig1.vectors[k])
+    if (res > maxRes) { maxRes = res }
+}
+Console.log($"SPARSE_NNZ={L1.nnz()} LANCZOS_1D_OK={maxEigErr < 0.0001 && maxRes < 0.001} EIG_ERR={maxEigErr} RES={maxRes}")
+
+// 2b. Sparse 2D Laplacian (8x8 grid = 64x64 CSR)
+L2: SparseMatrix = laplacian2D(8, 8)
+eig2: EigenResult = lanczosSmallest(L2, 2, 36)
+exact2D: float64 = 2.0 * (2.0 - 2.0 * cos(PI / 9.0))
+err2D: float64 = abs(eig2.values[0] - exact2D)
+Console.log($"LANCZOS_2D_OK={err2D < 0.001}")
+
+// 3. SVD decomposition & exact reconstruction on rectangular 4x3 matrix
+M: DenseMatrix = fromRows([
+    [1.0, 2.0, 3.0],
+    [4.0, 5.0, 6.0],
+    [7.0, 8.0, 10.0],
+    [2.0, 1.0, 4.0]
+])
+sres: SVDResult = svd(M)
+Mrec: DenseMatrix = svdReconstruct(sres, 0)
+svdErr: float64 = M.sub(Mrec).frobeniusNorm()
+Mlow: DenseMatrix = svdReconstruct(sres, 1)
+lowRankErr: float64 = M.sub(Mlow).frobeniusNorm()
+Console.log($"SVD_OK={svdErr < 0.00000001 && lowRankErr > 0.1}")
+
+// 4. PCA on nearly planar 3D dataset -> 2 principal components capture >99% variance
+X: DenseMatrix = fromRows([
+    [1.0, 2.0, 3.01],
+    [2.0, 1.0, 2.99],
+    [3.0, 4.0, 7.02],
+    [4.0, 3.0, 6.98],
+    [5.0, 6.0, 11.01],
+    [6.0, 5.0, 10.99]
+])
+pres: PCAResult = pca(X, 2)
+varSum: float64 = pres.explainedVarianceRatio[0] + pres.explainedVarianceRatio[1]
+Xrec: DenseMatrix = pcaInverseTransform(pres.projected, pres)
+pcaErr: float64 = X.sub(Xrec).frobeniusNorm()
+Console.log($"PCA_OK={varSum > 0.999 && pcaErr < 0.05}")
+
+// 5. FFT / IFFT (N=64 signal with tones at bin 5 and bin 19)
+sig: [float64] = []
+for n: int32 in 0..64 {
+    t: float64 = (1.0 * n) / 64.0
+    sig.append(sin(2.0 * PI * 5.0 * t) + 0.5 * cos(2.0 * PI * 19.0 * t))
+}
+spec: FFTResult = rfft(sig)
+mags: [float64] = spec.magnitudes()
+peak5: bool = mags[5] > 30.0
+peak19: bool = mags[19] > 14.0
+quiet10: bool = mags[10] < 0.000001
+
+inv: FFTResult = ifft(spec)
+maxFftErr: float64 = 0.0
+for n: int32 in 0..64 {
+    e: float64 = abs(inv.re[n] - sig[n])
+    if (e > maxFftErr) { maxFftErr = e }
+}
+Console.log($"FFT_OK={peak5 && peak19 && quiet10 && maxFftErr < 0.0000000001}")

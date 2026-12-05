@@ -1,0 +1,187 @@
+from Horizon.Math import sqrt, abs
+from Horizon.Math.Dense import DenseMatrix, zeros, vecDot, vecNorm
+from Horizon.Math.Eigen import EigenResult, jacobiEigen
+
+export class SVDResult {
+    U: DenseMatrix
+    S: [float64] = []
+    Vt: DenseMatrix
+
+    constructor(U: DenseMatrix, S: [float64], Vt: DenseMatrix) {
+        this.U = U
+        this.S = S
+        this.Vt = Vt
+    }
+}
+
+fn _cgs2(vec: [float64], basis: [[float64]], dim: int32): [float64] {
+    let mut w: [float64] = vec
+    let count: int32 = basis.length
+    for passIdx: int32 in 0..2 {
+        for j: int32 in 0..count {
+            let h: float64 = vecDot(basis[j], w)
+            for i: int32 in 0..dim {
+                w[i] = w[i] - h * basis[j][i]
+            }
+        }
+    }
+    return w
+}
+
+fn _orthonormalCompletion(basis: [[float64]], dim: int32): [float64] {
+    let mut bestVec: [float64] = [float64].alloc(dim)
+    let mut bestNorm: float64 = -1.0
+
+    for k: int32 in 0..dim {
+        let mut e: [float64] = [float64].alloc(dim)
+        e[k] = 1.0
+        let w: [float64] = _cgs2(e, basis, dim)
+        let nw: float64 = vecNorm(w)
+        if (nw > bestNorm) {
+            bestNorm = nw
+            bestVec = w
+        }
+        if (bestNorm > 0.5) {
+            break
+        }
+    }
+
+    if (bestNorm > 0.0) {
+        for i: int32 in 0..dim {
+            bestVec[i] = bestVec[i] / bestNorm
+        }
+    }
+    return bestVec
+}
+
+fn _finishSingularVector(vec: [float64], basis: [[float64]], dim: int32, tol: float64): [float64] {
+    let mut w: [float64] = _cgs2(vec, basis, dim)
+    let wNorm: float64 = vecNorm(w)
+    if (wNorm > tol) {
+        for i: int32 in 0..dim {
+            w[i] = w[i] / wNorm
+        }
+        return w
+    }
+    return _orthonormalCompletion(basis, dim)
+}
+
+export fn svd(A: DenseMatrix): SVDResult {
+    let m: int32 = A.rows
+    let n: int32 = A.cols
+    if (m <= 0 || n <= 0) {
+        return new SVDResult(zeros(0, 0), [], zeros(0, 0))
+    }
+
+    let mut r: int32 = m
+    if (n < r) {
+        r = n
+    }
+
+    let U: DenseMatrix = zeros(m, r)
+    let Vt: DenseMatrix = zeros(r, n)
+    let mut S: [float64] = []
+    let tol: float64 = 0.000000000001
+
+    if (m >= n) {
+        let AtA: DenseMatrix = A.transpose().matmul(A)
+        let eig: EigenResult = jacobiEigen(AtA)
+        let mut uBasis: [[float64]] = []
+
+        for i: int32 in 0..r {
+            let idx: int32 = n - 1 - i
+            let mut lam: float64 = eig.values[idx]
+            if (lam < 0.0) {
+                lam = 0.0
+            }
+            let sigma: float64 = sqrt(lam)
+            S.append(sigma)
+
+            let v: [float64] = eig.vectors[idx]
+            for col: int32 in 0..n {
+                Vt.set(i, col, v[col])
+            }
+
+            let mut u: [float64] = [float64].alloc(m)
+            if (sigma > tol) {
+                for row: int32 in 0..m {
+                    let mut acc: float64 = 0.0
+                    for col: int32 in 0..n {
+                        acc = acc + A.at(row, col) * v[col]
+                    }
+                    u[row] = acc / sigma
+                }
+                u = _finishSingularVector(u, uBasis, m, tol)
+            } else {
+                u = _orthonormalCompletion(uBasis, m)
+            }
+
+            uBasis.append(u)
+            for row: int32 in 0..m {
+                U.set(row, i, u[row])
+            }
+        }
+    } else {
+        let AAt: DenseMatrix = A.matmul(A.transpose())
+        let eig: EigenResult = jacobiEigen(AAt)
+        let mut vBasis: [[float64]] = []
+
+        for i: int32 in 0..r {
+            let idx: int32 = m - 1 - i
+            let mut lam: float64 = eig.values[idx]
+            if (lam < 0.0) {
+                lam = 0.0
+            }
+            let sigma: float64 = sqrt(lam)
+            S.append(sigma)
+
+            let u: [float64] = eig.vectors[idx]
+            for row: int32 in 0..m {
+                U.set(row, i, u[row])
+            }
+
+            let mut v: [float64] = [float64].alloc(n)
+            if (sigma > tol) {
+                for col: int32 in 0..n {
+                    let mut acc: float64 = 0.0
+                    for row: int32 in 0..m {
+                        acc = acc + A.at(row, col) * u[row]
+                    }
+                    v[col] = acc / sigma
+                }
+                v = _finishSingularVector(v, vBasis, n, tol)
+            } else {
+                v = _orthonormalCompletion(vBasis, n)
+            }
+
+            vBasis.append(v)
+            for col: int32 in 0..n {
+                Vt.set(i, col, v[col])
+            }
+        }
+    }
+
+    return new SVDResult(U, S, Vt)
+}
+
+export fn svdReconstruct(res: SVDResult, rank: int32 = 0): DenseMatrix {
+    let m: int32 = res.U.rows
+    let n: int32 = res.Vt.cols
+    let sLen: int32 = res.S.length
+    let mut k: int32 = rank
+    if (rank <= 0 || rank > sLen) {
+        k = sLen
+    }
+
+    let out: DenseMatrix = zeros(m, n)
+    for i: int32 in 0..m {
+        for j: int32 in 0..n {
+            let mut acc: float64 = 0.0
+            for p: int32 in 0..k {
+                acc = acc + res.U.at(i, p) * res.S[p] * res.Vt.at(p, j)
+            }
+            out.set(i, j, acc)
+        }
+    }
+    return out
+}

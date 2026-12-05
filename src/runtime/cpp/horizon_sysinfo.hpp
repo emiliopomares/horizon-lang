@@ -1,5 +1,7 @@
 #pragma once
 
+#include "horizon_runtime.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -242,6 +244,10 @@ namespace Horizon {
                     << " | " << cpuCores() << " cores (" << cpuThreads() << " threads)"
                     << " | " << totalMemoryMB() << " MB RAM (" << availableMemoryMB() << " MB avail)";
                 return oss.str();
+            }
+
+            inline int64_t liveObjects() {
+                return Horizon::System::HierarchyNode::liveNodes();
             }
 
         } // namespace Info

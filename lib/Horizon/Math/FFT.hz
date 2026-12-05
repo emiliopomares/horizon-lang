@@ -1,0 +1,167 @@
+from Horizon.Math import sin, cos, sqrt, PI
+
+// Complex spectrum result holding real and imaginary parts per frequency bin.
+class FFTResult {
+    re: [float64] = []
+    im: [float64] = []
+
+    constructor(re: [float64], im: [float64]) {
+        this.re = re
+        this.im = im
+    }
+
+    length(): int32 {
+        return this.re.length
+    }
+
+    magnitudes(): [float64] {
+        let n: int32 = this.re.length
+        let out: [float64] = [float64].alloc(n)
+        for i: int32 in 0..n {
+            let r: float64 = this.re[i]
+            let m: float64 = this.im[i]
+            out[i] = sqrt(r * r + m * m)
+        }
+        return out
+    }
+
+    powerSpectrum(): [float64] {
+        let n: int32 = this.re.length
+        let out: [float64] = [float64].alloc(n)
+        for i: int32 in 0..n {
+            let r: float64 = this.re[i]
+            let m: float64 = this.im[i]
+            out[i] = r * r + m * m
+        }
+        return out
+    }
+}
+
+// Returns the smallest power of 2 greater than or equal to n (minimum 1).
+fn nextPow2(n: int32): int32 {
+    if (n <= 1) {
+        return 1
+    }
+    let mut p: int32 = 1
+    while (p < n) {
+        p = p * 2
+    }
+    return p
+}
+
+// Generates a Hann window of length n.
+fn hannWindow(n: int32): [float64] {
+    if (n <= 0) {
+        return [float64].alloc(0)
+    }
+    let out: [float64] = [float64].alloc(n)
+    if (n == 1) {
+        out[0] = 1.0
+        return out
+    }
+    let denom: float64 = n - 1
+    for i: int32 in 0..n {
+        let iF: float64 = i
+        out[i] = 0.5 * (1.0 - cos(2.0 * PI * iF / denom))
+    }
+    return out
+}
+
+// Iterative Cooley-Tukey Radix-2 FFT / inverse FFT core.
+fn _fftCore(reIn: [float64], imIn: [float64], inverse: bool): FFTResult {
+    let inLen: int32 = reIn.length
+    let imLen: int32 = imIn.length
+    let N: int32 = nextPow2(inLen)
+    let re: [float64] = [float64].alloc(N)
+    let im: [float64] = [float64].alloc(N)
+
+    for i: int32 in 0..inLen {
+        re[i] = reIn[i]
+        if (i < imLen) {
+            im[i] = imIn[i]
+        }
+    }
+
+    let mut j: int32 = 0
+    for i: int32 in 1..N {
+        let mut bit: int32 = N / 2
+        while (bit > 0 && j >= bit) {
+            j = j - bit
+            bit = bit / 2
+        }
+        j = j + bit
+        if (i < j) {
+            let tmpRe: float64 = re[i]
+            re[i] = re[j]
+            re[j] = tmpRe
+            let tmpIm: float64 = im[i]
+            im[i] = im[j]
+            im[j] = tmpIm
+        }
+    }
+
+    let mut sign: float64 = -2.0
+    if (inverse) {
+        sign = 2.0
+    }
+
+    let mut stageLen: int32 = 2
+    while (stageLen <= N) {
+        let half: int32 = stageLen / 2
+        let stageLenF: float64 = stageLen
+        let ang: float64 = sign * PI / stageLenF
+        let wlenRe: float64 = cos(ang)
+        let wlenIm: float64 = sin(ang)
+        let mut i: int32 = 0
+        while (i < N) {
+            let mut wRe: float64 = 1.0
+            let mut wIm: float64 = 0.0
+            for k: int32 in 0..half {
+                let idx1: int32 = i + k
+                let idx2: int32 = i + k + half
+                let uRe: float64 = re[idx1]
+                let uIm: float64 = im[idx1]
+                let tRe: float64 = re[idx2]
+                let tIm: float64 = im[idx2]
+                let vRe: float64 = tRe * wRe - tIm * wIm
+                let vIm: float64 = tRe * wIm + tIm * wRe
+                re[idx1] = uRe + vRe
+                im[idx1] = uIm + vIm
+                re[idx2] = uRe - vRe
+                im[idx2] = uIm - vIm
+                let nextWRe: float64 = wRe * wlenRe - wIm * wlenIm
+                let nextWIm: float64 = wRe * wlenIm + wIm * wlenRe
+                wRe = nextWRe
+                wIm = nextWIm
+            }
+            i = i + stageLen
+        }
+        stageLen = stageLen * 2
+    }
+
+    if (inverse) {
+        let nF: float64 = N
+        for i: int32 in 0..N {
+            re[i] = re[i] / nF
+            im[i] = im[i] / nF
+        }
+    }
+
+    return new FFTResult(re, im)
+}
+
+// Forward complex FFT (zero-padded to next power of 2).
+fn fft(re: [float64], im: [float64]): FFTResult {
+    return _fftCore(re, im, false)
+}
+
+// Forward FFT on a real-valued signal.
+fn rfft(signal: [float64]): FFTResult {
+    let im: [float64] = [float64].alloc(signal.length)
+    return _fftCore(signal, im, false)
+}
+
+// Inverse FFT from a frequency-domain FFTResult.
+fn ifft(spec: FFTResult): FFTResult {
+    return _fftCore(spec.re, spec.im, true)
+}

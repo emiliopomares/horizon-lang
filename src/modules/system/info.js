@@ -22,5 +22,6 @@ export const InfoModule = {
         arch:                 { kind: 'function', type: 'function', signature: '() -> string', cppName: 'arch' },
         hostname:             { kind: 'function', type: 'function', signature: '() -> string', cppName: 'hostname' },
         summary:              { kind: 'function', type: 'function', signature: '() -> string', cppName: 'summary' },
+        liveObjects:          { kind: 'function', type: 'function', signature: '() -> int64',  returnType: 'int64', cppName: 'liveObjects' },
     },
 };

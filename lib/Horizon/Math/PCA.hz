@@ -1,0 +1,129 @@
+from Horizon.Math.Dense import DenseMatrix, zeros
+from Horizon.Math.Eigen import EigenResult, jacobiEigen
+
+// Result of Principal Component Analysis.
+class PCAResult {
+    mean: [float64] = []
+    components: DenseMatrix
+    explainedVariance: [float64] = []
+    explainedVarianceRatio: [float64] = []
+    projected: DenseMatrix
+
+    constructor(mean: [float64], components: DenseMatrix, explainedVariance: [float64], explainedVarianceRatio: [float64], projected: DenseMatrix) {
+        this.mean = mean
+        this.components = components
+        this.explainedVariance = explainedVariance
+        this.explainedVarianceRatio = explainedVarianceRatio
+        this.projected = projected
+    }
+}
+
+// Fits PCA on sample-by-feature matrix X and projects onto nComponents principal axes.
+fn pca(X: DenseMatrix, nComponents: int32): PCAResult {
+    let n: int32 = X.rows
+    let d: int32 = X.cols
+    if (d <= 0) {
+        return new PCAResult([float64].alloc(0), zeros(0, 0), [float64].alloc(0), [float64].alloc(0), zeros(0, 0))
+    }
+
+    let mut k: int32 = nComponents
+    if (k < 1) {
+        k = 1
+    }
+    if (k > d) {
+        k = d
+    }
+
+    let mean: [float64] = [float64].alloc(d)
+    if (n > 0) {
+        let nF: float64 = n
+        for j: int32 in 0..d {
+            let mut acc: float64 = 0.0
+            for i: int32 in 0..n {
+                acc = acc + X.at(i, j)
+            }
+            mean[j] = acc / nF
+        }
+    }
+
+    let Xc: DenseMatrix = zeros(n, d)
+    for i: int32 in 0..n {
+        for j: int32 in 0..d {
+            Xc.set(i, j, X.at(i, j) - mean[j])
+        }
+    }
+
+    let XcT: DenseMatrix = Xc.transpose()
+    let xtx: DenseMatrix = XcT.matmul(Xc)
+    let mut denom: int32 = n - 1
+    if (denom < 1) {
+        denom = 1
+    }
+    let denomF: float64 = denom
+    let invDenom: float64 = 1.0 / denomF
+    let Cov: DenseMatrix = zeros(d, d)
+    for i: int32 in 0..d {
+        for j: int32 in 0..d {
+            Cov.set(i, j, xtx.at(i, j) * invDenom)
+        }
+    }
+
+    let eig: EigenResult = jacobiEigen(Cov)
+    let mut totalVar: float64 = 0.0
+    for idx: int32 in 0..d {
+        let v: float64 = eig.values[idx]
+        if (v > 0.0) {
+            totalVar = totalVar + v
+        }
+    }
+
+    let components: DenseMatrix = zeros(k, d)
+    let explainedVariance: [float64] = [float64].alloc(k)
+    let explainedVarianceRatio: [float64] = [float64].alloc(k)
+
+    for r: int32 in 0..k {
+        let colIdx: int32 = d - 1 - r
+        let mut ev: float64 = eig.values[colIdx]
+        if (ev < 0.0) {
+            ev = 0.0
+        }
+        explainedVariance[r] = ev
+        if (totalVar > 0.0) {
+            explainedVarianceRatio[r] = ev / totalVar
+        } else {
+            explainedVarianceRatio[r] = 0.0
+        }
+        for j: int32 in 0..d {
+            components.set(r, j, eig.vectors[colIdx][j])
+        }
+    }
+
+    let projected: DenseMatrix = Xc.matmul(components.transpose())
+    return new PCAResult(mean, components, explainedVariance, explainedVarianceRatio, projected)
+}
+
+// Centers X using model.mean and projects onto model.components.
+fn pcaTransform(X: DenseMatrix, model: PCAResult): DenseMatrix {
+    let n: int32 = X.rows
+    let d: int32 = X.cols
+    let Xc: DenseMatrix = zeros(n, d)
+    for i: int32 in 0..n {
+        for j: int32 in 0..d {
+            Xc.set(i, j, X.at(i, j) - model.mean[j])
+        }
+    }
+    return Xc.matmul(model.components.transpose())
+}
+
+// Reconstructs data in original feature space from projected coordinates Z.
+fn pcaInverseTransform(Z: DenseMatrix, model: PCAResult): DenseMatrix {
+    let Xhat: DenseMatrix = Z.matmul(model.components)
+    let n: int32 = Xhat.rows
+    let d: int32 = Xhat.cols
+    for i: int32 in 0..n {
+        for j: int32 in 0..d {
+            Xhat.set(i, j, Xhat.at(i, j) + model.mean[j])
+        }
+    }
+    return Xhat
+}

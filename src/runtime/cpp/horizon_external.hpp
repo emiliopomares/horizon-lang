@@ -77,7 +77,9 @@ namespace Horizon {
                 if (!raw) {
                     throw RuntimeException("Unit '" + unitName + "' not found in ExternalModule '" + name + "'");
                 }
+                raw->_owned_by_parent.store(false, std::memory_order_release);
                 auto* wrapper = new ExternalUnit(raw);
+                wrapper->_owned_by_parent.store(false, std::memory_order_release);
                 spawned.push_back(wrapper);
                 return wrapper;
             }

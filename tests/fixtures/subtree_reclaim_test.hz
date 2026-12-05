@@ -1,0 +1,75 @@
+from Horizon.System.IO import Console
+from Horizon.System.Async import delay
+from Horizon.System.Info import liveObjects
+
+class Counter {
+    abejas: int32 = 0
+    polens: int32 = 0
+}
+
+class BeeMeta {
+    tag: string = "meta"
+}
+
+unit Polen {
+    inherit ctr: Counter
+    destructor() {
+        this.ctr.polens = this.ctr.polens + 1
+    }
+    behavior {
+        goto idle
+        idle: {
+            loop { .= delay(0.03) }
+        }
+    }
+}
+
+unit Abeja {
+    inherit ctr: Counter
+    beeMeta: BeeMeta
+    polen: Polen
+    constructor() {
+        this.beeMeta = new BeeMeta()
+        this.polen = new Polen()
+    }
+    destructor() {
+        this.ctr.abejas = this.ctr.abejas + 1
+    }
+    behavior {
+        goto buzz
+        buzz: {
+            loop { .= delay(0.03) }
+        }
+    }
+}
+
+unit Enjambre {
+    ctr: Counter
+    constructor(n: int32, ctr: Counter) {
+        this.ctr = ctr
+        for i: int32 in 0..n {
+            new Abeja()
+        }
+    }
+}
+
+unit TestRoot {
+    ctr: Counter = new Counter()
+
+    behavior {
+        goto run
+        run: {
+            base: int64 = liveObjects()
+            enj: Enjambre = new Enjambre(10, this.ctr)
+            peak: int64 = liveObjects()
+            enj.kill()
+            .= delay(0.15)
+            after: int64 = liveObjects()
+            Console.log($"BASE={base} PEAK_DELTA={peak - base} AFTER_DELTA={after - base} ABEJAS={this.ctr.abejas} POLENS={this.ctr.polens}")
+            this.kill()
+        }
+    }
+}
+
+root: TestRoot = new TestRoot()
+.= root.waitUntilKilled()
