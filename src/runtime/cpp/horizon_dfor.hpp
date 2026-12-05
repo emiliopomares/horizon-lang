@@ -30,6 +30,8 @@
 #include <poll.h>
 #include <fcntl.h>
 #include <sys/time.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #endif
 
 #ifdef __APPLE__
@@ -771,6 +773,80 @@ public:
                     }
                 }
                 ::close(sock);
+            }
+        }
+
+        // 2.5) Fast parallel non-blocking TCP /24 LAN scan on port 43001 if UDP found nothing
+        //      (handles WiFi routers / firewalls that block UDP multicast & broadcast)
+        if (candidates.empty()) {
+            const int defaultPort = 43001;
+            struct ifaddrs* ifa = nullptr;
+            if (::getifaddrs(&ifa) == 0 && ifa != nullptr) {
+                std::vector<std::string> scanIps;
+                for (struct ifaddrs* p = ifa; p != nullptr; p = p->ifa_next) {
+                    if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+                    if ((p->ifa_flags & IFF_LOOPBACK) != 0) continue;
+                    if ((p->ifa_flags & IFF_UP) == 0 || (p->ifa_flags & IFF_RUNNING) == 0) continue;
+                    uint32_t ipHost = ntohl(reinterpret_cast<sockaddr_in*>(p->ifa_addr)->sin_addr.s_addr);
+                    uint32_t base = ipHost & 0xFFFFFF00u;
+                    uint32_t selfLast = ipHost & 0xFFu;
+                    for (uint32_t h = 1; h <= 254; ++h) {
+                        if (h == selfLast) continue;
+                        in_addr a{};
+                        a.s_addr = htonl(base | h);
+                        char buf[INET_ADDRSTRLEN] = {};
+                        ::inet_ntop(AF_INET, &a, buf, sizeof(buf));
+                        scanIps.emplace_back(buf);
+                    }
+                    break; // scan primary active LAN /24
+                }
+                ::freeifaddrs(ifa);
+
+                const size_t batchSz = 64;
+                for (size_t off = 0; off < scanIps.size(); off += batchSz) {
+                    size_t endIdx = std::min(scanIps.size(), off + batchSz);
+                    std::vector<pollfd> pfds;
+                    std::vector<std::string> batchIps;
+                    pfds.reserve(endIdx - off);
+                    batchIps.reserve(endIdx - off);
+
+                    for (size_t i = off; i < endIdx; ++i) {
+                        int s = ::socket(AF_INET, SOCK_STREAM, 0);
+                        if (s < 0) continue;
+                        int fl = ::fcntl(s, F_GETFL, 0);
+                        ::fcntl(s, F_SETFL, fl | O_NONBLOCK);
+
+                        sockaddr_in dst{};
+                        dst.sin_family = AF_INET;
+                        dst.sin_port = htons(static_cast<uint16_t>(defaultPort));
+                        ::inet_pton(AF_INET, scanIps[i].c_str(), &dst.sin_addr);
+
+                        int rc = ::connect(s, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+                        if (rc == 0) {
+                            addCandidate(scanIps[i], defaultPort);
+                            ::close(s);
+                        } else if (errno == EINPROGRESS) {
+                            pfds.push_back(pollfd{ s, POLLOUT, 0 });
+                            batchIps.push_back(scanIps[i]);
+                        } else {
+                            ::close(s);
+                        }
+                    }
+
+                    if (!pfds.empty()) {
+                        ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 120);
+                        for (size_t i = 0; i < pfds.size(); ++i) {
+                            if ((pfds[i].revents & POLLOUT) != 0) {
+                                int err = 0;
+                                socklen_t len = sizeof(err);
+                                if (::getsockopt(pfds[i].fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
+                                    addCandidate(batchIps[i], defaultPort);
+                                }
+                            }
+                            ::close(pfds[i].fd);
+                        }
+                    }
+                }
             }
         }
 #endif
