@@ -436,7 +436,7 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
 
     try {
         const compiler = process.env.HZ_CXX || (isMac ? 'clang++' : 'g++');
-        let { platformFlags, platformLibs } = getPlatformCompileFlags();
+        let { platformFlags, platformLibs } = getPlatformCompileFlags(cppCode);
         if (isLinux && cppCode.includes('horizon_external.hpp')) {
             platformFlags += ' -rdynamic';
         }
@@ -456,7 +456,7 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
     }
 }
 
-function getPlatformCompileFlags() {
+function getPlatformCompileFlags(cppCode = '') {
     let platformFlags = '';
     let platformLibs = '-lpthread';
 
@@ -468,6 +468,9 @@ function getPlatformCompileFlags() {
         if (hasXQuartz) {
             platformFlags = '-DHORIZON_HAS_X11 -I/opt/X11/include';
             platformLibs = '-L/opt/X11/lib -lX11 -lpthread';
+        }
+        if (cppCode.includes('horizon_gpu.hpp')) {
+            platformLibs += ' -lobjc';
         }
     } else if (isWin) {
         platformFlags = '';
@@ -582,7 +585,7 @@ function buildHzp(filePath, { outputPath = null, resourcesDir = null, mount = 'R
         fs.writeFileSync(tmpCppPath, cppCode);
 
         const compiler = process.env.HZ_CXX || (isMac ? 'clang++' : 'g++');
-        const { platformFlags, platformLibs } = getPlatformCompileFlags();
+        const { platformFlags, platformLibs } = getPlatformCompileFlags(cppCode);
         const sharedFlags = isMac
             ? '-shared -fPIC -undefined dynamic_lookup'
             : (isWin ? '-shared' : '-shared -fPIC');

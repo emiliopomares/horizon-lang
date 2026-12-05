@@ -36,6 +36,7 @@ struct KernelArg {
     size_t bytes = 0;
     bool readOnly = true;
     bool writeBack = false;
+    bool isFloat64 = false;
     uint8_t storage[16] = {};
 
     KernelArg() = default;
@@ -45,7 +46,8 @@ struct KernelArg {
         , data(other.isBuffer ? other.data : (other.data ? storage : nullptr))
         , bytes(other.bytes)
         , readOnly(other.readOnly)
-        , writeBack(other.writeBack) {
+        , writeBack(other.writeBack)
+        , isFloat64(other.isFloat64) {
         std::memcpy(storage, other.storage, sizeof(storage));
     }
 
@@ -55,6 +57,7 @@ struct KernelArg {
             bytes = other.bytes;
             readOnly = other.readOnly;
             writeBack = other.writeBack;
+            isFloat64 = other.isFloat64;
             std::memcpy(storage, other.storage, sizeof(storage));
             data = other.isBuffer ? other.data : (other.data ? storage : nullptr);
         }
@@ -76,6 +79,7 @@ struct KernelArg {
         arg.bytes = list.size() * sizeof(T);
         arg.readOnly = readOnly;
         arg.writeBack = writeBack;
+        arg.isFloat64 = std::is_same_v<std::decay_t<T>, double>;
         return arg;
     }
 
@@ -85,6 +89,7 @@ struct KernelArg {
         KernelArg arg;
         arg.isBuffer = false;
         arg.bytes = sizeof(T);
+        arg.isFloat64 = std::is_same_v<std::decay_t<T>, double>;
         std::memcpy(arg.storage, &val, sizeof(T));
         arg.data = arg.storage;
         return arg;
@@ -1448,7 +1453,16 @@ public:
             KernelArg& arg = args[i];
             if (arg.isBuffer) {
                 id buf = nullptr;
-                if (arg.bytes > 0 && arg.data != nullptr) {
+                if (arg.isFloat64 && arg.bytes > 0 && arg.data != nullptr) {
+                    // Metal MSL does not support native double; marshal float64 <-> float32
+                    size_t count = arg.bytes / sizeof(double);
+                    unsigned long fBytes = static_cast<unsigned long>(count * sizeof(float));
+                    std::vector<float> tmp(count);
+                    const double* srcD = static_cast<const double*>(arg.data);
+                    for (size_t j = 0; j < count; ++j) tmp[j] = static_cast<float>(srcD[j]);
+                    buf = objcSend<id>(device, selNewBufferWithBytes, static_cast<const void*>(tmp.data()),
+                                       fBytes, MTLResourceStorageModeShared);
+                } else if (arg.bytes > 0 && arg.data != nullptr) {
                     buf = objcSend<id>(device, selNewBufferWithBytes, static_cast<const void*>(arg.data),
                                        static_cast<unsigned long>(arg.bytes), MTLResourceStorageModeShared);
                 } else {
@@ -1462,6 +1476,12 @@ public:
                 }
                 buffers.emplace_back(i, buf);
                 objcSend<void>(encoder, selSetBufferOffsetAtIndex, buf, 0UL, static_cast<unsigned long>(i));
+            } else if (arg.isFloat64) {
+                double dval = 0.0;
+                std::memcpy(&dval, arg.storage, sizeof(double));
+                float fval = static_cast<float>(dval);
+                objcSend<void>(encoder, selSetBytesLengthAtIndex, static_cast<const void*>(&fval),
+                               static_cast<unsigned long>(sizeof(float)), static_cast<unsigned long>(i));
             } else {
                 objcSend<void>(encoder, selSetBytesLengthAtIndex, static_cast<const void*>(arg.storage),
                                static_cast<unsigned long>(arg.bytes), static_cast<unsigned long>(i));
@@ -1486,7 +1506,14 @@ public:
             if (arg.writeBack && arg.bytes > 0 && arg.data != nullptr) {
                 void* contents = objcSend<void*>(entry.second, selContents);
                 if (contents) {
-                    std::memcpy(arg.data, contents, arg.bytes);
+                    if (arg.isFloat64) {
+                        size_t count = arg.bytes / sizeof(double);
+                        const float* srcF = static_cast<const float*>(contents);
+                        double* dstD = static_cast<double*>(arg.data);
+                        for (size_t j = 0; j < count; ++j) dstD[j] = static_cast<double>(srcF[j]);
+                    } else {
+                        std::memcpy(arg.data, contents, arg.bytes);
+                    }
                 }
             }
         }
