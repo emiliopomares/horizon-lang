@@ -41,9 +41,14 @@ const STRING_BUILTIN_METHODS = new Map([
     ['trim', 'string'], ['toLower', 'string'], ['toUpper', 'string'],
 ]);
 
+const GPU_SCALAR_TYPES = new Set(['int32', 'uint32', 'int64', 'float32', 'float64', 'bool', 'int', 'float']);
+const GPU_MATH_FUNCS = new Set(['sin', 'cos', 'sqrt', 'abs', 'pow', 'exp', 'floor', 'ceil', 'min', 'max']);
+const GPU_MATH_CONSTS = new Set(['PI', 'pi', 'E', 'e']);
+
 class SemanticAnalyzer {
     constructor() {
         this.functions = new Map();
+        this.gpuFunctions = new Map();
         this.units = new Map();
         this.classes = new Map();
         this.interfaces = new Map();
@@ -1171,6 +1176,7 @@ class SemanticAnalyzer {
     analyze(ast, sources = new Map()) {
         if (ast.type !== 'Program') return;
         this.sources = sources;
+        this.gpuFunctions = new Map();
 
         // Pass 0: Build Global File Scopes
         this.buildFileScopes(ast.statements);
@@ -1179,6 +1185,9 @@ class SemanticAnalyzer {
         for (const stmt of ast.statements) {
             if (stmt.type === 'FunctionDeclaration') {
                 this.functions.set(stmt.name, stmt);
+                if (this._hasGpuDecorator(stmt)) {
+                    this.gpuFunctions.set(stmt.name, stmt);
+                }
             } else if (stmt.type === 'InterfaceDeclaration') {
                 this.interfaces.set(stmt.name, stmt);
             } else if (stmt.type === 'StructDeclaration') {
@@ -1375,6 +1384,21 @@ class SemanticAnalyzer {
                 this.error(`Type '${fnDecl.returnType}' is not defined`, fnDecl, ctx);
             }
         }
+        const isGpuFn = this._hasGpuDecorator(fnDecl);
+        if (isGpuFn) {
+            for (const p of fnDecl.parameters || []) {
+                const t = p.varType || 'auto';
+                if (!GPU_SCALAR_TYPES.has(t)) {
+                    this.error(`'@gpu' function '${fnDecl.name}' parameter '${p.name}' must be a numeric/bool type, got '${t}'`, fnDecl, ctx);
+                }
+            }
+            if (fnDecl.returnType && fnDecl.returnType !== 'void' && !GPU_SCALAR_TYPES.has(fnDecl.returnType)) {
+                this.error(`'@gpu' function '${fnDecl.name}' return type must be numeric/bool/void, got '${fnDecl.returnType}'`, fnDecl, ctx);
+            }
+            if (fnDecl.catchClauses && fnDecl.catchClauses.length > 0) {
+                this.error(`'@gpu' function '${fnDecl.name}' does not allow 'do/catch' statements`, fnDecl, ctx);
+            }
+        }
         this._checkPreconditionGuard(fnDecl, ctx);
         const prevReturnType = this.currentReturnType;
         this.currentReturnType = fnDecl.returnType || 'void';
@@ -1383,6 +1407,15 @@ class SemanticAnalyzer {
             this.checkCatchClauses(fnDecl.catchClauses, ctx);
         } finally {
             this.currentReturnType = prevReturnType;
+        }
+        if (isGpuFn) {
+            const paramSet = new Set((fnDecl.parameters || []).map(p => p.name));
+            const { directGpuCalls } = this._validateGpuBody(fnDecl.body, paramSet, ctx, {
+                allowReturn: true,
+                allowCapture: false,
+                contextLabel: `'@gpu' function '${fnDecl.name}'`
+            });
+            fnDecl._directGpuCalls = Array.from(directGpuCalls);
         }
     }
 
@@ -1762,6 +1795,12 @@ class SemanticAnalyzer {
                 this.checkNodeBlock(node.body, { ...ctx, lexicalScope: doScope });
             }
             this.checkCatchClauses(node.catchClauses, ctx);
+        } else if (node.type === 'DecoratedBlockStatement') {
+            const isGpu = this._hasGpuDecorator(node);
+            const blockLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
+            const blockCtx = { ...ctx, lexicalScope: blockLexicalScope, inGpuBlock: isGpu || ctx.inGpuBlock };
+            this.checkNodeBlock(node.body, blockCtx);
+            node._isGpuBlock = isGpu;
         } else if (node.type === 'DeferStatement') {
             const deferScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
             this.checkNodeBlock(node.body, { ...ctx, lexicalScope: deferScope });
@@ -1865,7 +1904,7 @@ class SemanticAnalyzer {
             if (node.isParallel) {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
             }
-            if (this._hasGpuDecorator(node)) {
+            if (this._hasGpuDecorator(node) || (ctx.inGpuBlock && node.isParallel)) {
                 this._analyzeGpuLoop(node, forCtx);
             }
         } else if (node.type === 'ForInStatement') {
@@ -2739,14 +2778,31 @@ class SemanticAnalyzer {
         return (node?.decorators || []).some(d => d.name === 'gpu' || d.name === 'GPU');
     }
 
-    _analyzeGpuLoop(node, ctx) {
-        const GPU_SCALAR_TYPES = new Set(['int32', 'uint32', 'int64', 'float32', 'float64', 'bool', 'int', 'float']);
-        const GPU_MATH_FUNCS = new Set(['sin', 'cos', 'sqrt', 'abs', 'pow', 'exp', 'floor', 'ceil', 'min', 'max']);
-        const GPU_MATH_CONSTS = new Set(['PI', 'pi', 'E', 'e']);
+    _collectDirectGpuCalls(node, found = new Set()) {
+        if (!node || typeof node !== 'object') return found;
+        if (Array.isArray(node)) {
+            for (const item of node) this._collectDirectGpuCalls(item, found);
+            return found;
+        }
+        if (node.type === 'FunctionCall' && node.callee?.type === 'Identifier' && this.gpuFunctions.has(node.callee.name)) {
+            found.add(node.callee.name);
+        }
+        for (const key of Object.keys(node)) {
+            if (key === '_sourceFile') continue;
+            const val = node[key];
+            if (Array.isArray(val)) {
+                for (const item of val) this._collectDirectGpuCalls(item, found);
+            } else if (val && typeof val === 'object' && val.type) {
+                this._collectDirectGpuCalls(val, found);
+            }
+        }
+        return found;
+    }
 
-        const iterVar = node.id || node.iterator;
+    _validateGpuBody(body, initialLocals, ctx, { allowReturn = false, allowCapture = true, contextLabel = "'@gpu' kernel" } = {}) {
         const buffers = new Map();
         const scalars = new Map();
+        const directGpuCalls = new Set();
 
         const recordBuffer = (arrNode, isRead, isWrite, errNode) => {
             const t = this.resolveType(arrNode, ctx);
@@ -2755,7 +2811,7 @@ class SemanticAnalyzer {
                 elemType = t.slice(1, -1).trim();
             }
             if (!elemType || !GPU_SCALAR_TYPES.has(elemType)) {
-                this.error(`'@gpu' kernel buffer '${arrNode.name}' must be a numeric list, got '${t}'`, errNode, ctx);
+                this.error(`${contextLabel} buffer '${arrNode.name}' must be a numeric list, got '${t}'`, errNode, ctx);
             }
             let entry = buffers.get(arrNode.name);
             if (!entry) {
@@ -2778,52 +2834,61 @@ class SemanticAnalyzer {
 
             switch (n.type) {
                 case 'NewExpression':
-                    this.error("'@gpu' kernel does not allow 'new' expressions", n, ctx);
+                    this.error(`${contextLabel} does not allow 'new' expressions`, n, ctx);
                     return;
                 case 'AwaitExpression':
                 case 'AwaitParallelExpression':
                 case 'AsyncJoinExpression':
                 case 'AsyncRaceExpression':
-                    this.error("'@gpu' kernel does not allow 'await' expressions", n, ctx);
+                    this.error(`${contextLabel} does not allow 'await' expressions`, n, ctx);
                     return;
                 case 'ThrowStatement':
-                    this.error("'@gpu' kernel does not allow 'throw' statements", n, ctx);
+                    this.error(`${contextLabel} does not allow 'throw' statements`, n, ctx);
                     return;
                 case 'DoStatement':
                     if (n.catchClauses && n.catchClauses.length > 0) {
-                        this.error("'@gpu' kernel does not allow 'do/catch' statements", n, ctx);
+                        this.error(`${contextLabel} does not allow 'do/catch' statements`, n, ctx);
                         return;
                     }
                     walkBlock(n.body, localVars);
                     return;
                 case 'StringLiteral':
-                    this.error("'@gpu' kernel does not allow string literals", n, ctx);
+                    this.error(`${contextLabel} does not allow string literals`, n, ctx);
                     return;
                 case 'InterpolatedStringLiteral':
-                    this.error("'@gpu' kernel does not allow string interpolation", n, ctx);
+                    this.error(`${contextLabel} does not allow string interpolation`, n, ctx);
                     return;
                 case 'LambdaExpression':
-                    this.error("'@gpu' kernel does not allow lambda expressions", n, ctx);
+                    this.error(`${contextLabel} does not allow lambda expressions`, n, ctx);
                     return;
                 case 'ReturnStatement':
-                    this.error("'@gpu' kernel does not allow 'return' statements", n, ctx);
+                    if (!allowReturn) {
+                        this.error(`${contextLabel} does not allow 'return' statements`, n, ctx);
+                        return;
+                    }
+                    if (n.argument) walk(n.argument, localVars);
                     return;
                 case 'DeferStatement':
-                    this.error("'@gpu' kernel does not allow 'defer' statements", n, ctx);
+                    this.error(`${contextLabel} does not allow 'defer' statements`, n, ctx);
                     return;
                 case 'ListLiteral':
                 case 'ListAllocExpression':
                 case 'DictLiteral':
                 case 'AggregateLiteral':
                 case 'SliceExpression':
-                    this.error(`'@gpu' kernel does not allow ${n.type}`, n, ctx);
+                    this.error(`${contextLabel} does not allow ${n.type}`, n, ctx);
                     return;
                 case 'FunctionCall': {
                     let allowed = false;
                     let callName = '';
                     if (n.callee?.type === 'Identifier') {
                         callName = n.callee.name;
-                        allowed = GPU_MATH_FUNCS.has(callName);
+                        if (GPU_MATH_FUNCS.has(callName)) {
+                            allowed = true;
+                        } else if (this.gpuFunctions.has(callName)) {
+                            allowed = true;
+                            directGpuCalls.add(callName);
+                        }
                     } else if (n.callee?.type === 'MemberAccess') {
                         callName = this.getCalleeString(n.callee) || n.callee.member;
                         if (n.callee.object?.type === 'Identifier' && n.callee.object.name === 'Math' && GPU_MATH_FUNCS.has(n.callee.member)) {
@@ -2833,7 +2898,7 @@ class SemanticAnalyzer {
                         callName = n.callee?.type || 'expression';
                     }
                     if (!allowed) {
-                        this.error(`'@gpu' kernel does not allow calling '${callName}'`, n, ctx);
+                        this.error(`${contextLabel} does not allow calling '${callName}'`, n, ctx);
                     }
                     for (const arg of (n.args || n.arguments || [])) {
                         walk(arg.value ?? arg, localVars);
@@ -2842,7 +2907,7 @@ class SemanticAnalyzer {
                 }
                 case 'VariableDeclaration': {
                     if (n.varType && n.varType !== 'auto' && !GPU_SCALAR_TYPES.has(n.varType)) {
-                        this.error(`'@gpu' kernel local variable '${n.name}' must have a numeric or bool type, got '${n.varType}'`, n, ctx);
+                        this.error(`${contextLabel} local variable '${n.name}' must have a numeric or bool type, got '${n.varType}'`, n, ctx);
                     }
                     if (n.value) walk(n.value, localVars);
                     localVars.add(n.name);
@@ -2853,12 +2918,15 @@ class SemanticAnalyzer {
                     const target = n.target || n.left;
                     const rhs = n.value || n.right;
                     if (target?.type === 'IndexAccess' && target.object?.type === 'Identifier' && !localVars.has(target.object.name)) {
+                        if (!allowCapture) {
+                            this.error(`${contextLabel} cannot mutate outer variable '${target.object.name}'`, n, ctx);
+                        }
                         const isCompound = Boolean(n.operator && n.operator !== '=' && n.operator !== '.=');
                         recordBuffer(target.object, isCompound, true, target);
                         walk(target.index, localVars);
                     } else if (target?.type === 'Identifier') {
                         if (!localVars.has(target.name)) {
-                            this.error(`'@gpu' kernel cannot mutate outer variable '${target.name}'`, n, ctx);
+                            this.error(`${contextLabel} cannot mutate outer variable '${target.name}'`, n, ctx);
                         }
                     } else {
                         walk(target, localVars);
@@ -2868,10 +2936,13 @@ class SemanticAnalyzer {
                 }
                 case 'UpdateExpression': {
                     if (n.argument?.type === 'IndexAccess' && n.argument.object?.type === 'Identifier' && !localVars.has(n.argument.object.name)) {
+                        if (!allowCapture) {
+                            this.error(`${contextLabel} cannot mutate outer variable '${n.argument.object.name}'`, n, ctx);
+                        }
                         recordBuffer(n.argument.object, true, true, n.argument);
                         walk(n.argument.index, localVars);
                     } else if (n.argument?.type === 'Identifier' && !localVars.has(n.argument.name)) {
-                        this.error(`'@gpu' kernel cannot mutate outer variable '${n.argument.name}'`, n, ctx);
+                        this.error(`${contextLabel} cannot mutate outer variable '${n.argument.name}'`, n, ctx);
                     } else {
                         walk(n.argument, localVars);
                     }
@@ -2879,6 +2950,9 @@ class SemanticAnalyzer {
                 }
                 case 'IndexAccess': {
                     if (n.object?.type === 'Identifier' && !localVars.has(n.object.name)) {
+                        if (!allowCapture) {
+                            this.error(`${contextLabel} cannot capture outer variable '${n.object.name}'`, n, ctx);
+                        }
                         recordBuffer(n.object, true, false, n);
                         walk(n.index, localVars);
                         return;
@@ -2891,12 +2965,15 @@ class SemanticAnalyzer {
                     if (n.object?.type === 'Identifier' && n.object.name === 'Math' && GPU_MATH_CONSTS.has(n.member)) {
                         return;
                     }
-                    this.error(`'@gpu' kernel does not allow member access '${this.getCalleeString(n) || n.member}'`, n, ctx);
+                    this.error(`${contextLabel} does not allow member access '${this.getCalleeString(n) || n.member}'`, n, ctx);
                     return;
                 }
                 case 'Identifier': {
                     if (localVars.has(n.name) || GPU_MATH_CONSTS.has(n.name) || GPU_MATH_FUNCS.has(n.name)) {
                         return;
+                    }
+                    if (!allowCapture) {
+                        this.error(`${contextLabel} cannot capture outer variable '${n.name}'`, n, ctx);
                     }
                     const t = this.resolveType(n, ctx);
                     if (t && GPU_SCALAR_TYPES.has(t)) {
@@ -2904,7 +2981,7 @@ class SemanticAnalyzer {
                             scalars.set(n.name, { name: n.name, type: t });
                         }
                     } else {
-                        this.error(`'@gpu' kernel cannot capture non-numeric variable '${n.name}' of type '${t}'`, n, ctx);
+                        this.error(`${contextLabel} cannot capture non-numeric variable '${n.name}' of type '${t}'`, n, ctx);
                     }
                     return;
                 }
@@ -2921,10 +2998,10 @@ class SemanticAnalyzer {
                 }
                 case 'ForRangeStatement': {
                     if (n.isParallel || this._hasGpuDecorator(n)) {
-                        this.error("'@gpu' kernel does not allow nested parallel loops", n, ctx);
+                        this.error(`${contextLabel} does not allow nested parallel loops`, n, ctx);
                     }
                     if (n.varType && n.varType !== 'auto' && !GPU_SCALAR_TYPES.has(n.varType)) {
-                        this.error(`'@gpu' kernel local variable '${n.id}' must have a numeric or bool type, got '${n.varType}'`, n, ctx);
+                        this.error(`${contextLabel} local variable '${n.id}' must have a numeric or bool type, got '${n.varType}'`, n, ctx);
                     }
                     walk(n.start, localVars);
                     walk(n.end, localVars);
@@ -2970,12 +3047,48 @@ class SemanticAnalyzer {
             }
         };
 
-        walkBlock(node.body, new Set([iterVar]));
+        walkBlock(body, initialLocals);
+        return { buffers, scalars, directGpuCalls };
+    }
+
+    _analyzeGpuLoop(node, ctx) {
+        const iterVar = node.id || node.iterator;
+        const { buffers, scalars, directGpuCalls } = this._validateGpuBody(
+            node.body,
+            new Set([iterVar]),
+            ctx,
+            { allowReturn: false, allowCapture: true, contextLabel: "'@gpu' kernel" }
+        );
+
+        const calledGpuFns = [];
+        const visitedFns = new Set();
+        const visitingFns = new Set();
+        const visitGpuFn = (fnName) => {
+            if (visitedFns.has(fnName)) return;
+            if (visitingFns.has(fnName)) {
+                this.error(`'@gpu' function '${fnName}' cannot be recursive`, this.gpuFunctions.get(fnName) || node, ctx);
+            }
+            visitingFns.add(fnName);
+            const fnDecl = this.gpuFunctions.get(fnName);
+            if (fnDecl) {
+                const subCalls = fnDecl._directGpuCalls || this._collectDirectGpuCalls(fnDecl.body);
+                for (const sub of subCalls) {
+                    visitGpuFn(sub);
+                }
+            }
+            visitingFns.delete(fnName);
+            visitedFns.add(fnName);
+            calledGpuFns.push(fnName);
+        };
+        for (const fnName of directGpuCalls) {
+            visitGpuFn(fnName);
+        }
 
         node._gpuMeta = {
             iterVar,
             buffers: Array.from(buffers.values()),
-            scalars: Array.from(scalars.values())
+            scalars: Array.from(scalars.values()),
+            calledGpuFns
         };
     }
 

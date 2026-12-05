@@ -1615,6 +1615,21 @@ export class CppEmitter {
                 return `{\n${bodyCode}${this.indent()}}`;
             }
 
+            case 'DecoratedBlockStatement': {
+                const isGpu = node._isGpuBlock || (node.decorators || []).some(d => d.name === 'gpu' || d.name === 'GPU');
+                const oldDeclared = new Set(this.declaredVars);
+                const outerInd = this.indent();
+                this.indentLevel++;
+                const ind = this.indent();
+                const bodyCode = this.visit(node.body);
+                this.indentLevel--;
+                this.declaredVars = oldDeclared;
+                if (isGpu) {
+                    return `{\n${ind}Horizon::GPU::SessionScope _hz_gpu_session;\n${bodyCode}${outerInd}}`;
+                }
+                return `{\n${bodyCode}${outerInd}}`;
+            }
+
             case 'DeferStatement': {
                 const id = this._deferCounter++;
                 const oldDeclared = new Set(this.declaredVars);
@@ -3020,6 +3035,9 @@ export class CppEmitter {
         if (node.type === 'ForRangeStatement' && (node.decorators || []).some(d => d.name === 'gpu' || d.name === 'GPU')) {
             return true;
         }
+        if (node.type === 'DecoratedBlockStatement' && (node._isGpuBlock || (node.decorators || []).some(d => d.name === 'gpu' || d.name === 'GPU'))) {
+            return true;
+        }
         for (const key of Object.keys(node)) {
             if (key === '_sourceFile') continue;
             const val = node[key];
@@ -3045,6 +3063,7 @@ export class CppEmitter {
     _cloneGpuTypes(localTypes) {
         const cloned = new Map(localTypes);
         cloned._hasFp64 = Boolean(localTypes?._hasFp64);
+        cloned._returnType = localTypes?._returnType || null;
         return cloned;
     }
 
@@ -3091,6 +3110,12 @@ export class CppEmitter {
             }
             case 'FunctionCall': {
                 const fnName = node.callee?.type === 'Identifier' ? node.callee.name : node.callee?.member;
+                if (node.callee?.type === 'Identifier' && this.functionDecls.has(fnName)) {
+                    const fnDecl = this.functionDecls.get(fnName);
+                    if (fnDecl.returnType && fnDecl.returnType !== 'void') {
+                        return fnDecl.returnType;
+                    }
+                }
                 const args = node.args || node.arguments || [];
                 const firstArg = args[0] ? (args[0].value ?? args[0]) : null;
                 const t0 = this._inferGpuExprType(firstArg, localTypes);
@@ -3157,8 +3182,12 @@ export class CppEmitter {
             }
             case 'FunctionCall': {
                 const fnName = node.callee?.type === 'Identifier' ? node.callee.name : node.callee?.member;
+                const fnDecl = node.callee?.type === 'Identifier' ? this.functionDecls.get(fnName) : null;
                 const rawArgs = (node.args || node.arguments || []).map(a => a.value ?? a);
-                const args = rawArgs.map(a => this._emitGpuExpr(a, lang, localTypes, expectedType));
+                const args = rawArgs.map((a, idx) => {
+                    const paramType = fnDecl?.parameters?.[idx]?.varType || expectedType;
+                    return this._emitGpuExpr(a, lang, localTypes, paramType);
+                });
                 if (fnName === 'abs' && rawArgs.length >= 1) {
                     const argT = this._inferGpuExprType(rawArgs[0], localTypes);
                     const isInt = argT === 'int32' || argT === 'uint32' || argT === 'int64' || argT === 'int';
@@ -3210,6 +3239,13 @@ export class CppEmitter {
                 return `${indentStr}${this._emitGpuExpr(node, lang, localTypes)};\n`;
             case 'ExpressionStatement':
                 return `${indentStr}${this._emitGpuExpr(node.expression, lang, localTypes)};\n`;
+            case 'ReturnStatement': {
+                if (!node.argument) {
+                    return `${indentStr}return;\n`;
+                }
+                const expectedRet = localTypes?._returnType || null;
+                return `${indentStr}return ${this._emitGpuExpr(node.argument, lang, localTypes, expectedRet)};\n`;
+            }
             case 'IfStatement': {
                 let code = `${indentStr}if (${this._emitGpuExpr(node.test, lang, localTypes)}) {\n`;
                 code += this._emitGpuStmt(node.consequent, lang, this._cloneGpuTypes(localTypes), indentStr + '    ');
@@ -3261,24 +3297,54 @@ export class CppEmitter {
         }
     }
 
+    _emitGpuDeviceFunction(fnNode, lang, usesFp64 = false) {
+        const isVoid = !fnNode.returnType || fnNode.returnType === 'void' || fnNode.returnType?.type === 'VoidType';
+        const retT = isVoid ? 'void' : this._mapGpuType(fnNode.returnType, lang);
+        const params = (fnNode.parameters || []).map(p => {
+            const pType = p.varType || p.type || 'int32';
+            return `${this._mapGpuType(pType, lang)} ${p.name}`;
+        }).join(', ');
+
+        const localTypes = new Map();
+        localTypes._hasFp64 = usesFp64;
+        localTypes._returnType = fnNode.returnType || 'void';
+        for (const p of (fnNode.parameters || [])) {
+            localTypes.set(p.name, p.varType || p.type || 'int32');
+        }
+
+        const bodyCode = this._emitGpuStmt(fnNode.body, lang, localTypes, '    ');
+        const qualifier = lang === 'cuda' ? 'static __device__ inline' : 'static inline';
+        return `${qualifier} ${retT} ${fnNode.name}(${params}) {\n${bodyCode}}\n\n`;
+    }
+
     _buildGpuKernelSource(node, lang, kernelName) {
         const meta = node._gpuMeta;
         const iter = meta.iterVar;
+        const isFp64Type = (t) => t === 'float64' || t === 'double';
         const hasFp64Var = (stmts) => {
             if (!Array.isArray(stmts)) return false;
             return stmts.some(s => {
                 if (!s || typeof s !== 'object') return false;
-                if (s.type === 'VariableDeclaration' && (s.varType === 'float64' || s.varType === 'double')) return true;
+                if (s.type === 'VariableDeclaration' && isFp64Type(s.varType)) return true;
                 if (s.body && hasFp64Var(s.body)) return true;
                 if (s.consequent && hasFp64Var(s.consequent)) return true;
                 if (s.alternate && hasFp64Var(s.alternate)) return true;
                 return false;
             });
         };
+        const calledFnNodes = (meta.calledGpuFns || [])
+            .map(name => this.functionDecls.get(name))
+            .filter(Boolean);
+        const fnUsesFp64 = (fnNode) =>
+            isFp64Type(fnNode.returnType) ||
+            (fnNode.parameters || []).some(p => isFp64Type(p.varType || p.type)) ||
+            hasFp64Var(fnNode.body);
+
         const usesFp64 =
-            meta.buffers.some(b => b.elemType === 'float64' || b.elemType === 'double') ||
-            meta.scalars.some(s => s.type === 'float64' || s.type === 'double') ||
-            hasFp64Var(node.body);
+            meta.buffers.some(b => isFp64Type(b.elemType)) ||
+            meta.scalars.some(s => isFp64Type(s.type)) ||
+            hasFp64Var(node.body) ||
+            calledFnNodes.some(fnUsesFp64);
 
         const localTypes = new Map();
         localTypes._hasFp64 = usesFp64;
@@ -3290,6 +3356,9 @@ export class CppEmitter {
             localTypes.set(s.name, s.type);
         }
 
+        const deviceFnsCode = calledFnNodes
+            .map(fnNode => this._emitGpuDeviceFunction(fnNode, lang, usesFp64))
+            .join('');
         const bodyCode = this._emitGpuStmt(node.body, lang, localTypes, '    ');
 
         if (lang === 'opencl') {
@@ -3300,7 +3369,7 @@ export class CppEmitter {
                 'int _hz_end'
             ];
             const pragma = usesFp64 ? '#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n' : '';
-            return `${pragma}__kernel void ${kernelName}(${params.join(', ')}) {\n` +
+            return `${pragma}${deviceFnsCode}__kernel void ${kernelName}(${params.join(', ')}) {\n` +
                 `    int ${iter} = _hz_start + (int)get_global_id(0);\n` +
                 `    if (${iter} >= _hz_end) return;\n` +
                 `${bodyCode}}\n`;
@@ -3313,7 +3382,7 @@ export class CppEmitter {
                 'int _hz_start',
                 'int _hz_end'
             ];
-            return `extern "C" __global__ void ${kernelName}(${params.join(', ')}) {\n` +
+            return `${deviceFnsCode}extern "C" __global__ void ${kernelName}(${params.join(', ')}) {\n` +
                 `    int ${iter} = _hz_start + (int)(blockIdx.x * blockDim.x + threadIdx.x);\n` +
                 `    if (${iter} >= _hz_end) return;\n` +
                 `${bodyCode}}\n`;
@@ -3329,6 +3398,7 @@ export class CppEmitter {
             'uint _hz_gid [[thread_position_in_grid]]'
         ];
         return `#include <metal_stdlib>\nusing namespace metal;\n` +
+            `${deviceFnsCode}` +
             `kernel void ${kernelName}(${params.join(', ')}) {\n` +
             `    int ${iter} = _hz_start + (int)_hz_gid;\n` +
             `    if (${iter} >= _hz_end) return;\n` +

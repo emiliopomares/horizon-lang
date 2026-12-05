@@ -76,6 +76,11 @@ class ASTBuilder extends HorizonParserVisitor {
     visitStmtUnitDecl(ctx) { return this.visit(ctx.unitDecl()); }
     visitStmtInterfaceDecl(ctx) { return this.visit(ctx.interfaceDecl()); }
     visitStmtDo(ctx) { return this.visit(ctx.doStmt()); }
+    visitStmtDecoratedBlock(ctx) {
+        const decorators = ctx.decorator().map(d => this.visit(d));
+        const body = ctx.statement() ? ctx.statement().map(s => this.visit(s)).filter(Boolean) : [];
+        return this._attachLoc({ type: 'DecoratedBlockStatement', decorators, body }, ctx);
+    }
     visitStmtDefer(ctx) { return this.visit(ctx.deferStmt()); }
     visitStmtThrow(ctx) { return this.visit(ctx.throwStmt()); }
     visitStmtCatch(ctx) { return this.visit(ctx.catchClause()); }

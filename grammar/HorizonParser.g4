@@ -26,6 +26,7 @@ statement
     | unitDecl                                              # StmtUnitDecl
     | interfaceDecl                                         # StmtInterfaceDecl
     | doStmt                                                # StmtDo
+    | (decorator nl*)+ LBRACE nl* (statement nl*)* RBRACE   # StmtDecoratedBlock
     | catchClause                                           # StmtCatch
     | deferStmt                                             # StmtDefer
     | throwStmt                                             # StmtThrow

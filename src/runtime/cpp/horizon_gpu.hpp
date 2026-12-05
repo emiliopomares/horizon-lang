@@ -692,6 +692,32 @@ public:
         zeroCopyEnabled = enabled;
     }
 
+    void beginSession() {
+        std::lock_guard<std::mutex> lock(mtx);
+        sessionDepth++;
+    }
+
+    void endSession() {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (sessionDepth <= 0) return;
+        --sessionDepth;
+        if (sessionDepth > 0) return;
+        if (available && queue && fnFinish) {
+            fnFinish(queue);
+        }
+        for (auto& kv : sessionBufs) {
+            void* hostPtr = kv.first;
+            SessionBuf& sb = kv.second;
+            if (available && queue && fnEnqueueReadBuffer && sb.dirty && sb.mem && hostPtr && sb.bytes > 0) {
+                fnEnqueueReadBuffer(queue, sb.mem, CL_TRUE, 0, sb.bytes, hostPtr, 0, nullptr, nullptr);
+            }
+            if (sb.mem && fnReleaseMemObject) {
+                fnReleaseMemObject(sb.mem);
+            }
+        }
+        sessionBufs.clear();
+    }
+
     bool launch(const KernelSources& src, size_t globalSize, std::vector<KernelArg>& args) {
         if (!available || !src.id || !src.openclSrc) return false;
         if (globalSize == 0) return true;
@@ -748,6 +774,37 @@ public:
                     continue;
                 }
 
+                if (sessionDepth > 0 && arg.bytes > 0 && arg.data != nullptr) {
+                    auto it = sessionBufs.find(arg.data);
+                    if (it != sessionBufs.end() && it->second.bytes == arg.bytes && it->second.mem != nullptr) {
+                        if (arg.writeBack) {
+                            it->second.dirty = true;
+                        }
+                        err = fnSetKernelArg(kernel, static_cast<cl_uint>(i), sizeof(cl_mem), &it->second.mem);
+                        if (err != CL_SUCCESS) {
+                            releaseAllMem();
+                            return false;
+                        }
+                    } else {
+                        if (it != sessionBufs.end() && it->second.mem) {
+                            fnReleaseMemObject(it->second.mem);
+                            sessionBufs.erase(it);
+                        }
+                        cl_mem mem = fnCreateBuffer(context, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, arg.bytes, arg.data, &err);
+                        if (!mem || err != CL_SUCCESS) {
+                            releaseAllMem();
+                            return false;
+                        }
+                        sessionBufs[arg.data] = SessionBuf{ mem, arg.bytes, arg.writeBack };
+                        err = fnSetKernelArg(kernel, static_cast<cl_uint>(i), sizeof(cl_mem), &mem);
+                        if (err != CL_SUCCESS) {
+                            releaseAllMem();
+                            return false;
+                        }
+                    }
+                    continue;
+                }
+
                 cl_mem mem = nullptr;
                 if (arg.bytes > 0 && arg.data != nullptr) {
                     cl_mem_flags flags = (arg.readOnly && !arg.writeBack)
@@ -784,6 +841,7 @@ public:
             return false;
         }
 
+        const bool hadAcquiredGl = acquiredGl;
         if (acquiredGl) {
             err = fnEnqueueReleaseGLObjects(queue, 1, &clPbo, 0, nullptr, nullptr);
             acquiredGl = false;
@@ -791,6 +849,18 @@ public:
                 releaseAllMem();
                 return false;
             }
+        }
+
+        if (sessionDepth > 0) {
+            if (hadAcquiredGl && fnFinish) {
+                err = fnFinish(queue);
+                if (err != CL_SUCCESS) {
+                    releaseAllMem();
+                    return false;
+                }
+            }
+            releaseAllMem();
+            return true;
         }
 
         err = fnFinish(queue);
@@ -857,6 +927,13 @@ private:
     }
 
     void cleanup() {
+        for (auto& kv : sessionBufs) {
+            if (kv.second.mem && fnReleaseMemObject) {
+                fnReleaseMemObject(kv.second.mem);
+            }
+        }
+        sessionBufs.clear();
+        sessionDepth = 0;
         if (clPbo && fnReleaseMemObject) {
             fnReleaseMemObject(clPbo);
             clPbo = nullptr;
@@ -886,6 +963,14 @@ private:
             libHandle = nullptr;
         }
     }
+
+    struct SessionBuf {
+        cl_mem mem = nullptr;
+        size_t bytes = 0;
+        bool dirty = false;
+    };
+    int sessionDepth = 0;
+    std::unordered_map<void*, SessionBuf> sessionBufs;
 
     void* libHandle = nullptr;
     cl_platform_id platformId = nullptr;
@@ -1567,6 +1652,18 @@ public:
     std::string deviceName() const { return activeDeviceName; }
     bool isAvailable() const { return activeBackend != "cpu"; }
 
+    void beginSession() {
+        if (activeBackend == "opencl") {
+            openclBackend.beginSession();
+        }
+    }
+
+    void endSession() {
+        if (activeBackend == "opencl") {
+            openclBackend.endSession();
+        }
+    }
+
     bool launch(const KernelSources& src, size_t globalSize, std::vector<KernelArg> args) {
         if (activeBackend == "cuda") {
             return cudaBackend.launch(src, globalSize, args);
@@ -1706,6 +1803,13 @@ private:
     Horizon::UI::AppWindow* attachedWin = nullptr;
     std::string activeBackend = "cpu";
     std::string activeDeviceName = "CPU";
+};
+
+struct SessionScope {
+    SessionScope() { Runner::get().beginSession(); }
+    ~SessionScope() { Runner::get().endSession(); }
+    SessionScope(const SessionScope&) = delete;
+    SessionScope& operator=(const SessionScope&) = delete;
 };
 
 inline std::string backend() { return Runner::get().backend(); }

@@ -8,6 +8,21 @@ from Horizon.System import Info
 from Horizon.System.GPU import GPU
 from Horizon.System.Devices.Gamepad import Gamepad
 
+// Shared CPU + GPU device function used by all 5 render modes
+@gpu
+fn mandelIter(cr: float64, ci: float64, limit: int32): int32 {
+    zr: float64 = 0.0
+    zi: float64 = 0.0
+    iter: int32 = 0
+    while (zr * zr + zi * zi <= 4.0 && iter < limit) {
+        nr: float64 = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = nr
+        iter = iter + 1
+    }
+    return iter
+}
+
 unit MandelbrotApp {
     win: Window = new Window("Horizon Mandelbrot C64 — FOR vs PFOR vs @gpu")
     root: StackLayout = new StackLayout()
@@ -165,15 +180,7 @@ unit MandelbrotApp {
             ci: float64 = cy0 + (y - halfH) * step
             for x: int32 in 0..w {
                 cr: float64 = cx0 + (x - halfW) * step
-                zr: float64 = 0.0
-                zi: float64 = 0.0
-                iter: int32 = 0
-                while (zr * zr + zi * zi <= 4.0 && iter < limit) {
-                    nr: float64 = zr * zr - zi * zi + cr
-                    zi = 2.0 * zr * zi + ci
-                    zr = nr
-                    iter = iter + 1
-                }
+                iter: int32 = mandelIter(cr, ci, limit)
                 if (iter >= limit) {
                     this.canvas.setPixel(x, y, blk)
                 } else {
@@ -201,15 +208,7 @@ unit MandelbrotApp {
             ci: float64 = cy0 + (y - halfH) * step
             for x: int32 in 0..w {
                 cr: float64 = cx0 + (x - halfW) * step
-                zr: float64 = 0.0
-                zi: float64 = 0.0
-                iter: int32 = 0
-                while (zr * zr + zi * zi <= 4.0 && iter < limit) {
-                    nr: float64 = zr * zr - zi * zi + cr
-                    zi = 2.0 * zr * zi + ci
-                    zr = nr
-                    iter = iter + 1
-                }
+                iter: int32 = mandelIter(cr, ci, limit)
                 if (iter >= limit) {
                     this.canvas.setPixel(x, y, blk)
                 } else {
@@ -235,15 +234,7 @@ unit MandelbrotApp {
             ci: float64 = cy0 + (y - halfH) * step
             for x: int32 in 0..w {
                 cr: float64 = cx0 + (x - halfW) * step
-                zr: float64 = 0.0
-                zi: float64 = 0.0
-                iter: int32 = 0
-                while (zr * zr + zi * zi <= 4.0 && iter < limit) {
-                    nr: float64 = zr * zr - zi * zi + cr
-                    zi = 2.0 * zr * zi + ci
-                    zr = nr
-                    iter = iter + 1
-                }
+                iter: int32 = mandelIter(cr, ci, limit)
                 if (iter >= limit) {
                     this.canvas.setPixel(x, y, blk)
                 } else {
@@ -272,15 +263,7 @@ unit MandelbrotApp {
             py: int32 = idx / w
             cr: float64 = cx0 + (px - halfW) * step
             ci: float64 = cy0 + (py - halfH) * step
-            zr: float64 = 0.0
-            zi: float64 = 0.0
-            iter: int32 = 0
-            while (zr * zr + zi * zi <= 4.0 && iter < limit) {
-                nr: float64 = zr * zr - zi * zi + cr
-                zi = 2.0 * zr * zi + ci
-                zr = nr
-                iter = iter + 1
-            }
+            iter: int32 = mandelIter(cr, ci, limit)
             if (iter >= limit) {
                 outPixels[idx] = palLut[0]
             } else {
@@ -323,15 +306,7 @@ unit MandelbrotApp {
             py: int32 = idx / w
             cr: float64 = cx0 + (px - halfW) * step
             ci: float64 = cy0 + (py - halfH) * step
-            zr: float64 = 0.0
-            zi: float64 = 0.0
-            iter: int32 = 0
-            while (zr * zr + zi * zi <= 4.0 && iter < limit) {
-                nr: float64 = zr * zr - zi * zi + cr
-                zi = 2.0 * zr * zi + ci
-                zr = nr
-                iter = iter + 1
-            }
+            iter: int32 = mandelIter(cr, ci, limit)
             if (iter >= limit) {
                 outPixels[idx] = palLut[0]
             } else {

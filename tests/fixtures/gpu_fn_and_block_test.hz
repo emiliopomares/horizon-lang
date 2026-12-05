@@ -1,0 +1,117 @@
+from Horizon.System.IO import Console
+from Horizon.System.GPU import GPU
+from Horizon.Math import abs
+
+// Transitive @gpu fn: helper called by another @gpu fn
+@gpu
+fn squareF32(x: float32): float32 {
+    return x * x
+}
+
+@gpu
+fn polyF32(x: float32, c: float32): float32 {
+    return squareF32(x) + c
+}
+
+// @gpu fn using float64 (tests auto cl_khr_fp64 pragma detection via calledGpuFns)
+@gpu
+fn mandelIter(cr: float64, ci: float64, maxIter: int32): int32 {
+    zr: float64 = 0.0
+    zi: float64 = 0.0
+    it: int32 = 0
+    while (it < maxIter) {
+        zr2: float64 = zr * zr
+        zi2: float64 = zi * zi
+        if (zr2 + zi2 > 4.0) {
+            break
+        }
+        zi = 2.0 * zr * zi + ci
+        zr = zr2 - zi2 + cr
+        it = it + 1
+    }
+    return it
+}
+
+fn runTest() {
+    Console.log("BACKEND=" + GPU.backend() + " DEVICE=" + GPU.deviceName())
+
+    // 1. Test @gpu fn called from CPU AND from @gpu pfor
+    cpuVal: float32 = polyF32(3.0, 2.5)
+    cpuOk: bool = abs(cpuVal - 11.5) < 0.001
+    if (cpuOk) {
+        Console.log("CPU_CALL_OK=true")
+    } else {
+        Console.log("CPU_CALL_OK=false")
+    }
+
+    n: int32 = 16384
+    a: [float32] = []
+    b: [float32] = []
+    tmp: [float32] = []
+    out: [float32] = []
+    for i: int32 in 0..n {
+        a.append((i % 17) * 0.25)
+        b.append((i % 7) * 0.5)
+        tmp.append(0.0)
+        out.append(0.0)
+    }
+
+    // 2. Test @gpu { ... } VRAM-resident multi-pass session block
+    //    Pass 1 writes tmp in VRAM; Pass 2 reads tmp in VRAM (zero RAM round-trip!)
+    //    and calls transitive @gpu fn polyF32 -> squareF32.
+    @gpu {
+        pfor i: int32 in 0..n {
+            tmp[i] = a[i] * 2.0 + b[i]
+        }
+        pfor i: int32 in 0..n {
+            out[i] = polyF32(tmp[i], 1.5)
+        }
+    }
+
+    blockOk: bool = true
+    for i: int32 in 0..n {
+        expectedTmp: float32 = a[i] * 2.0 + b[i]
+        expectedOut: float32 = polyF32(expectedTmp, 1.5)
+        if (abs(out[i] - expectedOut) > 0.001) {
+            blockOk = false
+            break
+        }
+    }
+    if (blockOk) {
+        Console.log("GPU_BLOCK_OK=true")
+    } else {
+        Console.log("GPU_BLOCK_OK=false")
+    }
+
+    // 3. Test @gpu fn with float64 inside @gpu pfor vs CPU
+    mCount: int32 = 1024
+    crArr: [float64] = []
+    ciArr: [float64] = []
+    gpuIt: [int32] = []
+    for i: int32 in 0..mCount {
+        crArr.append(-2.0 + (i % 32) * 0.1)
+        ciArr.append(-1.2 + (i / 32) * 0.075)
+        gpuIt.append(0)
+    }
+
+    @gpu
+    pfor i: int32 in 0..mCount {
+        gpuIt[i] = mandelIter(crArr[i], ciArr[i], 64)
+    }
+
+    mandelOk: bool = true
+    for i: int32 in 0..mCount {
+        cIt: int32 = mandelIter(crArr[i], ciArr[i], 64)
+        if (gpuIt[i] != cIt) {
+            mandelOk = false
+            break
+        }
+    }
+    if (mandelOk) {
+        Console.log("GPU_FN_FP64_OK=true")
+    } else {
+        Console.log("GPU_FN_FP64_OK=false")
+    }
+}
+
+runTest()

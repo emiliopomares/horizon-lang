@@ -317,6 +317,12 @@ const negativeCategories = [
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /'@gpu' kernel does not allow/,
                 source: `arr: [int32] = [int32].alloc(10)\n@gpu pfor i in 0..10 {\n    IO.Console.log(i)\n    arr[i] = i\n}\n`
+            },
+            {
+                name: '@gpu fn with non-numeric parameter type',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /'@gpu' function 'bad'/,
+                source: `@gpu fn bad(s: string): int32 {\n    return 1\n}\n`
             }
         ]
     },
