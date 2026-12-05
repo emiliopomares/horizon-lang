@@ -46,8 +46,8 @@ hitSphere(cx: float64, cy: float64, cz: float64, rad: float64, ox: float64, oy: 
     return -1.0
 }
 
-// Trace a single Monte Carlo path-traced pixel (returns packed 0xFFRRGGBB)
-tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: float64, pitch: float64, dist: float64, fovScale: float64): uint32 {
+// Trace a single Monte Carlo path-traced pixel with thin-lens DoF (returns packed 0xFFRRGGBB)
+tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: float64, pitch: float64, dist: float64, fovScale: float64, aperture: float64): uint32 {
     accR: float64 = 0.0
     accG: float64 = 0.0
     accB: float64 = 0.0
@@ -75,6 +75,9 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
     upY: float64 = cosPt
     upZ: float64 = -sinPt * cosAz
 
+    lensRadius: float64 = aperture * 0.5
+    focusDist: float64 = dist
+
     for sp: int32 in 0..samples {
         rng = nextRandState(rng)
         jx: float64 = randFloat(rng)
@@ -84,12 +87,26 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
         u: float64 = ((1.0 * px + jx) / (1.0 * w) - 0.5) * 2.0 * aspect * fovScale
         v: float64 = (0.5 - (1.0 * py + jy) / (1.0 * h)) * 2.0 * fovScale
 
-        ox: float64 = camX
-        oy: float64 = camY
-        oz: float64 = camZ
-        dx: float64 = fwdX + rightX * u + upX * v
-        dy: float64 = fwdY + upY * v
-        dz: float64 = fwdZ + rightZ * u + upZ * v
+        // Point on the focal plane at distance `focusDist`
+        pFocX: float64 = camX + (fwdX + rightX * u + upX * v) * focusDist
+        pFocY: float64 = camY + (fwdY + upY * v) * focusDist
+        pFocZ: float64 = camZ + (fwdZ + rightZ * u + upZ * v) * focusDist
+
+        // Sample uniform circular lens disk for realistic bokeh DoF
+        rng = nextRandState(rng)
+        lensR: float64 = lensRadius * sqrt(randFloat(rng))
+        rng = nextRandState(rng)
+        lensAng: float64 = 6.2831853 * randFloat(rng)
+        offU: float64 = lensR * cos(lensAng)
+        offV: float64 = lensR * sin(lensAng)
+
+        ox: float64 = camX + rightX * offU + upX * offV
+        oy: float64 = camY + upY * offV
+        oz: float64 = camZ + rightZ * offU + upZ * offV
+
+        dx: float64 = pFocX - ox
+        dy: float64 = pFocY - oy
+        dz: float64 = pFocZ - oz
         invLen: float64 = 1.0 / sqrt(dx * dx + dy * dy + dz * dz)
         dx = dx * invLen
         dy = dy * invLen
@@ -364,6 +381,7 @@ unit PathTracerApp {
     camPitch: float64 = 0.28
     camDist: float64 = 3.8
     camFovScale: float64 = 0.52
+    camAperture: float64 = 0.16
     camDesc: string = ""
 
     prevToggle: bool = false
@@ -403,6 +421,8 @@ unit PathTracerApp {
         rDst: float64 = randFloat(s)
         s = nextRandState(s)
         rFov: float64 = randFloat(s)
+        s = nextRandState(s)
+        rAp: float64 = randFloat(s)
         this.camRng = s
 
         // Azimuth: 0..360 deg around vertical axis
@@ -416,10 +436,13 @@ unit PathTracerApp {
         // Distance from scene center (0, 0.7, 0): 2.8..5.0
         this.camDist = 2.8 + rDst * 2.2
 
-        // Vertical FOV: 38..68 deg -> tan(fov/2) approximated via sin/cos
+        // Vertical FOV: 38..68 deg -> tan(fov/2)
         fovDeg: float64 = 38.0 + rFov * 30.0
         halfFovRad: float64 = (fovDeg * 0.5) * 0.0174532925
         this.camFovScale = sin(halfFovRad) / cos(halfFovRad)
+
+        // Thin-lens aperture: 0.10..0.24 (creamy bokeh DoF focused on scene center)
+        this.camAperture = 0.10 + rAp * 0.14
 
         azI: int32 = azDeg
         ptI: int32 = ptDeg
@@ -427,7 +450,8 @@ unit PathTracerApp {
         dist10: int32 = this.camDist * 10.0
         distWhole: int32 = dist10 / 10
         distFrac: int32 = dist10 % 10
-        this.camDesc = $"Cam az={azI}deg pitch={ptI}deg d={distWhole}.{distFrac} fov={fovI}deg"
+        ap100: int32 = this.camAperture * 100.0
+        this.camDesc = $"Cam az={azI}deg pt={ptI}deg d={distWhole}.{distFrac} fov={fovI}deg DoF=0.{ap100}"
     }
 
     presentBuffer() {
@@ -473,6 +497,7 @@ unit PathTracerApp {
         pt: float64 = this.camPitch
         dst: float64 = this.camDist
         fov: float64 = this.camFovScale
+        ap: float64 = this.camAperture
         outPixels: [uint32] = this.pixels
         owners: [int32] = this.rowOwners
 
@@ -481,7 +506,7 @@ unit PathTracerApp {
 
         dfor y: int32 in 0..h {
             for x: int32 in 0..w {
-                outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov)
+                outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
             }
         }
 
