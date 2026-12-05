@@ -8,7 +8,17 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -596,7 +606,25 @@ namespace Horizon {
 
                 private:
                     ZlibApi() {
+#ifdef _WIN32
+                        const char* candidates[] = {"zlib1.dll", nullptr};
+                        for (int i = 0; candidates[i]; ++i) {
+                            HMODULE mod = LoadLibraryA(candidates[i]);
+                            if (mod) {
+                                handle = static_cast<void*>(mod);
+                                break;
+                            }
+                        }
+                        if (handle) {
+                            uncompressFn = reinterpret_cast<uncompress_t>(
+                                reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), "uncompress")));
+                        }
+#else
+#ifdef __APPLE__
+                        const char* candidates[] = {"libz.1.dylib", "libz.dylib", "/usr/lib/libz.1.dylib", nullptr};
+#else
                         const char* candidates[] = {"libz.so.1", "libz.so", nullptr};
+#endif
                         for (int i = 0; candidates[i]; ++i) {
                             handle = dlopen(candidates[i], RTLD_LAZY);
                             if (handle) break;
@@ -604,6 +632,7 @@ namespace Horizon {
                         if (handle) {
                             uncompressFn = reinterpret_cast<uncompress_t>(dlsym(handle, "uncompress"));
                         }
+#endif
                     }
                 };
 
@@ -1148,6 +1177,7 @@ namespace Horizon {
             }
 
             void draw(Display* d, ::Window win, GC gc) override {
+#ifdef HORIZON_HAS_X11
                 if (!d || !win) return;
                 ::Window rootRet = 0;
                 int xRet = 0, yRet = 0;
@@ -1155,6 +1185,9 @@ namespace Horizon {
                 if (XGetGeometry(d, win, &rootRet, &xRet, &yRet, &wRet, &hRet, &bRet, &dRet)) {
                     drawLayout(d, win, gc, 0, 0, static_cast<int>(wRet), static_cast<int>(hRet));
                 }
+#else
+                (void)d; (void)win; (void)gc;
+#endif
             }
 
             void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int width, int height) override {
@@ -1395,6 +1428,7 @@ namespace Horizon {
                     }
                 }
 
+#ifdef HORIZON_HAS_X11
                 if (d && win) {
                     int depth = DefaultDepth(d, DefaultScreen(d));
                     XImage* ximg = XCreateImage(
@@ -1409,6 +1443,9 @@ namespace Horizon {
                         XDestroyImage(ximg);
                     }
                 }
+#else
+                (void)d; (void)win; (void)gc;
+#endif
             }
 
             void wait() {}

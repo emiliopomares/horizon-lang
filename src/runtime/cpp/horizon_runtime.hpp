@@ -4,6 +4,10 @@
 #define STB_IMAGE_STATIC
 #include "stb_image.h"
 
+#if defined(__linux__) && !defined(HORIZON_NO_X11) && !defined(HORIZON_HAS_X11)
+#define HORIZON_HAS_X11 1
+#endif
+
 #include <iostream>
 #include <cstdlib>
 #include <thread>
@@ -20,6 +24,23 @@
 #include <random>
 #include <sstream>
 #include <iomanip>
+#include <cstring>
+#include <chrono>
+#include <complex>
+#include <future>
+#include <optional>
+#include <cstdint>
+#include <csignal>
+#include <cmath>
+#include <stdexcept>
+#include <type_traits>
+#include <cctype>
+#include <cerrno>
+#include <limits>
+#include <string>
+#include <memory>
+
+#ifndef _WIN32
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mman.h>
@@ -29,32 +50,45 @@
 #include <poll.h>
 #include <fcntl.h>
 #include <termios.h>
-#include <cstring>
 #include <ifaddrs.h>
 #include <net/if.h>
-#include <chrono>
 #include <netdb.h>
-#include <complex>
-#include <future>
-#include <optional>
-#include <cstdint>
-#include <csignal>
+#include <sys/ioctl.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef _WINSOCK_DEPRECATED_NO_WARNINGS
+#define _WINSOCK_DEPRECATED_NO_WARNINGS
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <conio.h>
+#endif
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
+#ifdef HORIZON_HAS_X11
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
-#include <sys/ioctl.h>
+#else
+struct _HorizonDummyDisplay {};
+using Display = _HorizonDummyDisplay;
+using Window = uintptr_t;
+using GC = void*;
+#endif
+
 #ifdef __linux__
 #include <linux/videodev2.h>
 #include <ucontext.h>
 #endif
-#include <cmath>
-#include <stdexcept>
-#include <type_traits>
-#include <cctype>
-#include <cerrno>
-#include <limits>
-#include <string>
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && defined(__OBJC__)
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 
@@ -1812,12 +1846,25 @@ namespace Horizon {
 
             inline void MulticastTransport::init(DiscoveryManager* dm) {
                 _dm = dm;
+#ifdef _WIN32
+                static std::once_flag wsaFlag;
+                std::call_once(wsaFlag, []() {
+                    WSADATA wsaData;
+                    WSAStartup(MAKEWORD(2, 2), &wsaData);
+                });
+                SOCKET rawSock = socket(AF_INET, SOCK_DGRAM, 0);
+                if (rawSock == INVALID_SOCKET) { perror("Discovery socket"); return; }
+                sock = static_cast<int>(rawSock);
+#else
                 sock = socket(AF_INET, SOCK_DGRAM, 0);
                 if (sock < 0) { perror("Discovery socket"); return; }
+#endif
 
                 int reuse = 1;
-                if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) perror("SO_REUSEADDR");
-                if (setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse)) < 0) perror("SO_REUSEPORT");
+                if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse)) < 0) perror("SO_REUSEADDR");
+#ifdef SO_REUSEPORT
+                if (setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&reuse), sizeof(reuse)) < 0) perror("SO_REUSEPORT");
+#endif
 
                 sockaddr_in addr = {0};
                 addr.sin_family = AF_INET;
@@ -1830,12 +1877,12 @@ namespace Horizon {
                 }
 
                 int loop = 1;
-                if (setsockopt(sock, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop)) < 0) perror("IP_MULTICAST_LOOP");
+                if (setsockopt(sock, IPPROTO_IP, IP_MULTICAST_LOOP, reinterpret_cast<const char*>(&loop), sizeof(loop)) < 0) perror("IP_MULTICAST_LOOP");
 
                 struct ip_mreq mreq;
                 mreq.imr_multiaddr.s_addr = inet_addr("239.0.0.1");
                 mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-                if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) perror("IP_ADD_MEMBERSHIP");
+                if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&mreq), sizeof(mreq)) < 0) perror("IP_ADD_MEMBERSHIP");
 
                 active = true;
                 listenThread = std::thread(&MulticastTransport::listenLoop, this);
@@ -1844,7 +1891,14 @@ namespace Horizon {
 
             inline void MulticastTransport::shutdown() {
                 active = false;
-                if (sock >= 0) { close(sock); sock = -1; }
+                if (sock >= 0) {
+#ifdef _WIN32
+                    closesocket(sock);
+#else
+                    close(sock);
+#endif
+                    sock = -1;
+                }
                 if (listenThread.joinable()) listenThread.join();
                 if (heartbeatThread.joinable()) heartbeatThread.join();
             }
@@ -1878,7 +1932,7 @@ namespace Horizon {
                 addr.sin_family = AF_INET;
                 addr.sin_port = htons(8888);
                 addr.sin_addr.s_addr = inet_addr("239.0.0.1");
-                sendto(sock, data.c_str(), data.size(), 0, (struct sockaddr*)&addr, sizeof(addr));
+                sendto(sock, data.c_str(), static_cast<int>(data.size()), 0, (struct sockaddr*)&addr, sizeof(addr));
             }
 
             inline void MulticastTransport::heartbeatLoop() {
@@ -1899,7 +1953,7 @@ namespace Horizon {
                 while (active) {
                     struct sockaddr_in from;
                     socklen_t fromlen = sizeof(from);
-                    int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (struct sockaddr*)&from, &fromlen);
+                    int n = recvfrom(sock, buf, static_cast<int>(sizeof(buf) - 1), 0, (struct sockaddr*)&from, &fromlen);
                     if (n <= 0) continue;
                     buf[n] = '\0';
                     std::string pkt(buf, n);
@@ -1974,11 +2028,17 @@ namespace Horizon {
 
             inline void BrokerTransport::init(DiscoveryManager* dm) {
                 _dm = dm;
+#ifndef _WIN32
                 sock = socket(AF_UNIX, SOCK_STREAM, 0);
                 if (sock < 0) {
                     std::cerr << "[Horizon] Error creating broker socket" << std::endl;
                     return;
                 }
+
+#ifdef __APPLE__
+                int nosigpipe = 1;
+                setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+#endif
 
                 sockaddr_un addr = {0};
                 addr.sun_family = AF_UNIX;
@@ -1993,15 +2053,23 @@ namespace Horizon {
                 active = true;
                 updateGroups();
                 listenThread = std::thread(&BrokerTransport::listenLoop, this);
+#else
+                sock = -1;
+                active = false;
+#endif
             }
 
             inline void BrokerTransport::shutdown() {
                 active = false;
+#ifndef _WIN32
                 if (sock >= 0) {
                     ::shutdown(sock, SHUT_RDWR);
                     close(sock);
                     sock = -1;
                 }
+#else
+                sock = -1;
+#endif
                 if (listenThread.joinable()) {
                     listenThread.join();
                 }
@@ -2058,14 +2126,19 @@ namespace Horizon {
             }
 
             inline void BrokerTransport::sendPacket(const std::string& data) {
+#ifndef _WIN32
                 if (sock < 0) return;
                 std::lock_guard<std::mutex> lock(sendMtx);
                 if (sock < 0) return;
                 std::string pkt = data + "\n";
                 send(sock, pkt.c_str(), pkt.size(), MSG_NOSIGNAL);
+#else
+                (void)data;
+#endif
             }
 
             inline void BrokerTransport::listenLoop() {
+#ifndef _WIN32
                 char buf[8192];
                 std::string partial;
                 while (active && sock >= 0) {
@@ -2085,6 +2158,9 @@ namespace Horizon {
                     close(sock);
                     sock = -1;
                 }
+#else
+                active = false;
+#endif
             }
 
             inline void BrokerTransport::handlePacket(const std::string& pkt) {
@@ -2886,6 +2962,7 @@ namespace Horizon {
                 inline std::future<char> readKey() { return ReadKey(); }
             }
 
+#ifndef _WIN32
             struct TermiosRestorer {
                 struct termios oldt;
                 std::atomic<bool> needs_restore{false};
@@ -2962,6 +3039,16 @@ namespace Horizon {
                 // But for now, just making it not block the terminal restoration is a big win.
                 return prom->get_future();
             }
+#else
+            inline std::future<char> ReadKey() {
+                auto prom = std::make_shared<std::promise<char>>();
+                std::thread([prom]() {
+                    char ch = static_cast<char>(_getch());
+                    prom->set_value(ch);
+                }).detach();
+                return prom->get_future();
+            }
+#endif
             inline std::future<char> readKey() { return ReadKey(); }
         }
 
@@ -3216,7 +3303,7 @@ namespace Horizon {
                         }
                         ioctl(fd, VIDIOC_STREAMOFF, &type);
                         for (auto& b : buffers) munmap(b.start, b.length); close(fd);
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && defined(__OBJC__)
                         MacCameraGrabber* grabber = [[MacCameraGrabber alloc] init];
                         if ([grabber hasCamera]) {
                             [grabber start];
@@ -3277,9 +3364,15 @@ namespace Horizon {
                     sscanf(hex.c_str(), "rgb(%u,%u,%u", &r, &g, &b);
                 }
             } else {
+#ifdef HORIZON_HAS_X11
                 return BlackPixel(d, DefaultScreen(d));
+#else
+                (void)d;
+                return 0UL;
+#endif
             }
             
+#ifdef HORIZON_HAS_X11
             XColor col;
             col.red = r * 257;   // Scale 0-255 to 0-65535
             col.green = g * 257;
@@ -3288,6 +3381,10 @@ namespace Horizon {
             
             XAllocColor(d, DefaultColormap(d, DefaultScreen(d)), &col);
             return col.pixel;
+#else
+            (void)d;
+            return ((unsigned long)(r & 0xFF) << 16) | ((unsigned long)(g & 0xFF) << 8) | (unsigned long)(b & 0xFF);
+#endif
         }
 
         class FrameManager : public System::Distributed::BaseUnit {
@@ -3395,14 +3492,20 @@ namespace Horizon {
         public:
             System::Dataflow::Inlet<Image::Image> input;
             FrameManager* frameManager = nullptr;
-            Display* display = nullptr; ::Window x11_window = 0; GC gc = 0; XImage* ximage = nullptr; std::vector<uint8_t> buffer;
+            Display* display = nullptr; ::Window x11_window = 0; GC gc = 0;
+#ifdef HORIZON_HAS_X11
+            XImage* ximage = nullptr;
+#endif
+            std::vector<uint8_t> buffer;
             int currentW = 0, currentH = 0;
             System::Distributed::BaseUnit* root = nullptr;
             std::mutex root_mtx;
 
             std::atomic<bool> ui_active{true};
             std::thread ui_thread;
+#ifdef HORIZON_HAS_X11
             Pixmap pixmap = 0;
+#endif
             int pixW = 0, pixH = 0;
             std::unordered_map<std::string, bool> keys_down;
             std::mutex keys_mtx;
@@ -3421,6 +3524,7 @@ namespace Horizon {
                 return it != keys_down.end() && it->second;
             }
 
+#ifdef HORIZON_HAS_X11
             static std::string normalizeKeySym(KeySym ks) {
                 if (ks == XK_Left || ks == XK_a || ks == XK_A) return (ks == XK_Left) ? "Left" : "a";
                 if (ks == XK_Right || ks == XK_d || ks == XK_D) return (ks == XK_Right) ? "Right" : "d";
@@ -3431,9 +3535,11 @@ namespace Horizon {
                 const char* s = XKeysymToString(ks);
                 return s ? std::string(s) : std::string("");
             }
+#endif
 
             AppWindow(std::string title = "Horizon View") : BaseUnit("Window") {
                 frameManager = new FrameManager();
+#ifdef HORIZON_HAS_X11
                 XInitThreads(); display = XOpenDisplay(NULL);
                 if (!display) {
                     printf("CRITICAL: Failed to open X11 display! UI will be disabled.\n");
@@ -3563,6 +3669,27 @@ namespace Horizon {
                     }
                     XPutImage(display, x11_window, gc, ximage, 0, 0, 0, 0, currentW, currentH); XFlush(display);
                 });
+#else
+                (void)title;
+                static std::once_flag uiNoticeOnce;
+                std::call_once(uiNoticeOnce, []() {
+                    std::cerr << "UI window requires X11 (on macOS install XQuartz: brew install --cask xquartz)\n";
+                });
+                ui_thread = std::thread([this]() {
+                    auto next_frame = std::chrono::steady_clock::now();
+                    auto last_tick = next_frame;
+                    while (ui_active && !Horizon::System::g_sigint_received.load(std::memory_order_acquire)) {
+                        next_frame += std::chrono::milliseconds(16);
+                        auto now_tick = std::chrono::steady_clock::now();
+                        float dt = std::chrono::duration<float>(now_tick - last_tick).count();
+                        last_tick = now_tick;
+                        if (frameManager) frameManager->tick(dt);
+                        auto now = std::chrono::steady_clock::now();
+                        if (next_frame < now) next_frame = now;
+                        std::this_thread::sleep_until(next_frame);
+                    }
+                });
+#endif
             }
             ~AppWindow() {
                 ui_active = false;
@@ -3570,9 +3697,11 @@ namespace Horizon {
                 if (ui_thread.joinable()) ui_thread.join();
                 delete frameManager;
                 frameManager = nullptr;
+#ifdef HORIZON_HAS_X11
                 if (pixmap && display) { XFreePixmap(display, pixmap); pixmap = 0; }
                 if (x11_window && display) { XDestroyWindow(display, x11_window); x11_window = 0; }
                 if (display) { XCloseDisplay(display); display = nullptr; }
+#endif
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -3683,7 +3812,9 @@ namespace Horizon {
             std::vector<System::Distributed::BaseUnit*> sprites;
             std::vector<uint32_t> pixels;
             std::atomic<bool> hasPixelBuffer{false};
+#ifdef HORIZON_HAS_X11
             XImage* ximage = nullptr;
+#endif
             std::vector<uint32_t> blitBuffer;
             
             struct DrawCommand {
@@ -3703,7 +3834,9 @@ namespace Horizon {
 
             FrameBufferCanvas(int w, int h) : BaseUnit("FrameBufferCanvas"), width(w), height(h), pixels(static_cast<size_t>(std::max(1, w)) * static_cast<size_t>(std::max(1, h)), 0x0f141cu) {}
             ~FrameBufferCanvas() override {
+#ifdef HORIZON_HAS_X11
                 if (ximage) { ximage->data = nullptr; XDestroyImage(ximage); ximage = nullptr; }
+#endif
             }
 
             void beginFrame() {
@@ -3812,6 +3945,7 @@ namespace Horizon {
             void draw(Display* d, ::Window win, GC gc) override {}
             
             void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int targetW, int targetH) override {
+#ifdef HORIZON_HAS_X11
                 std::lock_guard<std::mutex> lock(mtx);
                 if (hasPixelBuffer.load(std::memory_order_relaxed) && targetW > 0 && targetH > 0) {
                     int depth = DefaultDepth(d, DefaultScreen(d));
@@ -3907,6 +4041,9 @@ namespace Horizon {
                         }
                     }
                 }
+#else
+                (void)d; (void)win; (void)gc; (void)x; (void)y; (void)targetW; (void)targetH;
+#endif
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -3916,7 +4053,9 @@ namespace Horizon {
             System::Dataflow::Inlet<Image::Image> input;
             Image::Image lastImg;
             std::mutex mtx;
+#ifdef HORIZON_HAS_X11
             XImage* ximage = nullptr;
+#endif
             std::vector<uint8_t> buffer;
 
             Video() : BaseUnit("Video") {
@@ -3926,6 +4065,7 @@ namespace Horizon {
                 });
             }
             void draw(Display* d, ::Window w, GC gc) override {
+#ifdef HORIZON_HAS_X11
                 std::lock_guard<std::mutex> lock(mtx);
                 if (lastImg.width <= 0 || !lastImg.data) return;
                 
@@ -3957,6 +4097,9 @@ namespace Horizon {
                     }
                 }
                 XPutImage(d, w, gc, ximage, 0, 0, 0, 0, targetW, targetH);
+#else
+                (void)d; (void)w; (void)gc;
+#endif
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -3995,6 +4138,7 @@ namespace Horizon {
             void show() { std::lock_guard<std::mutex> lock(mtx); visible = true; }
             void hide() { std::lock_guard<std::mutex> lock(mtx); visible = false; }
             void draw(Display* d, ::Window win, GC gc) override {
+#ifdef HORIZON_HAS_X11
                 std::lock_guard<std::mutex> lock(mtx);
                 if (!visible) return;
                 // Get window size for scaling
@@ -4014,6 +4158,9 @@ namespace Horizon {
                 if (!label.empty()) {
                     XDrawString(d, win, gc, px, py - 5, label.c_str(), label.length());
                 }
+#else
+                (void)d; (void)win; (void)gc;
+#endif
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -4037,6 +4184,7 @@ namespace Horizon {
             void hide() { std::lock_guard<std::mutex> lock(mtx); visible = false; }
             
             void draw(Display* d, ::Window win, GC gc) override {
+#ifdef HORIZON_HAS_X11
                 std::lock_guard<std::mutex> lock(mtx);
                 if (!visible) return;
                 
@@ -4052,6 +4200,9 @@ namespace Horizon {
                 if (!label.empty()) {
                     XDrawString(d, win, gc, px + 8, py + 5, label.c_str(), label.length());
                 }
+#else
+                (void)d; (void)win; (void)gc;
+#endif
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -4066,6 +4217,7 @@ namespace Horizon {
 
             bool visible = true;
             std::vector<uint32_t> local_buffer;
+#ifdef HORIZON_HAS_X11
             std::vector<XPoint> opaque_points;
             Pixmap mask_pixmap = 0;
             GC temp_mask_gc = nullptr;
@@ -4073,16 +4225,19 @@ namespace Horizon {
             GC sprite_gc = nullptr;
             Display* mask_display = nullptr;
             int maskW = 0, maskH = 0;
+#endif
             bool sprite_dirty = true;
 
             Sprite() : BaseUnit("Sprite"), position(0.0f, 0.0f), scale(1.0f, 1.0f), rotation(0.0f) {}
             ~Sprite() {
+#ifdef HORIZON_HAS_X11
                 if (mask_display) {
                     if (temp_mask_gc) XFreeGC(mask_display, temp_mask_gc);
                     if (mask_pixmap) XFreePixmap(mask_display, mask_pixmap);
                     if (sprite_gc) XFreeGC(mask_display, sprite_gc);
                     if (sprite_pixmap) XFreePixmap(mask_display, sprite_pixmap);
                 }
+#endif
             }
 
             void setVisible(bool v) {
@@ -4125,6 +4280,7 @@ namespace Horizon {
             void draw(Display* d, ::Window win, GC gc) override {}
             
             void drawLayout(Display* d, ::Window win, GC gc, int x, int y, int width, int height) override {
+#ifdef HORIZON_HAS_X11
                 std::lock_guard<std::mutex> lock(mtx);
                 if (!visible) return;
                 int px = x + (int)position.x;
@@ -4232,6 +4388,9 @@ namespace Horizon {
                 XSetClipOrigin(d, gc, ipx, ipy);
                 XCopyArea(d, sprite_pixmap, win, gc, 0, 0, dstW, dstH, ipx, ipy);
                 XSetClipMask(d, gc, None);
+#else
+                (void)d; (void)win; (void)gc; (void)x; (void)y; (void)width; (void)height;
+#endif
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -4272,6 +4431,8 @@ namespace Horizon {
             }
 
             void drawLayout(Display* d, ::Window w, GC gc, int x, int y, int width, int height) override {
+#ifdef HORIZON_HAS_X11
+                (void)width; (void)height;
                 std::lock_guard<std::mutex> lock(mtx);
                 if (text.empty()) return;
                 int rx = x + posX;
@@ -4287,6 +4448,9 @@ namespace Horizon {
                 }
                 XSetForeground(d, gc, fgColor);
                 XDrawString(d, w, gc, rx, ry, text.c_str(), static_cast<int>(text.size()));
+#else
+                (void)d; (void)w; (void)gc; (void)x; (void)y; (void)width; (void)height;
+#endif
             }
             void wait() {} void kill() {} void dispatchNotify(const std::string&, const std::string&) override {}
         };
@@ -4348,6 +4512,7 @@ namespace Horizon {
                 }
                 lastX = x; lastY = y; lastW = width; lastH = height;
 
+#ifdef HORIZON_HAS_X11
                 // Draw background track (light gray)
                 XSetForeground(d, gc, 0xdddddd);
                 int trackH = 8;
@@ -4376,6 +4541,9 @@ namespace Horizon {
                 XSetForeground(d, gc, 0x1e90ff);
                 XSetLineAttributes(d, gc, 2, LineSolid, CapButt, JoinMiter);
                 XDrawArc(d, w, gc, thumbX - thumbR, thumbY - thumbR, thumbR * 2, thumbR * 2, 0, 360 * 64);
+#else
+                (void)d; (void)w; (void)gc;
+#endif
             }
 
             void handleMousePress(int mx, int my) override {

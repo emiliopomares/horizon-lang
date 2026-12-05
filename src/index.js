@@ -166,8 +166,12 @@ async function runHzInWasm(filePath, metaOverrides = {}) {
     await runtime.run(Buffer.from(wasmBytes));
 }
 
+const isWin = process.platform === 'win32';
+const isMac = process.platform === 'darwin';
+const isLinux = process.platform === 'linux';
+
 function runFile(filePath, metaOverrides = {}) {
-    const tmpBase = path.join(os.tmpdir(), `hzc_run_${process.pid}_${Date.now()}`);
+    const tmpBase = path.join(os.tmpdir(), `hzc_run_${process.pid}_${Date.now()}`) + (isWin ? '.exe' : '');
     try {
         buildFile(filePath, tmpBase, metaOverrides);
         execSync(`"${tmpBase}"`, { stdio: 'inherit' });
@@ -306,7 +310,10 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
 
     const defaultBase = path.join('build', path.basename(filePath, path.extname(filePath)));
     const cppOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath : `${outputPath}.cpp`) : `${defaultBase}.cpp`;
-    const binaryOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath.slice(0, -4) : outputPath) : defaultBase;
+    let binaryOutputPath = outputPath ? (outputPath.endsWith('.cpp') ? outputPath.slice(0, -4) : outputPath) : defaultBase;
+    if (isWin && !binaryOutputPath.endsWith('.exe')) {
+        binaryOutputPath += '.exe';
+    }
 
     fs.mkdirSync(path.dirname(path.resolve(cppOutputPath)), { recursive: true });
     fs.writeFileSync(cppOutputPath, cppCode);
@@ -318,34 +325,58 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
     const runtimePath = path.join(projectRoot, 'src', 'runtime', 'cpp');
 
     try {
-        console.log(`[hzc] Compiling with g++...`);
+        let compiler = process.env.HZ_CXX || (isMac ? 'clang++' : 'g++');
+        let platformFlags = '';
+        let platformLibs = '-lpthread';
+
+        if (isLinux) {
+            platformFlags = '-DHORIZON_HAS_X11';
+            platformLibs = '-lX11 -lpthread';
+        } else if (isMac) {
+            const hasXQuartz = fs.existsSync('/opt/X11/include/X11/Xlib.h');
+            if (hasXQuartz) {
+                platformFlags = '-DHORIZON_HAS_X11 -I/opt/X11/include';
+                platformLibs = '-L/opt/X11/lib -lX11 -lpthread';
+            } else {
+                platformFlags = '';
+                platformLibs = '-lpthread';
+            }
+        } else if (isWin) {
+            platformFlags = '';
+            platformLibs = '-lws2_32 -lpthread';
+        }
+
+        console.log(`[hzc] Compiling with ${compiler}...`);
         let includeFlags = '';
         let linkFlags = '';
-        for (const plugin of pluginRegistry.plugins) {
+        for (const plugin of (emitter.usedPlugins || [])) {
             if (plugin.cpp) {
                 if (plugin.cpp.includePaths) {
                     for (const p of plugin.cpp.includePaths) {
-                        const resolvedPath = p.replace('{projectRoot}', projectRoot);
+                        const resolvedPath = p.replace(/{projectRoot}/g, projectRoot);
                         includeFlags += ` -I"${resolvedPath}"`;
                     }
                 }
                 if (plugin.cpp.linkFlags) {
-                    const resolvedLink = plugin.cpp.linkFlags.replace(/{projectRoot}/g, projectRoot);
-                    linkFlags += ` ${resolvedLink}`;
+                    let resolvedLink = plugin.cpp.linkFlags.replace(/{projectRoot}/g, projectRoot);
+                    if (isWin) {
+                        resolvedLink = resolvedLink.replace(/-Wl,-rpath,(?:"[^"]*"|'[^']*'|\S+)/g, '').replace(/\s+/g, ' ').trim();
+                    }
+                    if (resolvedLink) {
+                        linkFlags += ` ${resolvedLink}`;
+                    }
                 }
             }
         }
 
-        let macFlags = '';
-        if (process.platform === 'darwin') {
-            macFlags = ' -I/opt/X11/include -L/opt/X11/lib -x objective-c++ -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation';
-        }
-        const cmd = `g++ -std=c++20 -O3 -I"${projectRoot}" -I"${runtimePath}"${includeFlags}${macFlags} "${cppOutputPath}" -o "${binaryOutputPath}"${linkFlags} -lX11 -lpthread`;
+        const extraFlags = platformFlags ? ` ${platformFlags}` : '';
+        const extraLibs = platformLibs ? ` ${platformLibs}` : '';
+        const cmd = `${compiler} -std=c++20 -O3 -I"${projectRoot}" -I"${runtimePath}"${includeFlags}${extraFlags} "${cppOutputPath}" -o "${binaryOutputPath}"${linkFlags}${extraLibs}`;
         console.log(`[hzc] Running: ${cmd}`);
         execSync(cmd, { stdio: 'inherit' });
         console.log(`[hzc] Build successful -> ${binaryOutputPath}`);
     } catch (e) {
-        console.error(`[hzc] GCC Compilation failed!`);
+        console.error(`[hzc] C++ compilation failed!`);
         process.exit(1);
     }
 }

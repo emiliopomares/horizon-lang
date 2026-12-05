@@ -10,7 +10,17 @@
 #include <cstdint>
 #include <chrono>
 #include <algorithm>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 
 namespace Horizon {
     namespace LLM {
@@ -202,20 +212,42 @@ namespace Horizon {
 
             private:
                 CurlApi() {
+#ifdef _WIN32
+                    const char* candidates[] = { "libcurl.dll", "libcurl-x64.dll", nullptr };
+                    for (int i = 0; candidates[i]; ++i) {
+                        HMODULE mod = LoadLibraryA(candidates[i]);
+                        if (mod) {
+                            handle = static_cast<void*>(mod);
+                            break;
+                        }
+                    }
+                    if (!handle) return;
+                    auto loadSym = [&](const char* name) -> void* {
+                        return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), name));
+                    };
+#else
+#ifdef __APPLE__
+                    const char* candidates[] = { "libcurl.4.dylib", "libcurl.dylib", "/usr/lib/libcurl.4.dylib", nullptr };
+#else
                     const char* candidates[] = { "libcurl.so.4", "libcurl.so", "libcurl-gnutls.so.4", nullptr };
+#endif
                     for (int i = 0; candidates[i]; ++i) {
                         handle = dlopen(candidates[i], RTLD_LAZY);
                         if (handle) break;
                     }
                     if (!handle) return;
-                    easy_init = reinterpret_cast<easy_init_t>(dlsym(handle, "curl_easy_init"));
-                    easy_setopt = reinterpret_cast<easy_setopt_t>(dlsym(handle, "curl_easy_setopt"));
-                    easy_perform = reinterpret_cast<easy_perform_t>(dlsym(handle, "curl_easy_perform"));
-                    easy_getinfo = reinterpret_cast<easy_getinfo_t>(dlsym(handle, "curl_easy_getinfo"));
-                    easy_cleanup = reinterpret_cast<easy_cleanup_t>(dlsym(handle, "curl_easy_cleanup"));
-                    easy_strerror = reinterpret_cast<easy_strerror_t>(dlsym(handle, "curl_easy_strerror"));
-                    slist_append = reinterpret_cast<slist_append_t>(dlsym(handle, "curl_slist_append"));
-                    slist_free_all = reinterpret_cast<slist_free_all_t>(dlsym(handle, "curl_slist_free_all"));
+                    auto loadSym = [&](const char* name) -> void* {
+                        return dlsym(handle, name);
+                    };
+#endif
+                    easy_init = reinterpret_cast<easy_init_t>(loadSym("curl_easy_init"));
+                    easy_setopt = reinterpret_cast<easy_setopt_t>(loadSym("curl_easy_setopt"));
+                    easy_perform = reinterpret_cast<easy_perform_t>(loadSym("curl_easy_perform"));
+                    easy_getinfo = reinterpret_cast<easy_getinfo_t>(loadSym("curl_easy_getinfo"));
+                    easy_cleanup = reinterpret_cast<easy_cleanup_t>(loadSym("curl_easy_cleanup"));
+                    easy_strerror = reinterpret_cast<easy_strerror_t>(loadSym("curl_easy_strerror"));
+                    slist_append = reinterpret_cast<slist_append_t>(loadSym("curl_slist_append"));
+                    slist_free_all = reinterpret_cast<slist_free_all_t>(loadSym("curl_slist_free_all"));
                 }
             };
 

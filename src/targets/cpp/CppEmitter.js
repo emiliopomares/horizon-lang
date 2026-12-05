@@ -33,6 +33,7 @@ export class CppEmitter {
         this._inBehavior = false;
         this._deferCounter = 0;
         this.hzNamespaceAliases = new Set();
+        this.usedPlugins = new Set();
     }
 
     _splitTopLevel(str, sepChar = ',') {
@@ -113,6 +114,67 @@ export class CppEmitter {
         return this._isHeapRefType(t);
     }
 
+    _extractImportModuleName(stmt) {
+        if (!stmt) return '';
+        if (typeof stmt.resolvedModuleName === 'string' && stmt.resolvedModuleName) {
+            return stmt.resolvedModuleName;
+        }
+        const mod = stmt.moduleName;
+        if (typeof mod === 'string') return mod;
+        if (mod && mod.type === 'Identifier') return mod.name || '';
+        if (mod && mod.type === 'MemberAccess') {
+            const parts = [];
+            let curr = mod;
+            while (curr && curr.type === 'MemberAccess') {
+                parts.push(curr.member);
+                curr = curr.object;
+            }
+            if (curr && curr.type === 'Identifier') parts.push(curr.name);
+            return parts.reverse().join('.');
+        }
+        return stmt.source || stmt.module || '';
+    }
+
+    _getImportedPluginSet(programNode) {
+        const importedNames = new Set();
+        for (const stmt of (programNode?.statements || [])) {
+            if (stmt.type !== 'ImportDeclaration') continue;
+            const modName = this._extractImportModuleName(stmt);
+            if (modName) importedNames.add(modName);
+            if (Array.isArray(stmt.imports)) {
+                for (const imp of stmt.imports) {
+                    const symbolName = typeof imp === 'string' ? imp : imp?.name;
+                    if (!symbolName) continue;
+                    importedNames.add(symbolName);
+                    if (modName) importedNames.add(`${modName}.${symbolName}`);
+                }
+            }
+        }
+
+        const usedPlugins = new Set();
+        for (const plugin of pluginRegistry.plugins) {
+            const identifiers = [
+                plugin.namespace,
+                plugin.name,
+                plugin.horizonModule,
+                ...(Array.isArray(plugin.aliases) ? plugin.aliases : []),
+            ].filter(Boolean);
+
+            const isUsed = identifiers.some((id) => {
+                if (importedNames.has(id)) return true;
+                for (const impName of importedNames) {
+                    if (impName.startsWith(`${id}.`)) return true;
+                }
+                return false;
+            });
+
+            if (isUsed) {
+                usedPlugins.add(plugin);
+            }
+        }
+        return usedPlugins;
+    }
+
     emit(ast) {
         this.ast = ast;
         this.output = '#include "src/runtime/cpp/horizon_runtime.hpp"\n';
@@ -139,7 +201,9 @@ export class CppEmitter {
             this.output += `#include "${hdr}"\n`;
         }
         this.output += '#include <iostream>\n#include <string>\n#include <vector>\n#include <thread>\n#include <atomic>\n\n';
-        for (const plugin of pluginRegistry.plugins) {
+        const usedPlugins = this._getImportedPluginSet(ast);
+        this.usedPlugins = usedPlugins;
+        for (const plugin of usedPlugins) {
             if (plugin.cpp && plugin.cpp.header) {
                 this.output += `#include "${plugin.cpp.header}"\n`;
             }

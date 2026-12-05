@@ -4,12 +4,11 @@
 
 #ifdef __linux__
 #include <linux/joystick.h>
-#endif
-
 #include <fcntl.h>
 #include <unistd.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
