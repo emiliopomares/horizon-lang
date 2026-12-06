@@ -143,8 +143,8 @@ unit SimWorker {
 
         t0: int64 = getTimestamp()
 
-        @gpu
-        dfor s: int32 in 0..nSamples {
+        @distributed @gpu
+        for s: int32 in 0..nSamples {
             rng: uint32 = (s + 1) * 747796405 + 2891336453
             strideS: int32 = nReps * nSites
             traceStrideS: int32 = nReps * nBins
@@ -350,13 +350,13 @@ unit SimWorker {
 }
 
 unit SpinGlassPTApp {
-    win: Window = new Window("Horizon 3D EA Spin Glass (±J) — Parallel Tempering on @gpu dfor")
+    win: Window = new Window("Horizon 3D EA Spin Glass (±J) — Parallel Tempering on @distributed @gpu for")
     root: StackLayout = new StackLayout()
     canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 500)
     hudLabel: Label = new Label("Initializing 3D EA Parallel Tempering...")
     tempLabel: Label = new Label("T = -- | <E>/N = -- | Cv = --")
     clusterLabel: Label = new Label("Cluster: --")
-    helpLabel: Label = new Label("Drag Mouse / Right Stick: Rotate 3D | Wheel: Zoom | L1/R1: Temp | Select/Space: @gpu <-> @gpu dfor | Esc: Quit")
+    helpLabel: Label = new Label("Drag Mouse / Right Stick: Rotate 3D | Wheel: Zoom | L1/R1: Temp | Select/Space: @gpu <-> @distributed @gpu for | Esc: Quit")
     yLbl0: Label = new Label("-0.4")
     yLbl1: Label = new Label("-0.8")
     yLbl2: Label = new Label("-1.2")
@@ -550,7 +550,7 @@ unit SpinGlassPTApp {
         fovScale: float64 = 0.52
         gridF: float64 = 1.0 * lDim
 
-        pfor py: int32 in 0..vh {
+        @parallel for py: int32 in 0..vh {
             ny: float64 = 1.0 - (2.0 * (py + 0.5)) / (1.0 * vh)
             for px: int32 in 0..vw {
                 nx: float64 = ((2.0 * (px + 0.5)) / (1.0 * vw) - 1.0) * aspect
@@ -884,7 +884,7 @@ unit SpinGlassPTApp {
         if (this.worker.running) {
             this.pendingRerun = true
             if (this.distributedMode) {
-                this.clusterLabel.setText("Queued: DISTRIBUTED @gpu dfor (will start when current run finishes)")
+                this.clusterLabel.setText("Queued: DISTRIBUTED @distributed @gpu for (will start when current run finishes)")
             } else {
                 this.clusterLabel.setText("Queued: LOCAL @gpu (will start when current run finishes)")
             }
@@ -893,11 +893,11 @@ unit SpinGlassPTApp {
         this.pendingRerun = false
         if (this.distributedMode) {
             this.hudLabel.setColor(74, 222, 128)
-            this.clusterLabel.setText("Discovering cluster & running @gpu dfor in background (UI stays live!)")
-            this.spinner.start($"Running @gpu dfor 3D EA 8x8x8 PT ({this.numSamples} samples x {this.R}T)")
+            this.clusterLabel.setText("Discovering cluster & running @distributed @gpu for in background (UI stays live!)")
+            this.spinner.start($"Running @distributed @gpu for 3D EA 8x8x8 PT ({this.numSamples} samples x {this.R}T)")
         } else {
             this.hudLabel.setColor(251, 191, 36)
-            this.clusterLabel.setText($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) — Select/Space: Distributed @gpu dfor")
+            this.clusterLabel.setText($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) — Select/Space: Distributed @distributed @gpu for")
             this.spinner.start($"Running LOCAL @gpu 3D EA 8x8x8 PT ({this.numSamples} samples x {this.R}T)")
         }
         this.worker.requestRun(this.distributedMode)
@@ -932,10 +932,10 @@ unit SpinGlassPTApp {
             if (this.localBaselineMs > 0 && dt > 0) {
                 speedup = (1.0 * this.localBaselineMs) / (1.0 * dt)
             }
-            this.hudLabel.setText($"[DISTRIBUTED @gpu dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus}")
+            this.hudLabel.setText($"[DISTRIBUTED @distributed @gpu for] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus}")
             this.clusterLabel.setText($"Chunks: {Cluster.lastStats()}")
-            this.win.setTitle($"3D EA ±J Spin Glass 8x8x8 PT — DISTRIBUTED @gpu dfor: {dt} ms ({nodes} nodes, {gpus} GPUs)")
-            Console.log($"[DISTRIBUTED @gpu dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus} | {Cluster.lastStats()}")
+            this.win.setTitle($"3D EA ±J Spin Glass 8x8x8 PT — DISTRIBUTED @distributed @gpu for: {dt} ms ({nodes} nodes, {gpus} GPUs)")
+            Console.log($"[DISTRIBUTED @distributed @gpu for] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus} | {Cluster.lastStats()}")
         }
 
         if (this.pendingRerun) {
@@ -1024,7 +1024,7 @@ unit SpinGlassPTApp {
                 this.drawView()
             }
 
-            // Toggle Local @gpu <-> Distributed @gpu dfor with Select / Space
+            // Toggle Local @gpu <-> Distributed @distributed @gpu for with Select / Space
             tog: bool = this.gp.select() || this.win.isKeyDown("Space") || this.win.isKeyDown("Return")
             if (tog && !this.prevToggle) {
                 this.distributedMode = !this.distributedMode

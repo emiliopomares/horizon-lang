@@ -22,7 +22,7 @@ runDforTest() {
     Cluster.bindRowOwners(owners)
     Console.log($"CLUSTER={Cluster.summary()}")
 
-    dfor i: int32 in 0..n {
+    @distributed for i: int32 in 0..n {
         outDist[i] = heavyWork(i, rounds)
     }
 

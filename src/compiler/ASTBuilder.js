@@ -58,8 +58,11 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitDecorator(ctx) {
+        const name = ctx.decoratorName ? ctx.decoratorName().getText() : ctx.IDENT().getText();
+        const affinity = ctx.affinitySpec?.() ? this.visit(ctx.affinitySpec()) : null;
         return {
-            name: ctx.IDENT().getText(),
+            name,
+            affinity,
             args: ctx.argumentList() ? this.visit(ctx.argumentList()) : []
         };
     }
@@ -609,12 +612,25 @@ class ASTBuilder extends HorizonParserVisitor {
         return { kind: 'list', elements };
     }
 
+    _extractLoopDecoratorFlags(decorators) {
+        const isDistributed = decorators.some(d => d.name === 'distributed');
+        const hasGpu = decorators.some(d => d.name === 'gpu' || d.name === 'GPU');
+        const hasParallel = decorators.some(d => d.name === 'parallel');
+        const isParallel = hasParallel || hasGpu || isDistributed;
+        let affinity = null;
+        for (const d of decorators) {
+            if (d.affinity) {
+                affinity = d.affinity;
+                break;
+            }
+        }
+        return { isParallel, isDistributed, affinity };
+    }
+
     visitStmtForC(ctx) {
         const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
-        const isDistributed = Boolean(ctx.DFOR?.());
-        const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.() || isDistributed);
+        const { isParallel, isDistributed, affinity } = this._extractLoopDecoratorFlags(decorators);
         const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
-        const affinity = ctx.affinitySpec?.() ? this.visit(ctx.affinitySpec()) : null;
         let init = null, test = null, update = null;
 
         let semiCount = 0;
@@ -648,10 +664,8 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitStmtForRange(ctx) {
         const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
-        const isDistributed = Boolean(ctx.DFOR?.());
-        const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.() || isDistributed);
+        const { isParallel, isDistributed, affinity } = this._extractLoopDecoratorFlags(decorators);
         const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
-        const affinity = ctx.affinitySpec?.() ? this.visit(ctx.affinitySpec()) : null;
         const id = ctx.IDENT().getText();
         const varType = ctx.type() ? this.visit(ctx.type()) : 'int32';
         const start = this.visit(ctx.rangeStart);
@@ -665,10 +679,8 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitStmtForIn(ctx) {
         const decorators = ctx.decorator() ? ctx.decorator().map(d => this.visit(d)) : [];
-        const isDistributed = Boolean(ctx.DFOR?.());
-        const isParallel = Boolean(ctx.PARALLEL?.() || ctx.PFOR?.() || isDistributed);
+        const { isParallel, isDistributed, affinity } = this._extractLoopDecoratorFlags(decorators);
         const isConcurrent = Boolean(ctx.CONCURRENT?.() || ctx.CFOR?.());
-        const affinity = ctx.affinitySpec?.() ? this.visit(ctx.affinitySpec()) : null;
         const id = ctx.IDENT().getText();
         const varType = ctx.type() ? this.visit(ctx.type()) : null;
         const iterable = this.visit(ctx.expression());

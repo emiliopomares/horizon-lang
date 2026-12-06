@@ -356,7 +356,9 @@ public:
     static constexpr cl_mem_flags CL_MEM_COPY_HOST_PTR = (1ULL << 5);
     static constexpr cl_device_type CL_DEVICE_TYPE_GPU = (1ULL << 2);
     static constexpr cl_device_type CL_DEVICE_TYPE_ALL = 0xFFFFFFFFULL;
+    static constexpr cl_device_info CL_DEVICE_MAX_COMPUTE_UNITS = 0x1002;
     static constexpr cl_device_info CL_DEVICE_NAME = 0x102B;
+    uint32_t maxComputeUnits = 8;
     static constexpr cl_program_build_info CL_PROGRAM_BUILD_LOG = 0x1183;
     static constexpr cl_context_properties CL_GL_CONTEXT_KHR = 0x2008;
     static constexpr cl_context_properties CL_GLX_DISPLAY_KHR = 0x200A;
@@ -493,6 +495,10 @@ public:
         }
         if (deviceName.empty()) {
             deviceName = "OpenCL Device";
+        }
+        cl_uint cuCount = 0;
+        if (fnGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(cl_uint), &cuCount, nullptr) == CL_SUCCESS && cuCount > 0) {
+            maxComputeUnits = cuCount;
         }
 
         cl_int err = CL_SUCCESS;
@@ -1678,6 +1684,30 @@ public:
     std::string backend() const { return activeBackend; }
     std::string deviceName() const { return activeDeviceName; }
     bool isAvailable() const { return activeBackend != "cpu"; }
+
+    uint32_t computeUnits() const {
+        if (activeBackend == "opencl") return openclBackend.maxComputeUnits > 0 ? openclBackend.maxComputeUnits : 8u;
+        return 8u;
+    }
+
+    size_t resolveGridSizeFrac(size_t totalWork, double frac) const {
+        if (totalWork == 0) return 0;
+        if (frac >= 1.0) return totalWork;
+        uint32_t cus = computeUnits();
+        uint32_t activeCUs = frac <= 0.0 ? 1u : std::max<uint32_t>(1u, static_cast<uint32_t>(std::floor(static_cast<double>(cus) * frac)));
+        size_t capped = static_cast<size_t>(activeCUs) * 64u;
+        return std::min<size_t>(totalWork, std::max<size_t>(64u, capped));
+    }
+
+    size_t resolveGridSizeInt(size_t totalWork, int32_t count) const {
+        if (totalWork == 0) return 0;
+        uint32_t cus = computeUnits();
+        uint32_t activeCUs = cus;
+        if (count > 0) activeCUs = static_cast<uint32_t>(count);
+        else if (count < 0) activeCUs = (static_cast<int32_t>(cus) + count > 1) ? static_cast<uint32_t>(static_cast<int32_t>(cus) + count) : 1u;
+        size_t capped = static_cast<size_t>(activeCUs) * 64u;
+        return std::min<size_t>(totalWork, std::max<size_t>(64u, capped));
+    }
 
     void beginSession() {
         if (activeBackend == "opencl") {

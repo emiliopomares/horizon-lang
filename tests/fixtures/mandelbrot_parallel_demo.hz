@@ -38,7 +38,7 @@ renderRow(canvas: FrameBufferCanvas, y: int32) {
     }
 }
 
-win: Window = new Window("Horizon Mandelbrot: for vs parallel for (SMP)")
+win: Window = new Window("Horizon Mandelbrot: for vs @parallel for (SMP)")
 canvas: FrameBufferCanvas = new FrameBufferCanvas(WIDTH, HEIGHT)
 win.root = canvas
 
@@ -59,12 +59,12 @@ canvas.clear("#0f141c")
 
 // 2. Parallel for loop (leverages all CPU cores via SMP)
 t2: uint64 = getTimestamp()
-parallel for y: int32 in 0..HEIGHT {
+@parallel for y: int32 in 0..HEIGHT {
     renderRow(canvas, y)
 }
 t3: uint64 = getTimestamp()
 parMs: uint64 = t3 - t2
-IO.Console.log($"Parallel 'parallel for' elapsed: {parMs} ms", color=IO.Console.Colors.Green)
+IO.Console.log($"Parallel '@parallel for' elapsed: {parMs} ms", color=IO.Console.Colors.Green)
 
 if (parMs > 0) {
     speedup: float64 = (1.0 * seqMs) / parMs

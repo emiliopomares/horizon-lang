@@ -1215,7 +1215,8 @@ public:
 
     void dispatch(const std::string& kernelId, int32_t start, int32_t end,
                   std::vector<DforArg> args,
-                  std::function<void(int32_t, int32_t)> localRangeFn) {
+                  std::function<void(int32_t, int32_t)> localRangeFn,
+                  int32_t chunkOverride = 0) {
         if (end <= start) return;
 
         auto fillOwners = [&](int32_t cStart, int32_t cEnd, int32_t ownerId) {
@@ -1270,8 +1271,9 @@ public:
 
         std::vector<RemoteNode> activeRemotes = remotes;
         int32_t totalWorkers = static_cast<int32_t>(activeRemotes.size()) + (useLocal ? 1 : 0);
-        int32_t step = chunkSize > 0
-            ? chunkSize
+        int32_t effChunk = chunkOverride > 0 ? chunkOverride : chunkSize;
+        int32_t step = effChunk > 0
+            ? effChunk
             : std::max<int32_t>(1, (end - start) / std::max<int32_t>(1, totalWorkers * 4));
 
         std::vector<std::pair<int32_t, int32_t>> chunks;

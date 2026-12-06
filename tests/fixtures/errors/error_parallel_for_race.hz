@@ -1,9 +1,9 @@
 from Horizon.System import IO
 
-// Expected compile-time error: loop-carried array dependency in parallel for
+// Expected compile-time error: loop-carried array dependency in @parallel for
 a: [int32] = [int32].alloc(10)
 a[0] = 1
-parallel for i: int32 in 1..10 {
+@parallel for i: int32 in 1..10 {
     a[i] = a[i - 1] + 1
 }
 IO.Console.log($"{a}")

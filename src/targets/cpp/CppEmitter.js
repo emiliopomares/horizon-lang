@@ -2112,14 +2112,23 @@ export class CppEmitter {
                         argIdx++;
                     }
 
-                    let workerExecBlock =
-                        `    Horizon::System::parallel_for_range<int32_t>(_hz_s, _hz_e, false, [&](int32_t ${iterVar}) {\n` +
-                        `${bodyCode}` +
-                        `    });\n`;
-                    let localExecBlock =
-                        `${ind2}Horizon::System::parallel_for_range<int32_t>(_hz_ls, _hz_le, false, [&](int32_t ${iterVar}) {\n` +
-                        `${bodyCode}` +
-                        `${ind2}});\n`;
+                    const cpuExecCall = (sVar, eVar, pad) => {
+                        if (node._cpuCores) {
+                            const coreVal = this.visit(node._cpuCores.expr);
+                            const coreRes = node._cpuCores.isFloat
+                                ? `Horizon::System::resolveCoreCountFrac(static_cast<double>(${coreVal}))`
+                                : `Horizon::System::resolveCoreCountInt(static_cast<int32_t>(${coreVal}))`;
+                            return `${pad}Horizon::System::parallel_for_range_cores<int32_t>(${sVar}, ${eVar}, false, ${coreRes}, [&](int32_t ${iterVar}) {\n${bodyCode}${pad}});\n`;
+                        }
+                        const aff = this._emitAffinity(node.affinity);
+                        if (aff) {
+                            return `${pad}Horizon::System::parallel_for_range<int32_t>(${sVar}, ${eVar}, false, ${aff}, [&](int32_t ${iterVar}) {\n${bodyCode}${pad}});\n`;
+                        }
+                        return `${pad}Horizon::System::parallel_for_range<int32_t>(${sVar}, ${eVar}, false, [&](int32_t ${iterVar}) {\n${bodyCode}${pad}});\n`;
+                    };
+
+                    let workerExecBlock = cpuExecCall('_hz_s', '_hz_e', '    ');
+                    let localExecBlock = cpuExecCall('_hz_ls', '_hz_le', ind2);
 
                     if (node._gpuMeta) {
                         this._dforUsesGpu = true;
@@ -2128,6 +2137,9 @@ export class CppEmitter {
                         const cudaSrc = this._buildGpuKernelSource(node, 'cuda', gpuId);
                         const metalSrc = this._buildGpuKernelSource(node, 'metal', gpuId);
                         const gmeta = node._gpuMeta;
+                        const ci = gmeta.collapsedInner;
+                        const ciStart = ci ? this.visit(ci.start) : null;
+                        const ciEnd = ci ? `${this.visit(ci.end)}${ci.inclusive ? ' + 1' : ''}` : null;
 
                         const buildGpuArgLines = (prefix, sVar, eVar) => {
                             const out = [];
@@ -2139,16 +2151,36 @@ export class CppEmitter {
                             }
                             out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(${sVar}));`);
                             out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(${eVar}));`);
+                            if (ci) {
+                                out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(_hz_in_s));`);
+                                out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(_hz_in_e));`);
+                            }
                             return out.join('\n');
                         };
 
+                        const gpuGridExpr = (totalVar) => {
+                            if (node._gpuCores) {
+                                const cVal = this.visit(node._gpuCores.expr);
+                                return node._gpuCores.isFloat
+                                    ? `Horizon::GPU::Runner::get().resolveGridSizeFrac(static_cast<size_t>(${totalVar}), static_cast<double>(${cVal}))`
+                                    : `Horizon::GPU::Runner::get().resolveGridSizeInt(static_cast<size_t>(${totalVar}), static_cast<int32_t>(${cVal}))`;
+                            }
+                            return `static_cast<size_t>(${totalVar})`;
+                        };
+
+                        const ciSetup = (pad, sVar, eVar) => ci
+                            ? `${pad}int _hz_in_s = static_cast<int>(${ciStart});\n` +
+                              `${pad}int _hz_in_e = static_cast<int>(${ciEnd});\n` +
+                              `${pad}int _hz_gn = static_cast<int>(${eVar} - ${sVar}) * (_hz_in_e - _hz_in_s);\n`
+                            : `${pad}int _hz_gn = static_cast<int>(${eVar} - ${sVar});\n`;
+
                         workerExecBlock =
-                            `    int _hz_gn = static_cast<int>(_hz_e - _hz_s);\n` +
+                            ciSetup('    ', '_hz_s', '_hz_e') +
                             `    if (_hz_gn > 0) {\n` +
                             `        Horizon::GPU::KernelSources _hz_gsrc{"${gpuId}", R"HZGPU(${openclSrc})HZGPU", R"HZGPU(${cudaSrc})HZGPU", R"HZGPU(${metalSrc})HZGPU"};\n` +
                             `        std::vector<Horizon::GPU::KernelArg> _hz_gargs;\n` +
                             `${buildGpuArgLines('        ', '_hz_s', '_hz_e')}\n` +
-                            `        if (!Horizon::GPU::Runner::get().launch(_hz_gsrc, static_cast<size_t>(_hz_gn), _hz_gargs)) {\n` +
+                            `        if (!Horizon::GPU::Runner::get().launch(_hz_gsrc, ${gpuGridExpr('_hz_gn')}, _hz_gargs)) {\n` +
                             `            Horizon::System::parallel_for_range<int32_t>(_hz_s, _hz_e, false, [&](int32_t ${iterVar}) {\n` +
                             `${bodyCode}` +
                             `            });\n` +
@@ -2156,12 +2188,12 @@ export class CppEmitter {
                             `    }\n`;
 
                         localExecBlock =
-                            `${ind2}int _hz_gn = static_cast<int>(_hz_le - _hz_ls);\n` +
+                            ciSetup(ind2, '_hz_ls', '_hz_le') +
                             `${ind2}if (_hz_gn > 0) {\n` +
                             `${ind2}    Horizon::GPU::KernelSources _hz_gsrc{"${gpuId}", R"HZGPU(${openclSrc})HZGPU", R"HZGPU(${cudaSrc})HZGPU", R"HZGPU(${metalSrc})HZGPU"};\n` +
                             `${ind2}    std::vector<Horizon::GPU::KernelArg> _hz_gargs;\n` +
                             `${buildGpuArgLines(ind2 + '    ', '_hz_ls', '_hz_le')}\n` +
-                            `${ind2}    if (!Horizon::GPU::Runner::get().launch(_hz_gsrc, static_cast<size_t>(_hz_gn), _hz_gargs)) {\n` +
+                            `${ind2}    if (!Horizon::GPU::Runner::get().launch(_hz_gsrc, ${gpuGridExpr('_hz_gn')}, _hz_gargs)) {\n` +
                             `${ind2}        Horizon::System::parallel_for_range<int32_t>(_hz_ls, _hz_le, false, [&](int32_t ${iterVar}) {\n` +
                             `${bodyCode}` +
                             `${ind2}        });\n` +
@@ -2178,6 +2210,8 @@ export class CppEmitter {
 
                     this._dforKernels.push({ id: kernelId, fnName, code: kernelFnCode });
 
+                    const chunkArg = node._dforChunkExpr ? `, static_cast<int32_t>(${this.visit(node._dforChunkExpr)})` : '';
+
                     return `{\n` +
                         `${ind1}int32_t _hz_ds = static_cast<int32_t>(${startCode});\n` +
                         `${ind1}int32_t _hz_de = static_cast<int32_t>(${endCode})${node.inclusive ? ' + 1' : ''};\n` +
@@ -2185,7 +2219,7 @@ export class CppEmitter {
                         (argLines.length ? argLines.join('\n') + '\n' : '') +
                         `${ind1}Horizon::Distributed::DforRunner::get().dispatch("${kernelId}", _hz_ds, _hz_de, std::move(_hz_dargs), [&](int32_t _hz_ls, int32_t _hz_le) {\n` +
                         localExecBlock +
-                        `${ind1}});\n` +
+                        `${ind1}}${chunkArg});\n` +
                         `${ind}}`;
                 }
 
@@ -2195,6 +2229,7 @@ export class CppEmitter {
                     const cudaSrc = this._buildGpuKernelSource(node, 'cuda', kernelId);
                     const metalSrc = this._buildGpuKernelSource(node, 'metal', kernelId);
                     const meta = node._gpuMeta;
+                    const ci = meta.collapsedInner;
                     const ind = this.indent();
                     const ind1 = ind + '    ';
                     const ind2 = ind1 + '    ';
@@ -2216,28 +2251,47 @@ export class CppEmitter {
                     }
                     argLines.push(`${ind2}_hz_args.push_back(Horizon::GPU::KernelArg::scalar(_hz_s));`);
                     argLines.push(`${ind2}_hz_args.push_back(Horizon::GPU::KernelArg::scalar(_hz_e));`);
+                    if (ci) {
+                        argLines.push(`${ind2}_hz_args.push_back(Horizon::GPU::KernelArg::scalar(_hz_in_s));`);
+                        argLines.push(`${ind2}_hz_args.push_back(Horizon::GPU::KernelArg::scalar(_hz_in_e));`);
+                    }
 
-                    const aff = this._emitAffinity(node.affinity);
-                    const cpuFallback = aff
-                        ? `Horizon::System::parallel_for_range<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, ${aff}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${ind2}    })`
-                        : `Horizon::System::parallel_for_range<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${ind2}    })`;
+                    const gpuGridExpr = node._gpuCores
+                        ? (node._gpuCores.isFloat
+                            ? `Horizon::GPU::Runner::get().resolveGridSizeFrac(static_cast<size_t>(_hz_n), static_cast<double>(${this.visit(node._gpuCores.expr)}))`
+                            : `Horizon::GPU::Runner::get().resolveGridSizeInt(static_cast<size_t>(_hz_n), static_cast<int32_t>(${this.visit(node._gpuCores.expr)}))`)
+                        : `static_cast<size_t>(_hz_n)`;
+
+                    const cpuFallback = `Horizon::System::parallel_for_range<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${ind2}    })`;
+                    const ciSetup = ci
+                        ? `${ind1}int _hz_in_s = static_cast<int>(${this.visit(ci.start)});\n` +
+                          `${ind1}int _hz_in_e = static_cast<int>(${this.visit(ci.end)})${ci.inclusive ? ' + 1' : ''};\n` +
+                          `${ind1}int _hz_n = (_hz_e - _hz_s) * (_hz_in_e - _hz_in_s);\n`
+                        : `${ind1}int _hz_n = _hz_e - _hz_s;\n`;
 
                     return `{\n` +
                         `${ind1}int _hz_s = static_cast<int>(${startCode});\n` +
                         `${ind1}int _hz_e = static_cast<int>(${endCode})${node.inclusive ? ' + 1' : ''};\n` +
-                        `${ind1}int _hz_n = _hz_e - _hz_s;\n` +
+                        ciSetup +
                         `${ind1}if (_hz_n > 0) {\n` +
                         `${ind2}Horizon::GPU::KernelSources _hz_src{"${kernelId}", R"HZGPU(${openclSrc})HZGPU", R"HZGPU(${cudaSrc})HZGPU", R"HZGPU(${metalSrc})HZGPU"};\n` +
                         `${ind2}std::vector<Horizon::GPU::KernelArg> _hz_args;\n` +
                         `${argLines.join('\n')}\n` +
-                        `${ind2}if (!Horizon::GPU::Runner::get().launch(_hz_src, static_cast<size_t>(_hz_n), _hz_args)) {\n` +
+                        `${ind2}if (!Horizon::GPU::Runner::get().launch(_hz_src, ${gpuGridExpr}, _hz_args)) {\n` +
                         `${ind2}    ${cpuFallback};\n` +
                         `${ind2}}\n` +
                         `${ind1}}\n` +
                         `${ind}}`;
                 }
 
-                if (node.isParallel) {
+                if (node.isParallel && !node._isCollapsedGpuInner) {
+                    if (node._cpuCores) {
+                        const coreVal = this.visit(node._cpuCores.expr);
+                        const coreRes = node._cpuCores.isFloat
+                            ? `Horizon::System::resolveCoreCountFrac(static_cast<double>(${coreVal}))`
+                            : `Horizon::System::resolveCoreCountInt(static_cast<int32_t>(${coreVal}))`;
+                        return `Horizon::System::parallel_for_range_cores<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, ${coreRes}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${this.indent()}})`;
+                    }
                     const aff = this._emitAffinity(node.affinity);
                     if (aff) {
                         return `Horizon::System::parallel_for_range<${cppVarType}>(${startCode}, ${endCode}, ${node.inclusive ? 'true' : 'false'}, ${aff}, [&](${cppVarType} ${node.id}) {\n${bodyCode}${this.indent()}})`;
@@ -3558,6 +3612,10 @@ export class CppEmitter {
     _buildGpuKernelSource(node, lang, kernelName) {
         const meta = node._gpuMeta;
         const iter = meta.iterVar;
+        const ci = meta.collapsedInner || null;
+        const useStride = Boolean(node._gpuCores);
+        const kernelBodyStmts = ci ? node._gpuCollapsedInner.body : node.body;
+
         const isFp64Type = (t) => t === 'float64' || t === 'double';
         const hasFp64Var = (stmts) => {
             if (!Array.isArray(stmts)) return false;
@@ -3581,12 +3639,13 @@ export class CppEmitter {
         const usesFp64 =
             meta.buffers.some(b => isFp64Type(b.elemType)) ||
             meta.scalars.some(s => isFp64Type(s.type)) ||
-            hasFp64Var(node.body) ||
+            hasFp64Var(kernelBodyStmts) ||
             calledFnNodes.some(fnUsesFp64);
 
         const localTypes = new Map();
         localTypes._hasFp64 = usesFp64;
         localTypes.set(iter, node.varType || 'int32');
+        if (ci) localTypes.set(ci.iterVar, 'int32');
         for (const b of meta.buffers) {
             localTypes.set(b.name, `[${b.elemType}]`);
         }
@@ -3597,20 +3656,50 @@ export class CppEmitter {
         const deviceFnsCode = calledFnNodes
             .map(fnNode => this._emitGpuDeviceFunction(fnNode, lang, usesFp64))
             .join('');
-        const bodyCode = this._emitGpuStmt(node.body, lang, localTypes, '    ');
+        const bodyIndent = useStride ? '        ' : '    ';
+        const bodyCode = this._emitGpuStmt(kernelBodyStmts, lang, localTypes, bodyIndent);
+
+        const emitDispatchBody = (gidExpr, gsizeExpr) => {
+            if (ci) {
+                if (useStride) {
+                    return `    int _hz_in_n = _hz_in_end - _hz_in_start;\n` +
+                        `    int _hz_total = (_hz_end - _hz_start) * _hz_in_n;\n` +
+                        `    for (int _hz_gi = ${gidExpr}; _hz_gi < _hz_total; _hz_gi += ${gsizeExpr}) {\n` +
+                        `        int ${iter} = _hz_start + (_hz_gi / _hz_in_n);\n` +
+                        `        int ${ci.iterVar} = _hz_in_start + (_hz_gi % _hz_in_n);\n` +
+                        `${bodyCode}` +
+                        `    }\n`;
+                }
+                return `    int _hz_in_n = _hz_in_end - _hz_in_start;\n` +
+                    `    int _hz_total = (_hz_end - _hz_start) * _hz_in_n;\n` +
+                    `    int _hz_gi = ${gidExpr};\n` +
+                    `    if (_hz_gi >= _hz_total) return;\n` +
+                    `    int ${iter} = _hz_start + (_hz_gi / _hz_in_n);\n` +
+                    `    int ${ci.iterVar} = _hz_in_start + (_hz_gi % _hz_in_n);\n` +
+                    `${bodyCode}`;
+            }
+            if (useStride) {
+                return `    for (int ${iter} = _hz_start + ${gidExpr}; ${iter} < _hz_end; ${iter} += ${gsizeExpr}) {\n` +
+                    `${bodyCode}` +
+                    `    }\n`;
+            }
+            return `    int ${iter} = _hz_start + ${gidExpr};\n` +
+                `    if (${iter} >= _hz_end) return;\n` +
+                `${bodyCode}`;
+        };
 
         if (lang === 'opencl') {
             const params = [
                 ...meta.buffers.map(b => `__global ${b.write ? '' : 'const '}${this._mapGpuType(b.elemType, 'opencl')}* ${b.name}`),
                 ...meta.scalars.map(s => `${this._mapGpuType(s.type, 'opencl')} ${s.name}`),
                 'int _hz_start',
-                'int _hz_end'
+                'int _hz_end',
+                ...(ci ? ['int _hz_in_start', 'int _hz_in_end'] : [])
             ];
             const pragma = usesFp64 ? '#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n' : '';
             return `${pragma}${deviceFnsCode}__kernel void ${kernelName}(${params.join(', ')}) {\n` +
-                `    int ${iter} = _hz_start + (int)get_global_id(0);\n` +
-                `    if (${iter} >= _hz_end) return;\n` +
-                `${bodyCode}}\n`;
+                emitDispatchBody('(int)get_global_id(0)', '(int)get_global_size(0)') +
+                `}\n`;
         }
 
         if (lang === 'cuda') {
@@ -3618,12 +3707,12 @@ export class CppEmitter {
                 ...meta.buffers.map(b => `${b.write ? '' : 'const '}${this._mapGpuType(b.elemType, 'cuda')}* ${b.name}`),
                 ...meta.scalars.map(s => `${this._mapGpuType(s.type, 'cuda')} ${s.name}`),
                 'int _hz_start',
-                'int _hz_end'
+                'int _hz_end',
+                ...(ci ? ['int _hz_in_start', 'int _hz_in_end'] : [])
             ];
             return `${deviceFnsCode}extern "C" __global__ void ${kernelName}(${params.join(', ')}) {\n` +
-                `    int ${iter} = _hz_start + (int)(blockIdx.x * blockDim.x + threadIdx.x);\n` +
-                `    if (${iter} >= _hz_end) return;\n` +
-                `${bodyCode}}\n`;
+                emitDispatchBody('(int)(blockIdx.x * blockDim.x + threadIdx.x)', '(int)(gridDim.x * blockDim.x)') +
+                `}\n`;
         }
 
         // metal
@@ -3633,13 +3722,14 @@ export class CppEmitter {
             ...meta.scalars.map(s => `constant ${this._mapGpuType(s.type, 'metal')}& ${s.name} [[buffer(${bufIdx++})]]`),
             `constant int& _hz_start [[buffer(${bufIdx++})]]`,
             `constant int& _hz_end [[buffer(${bufIdx++})]]`,
-            'uint _hz_gid [[thread_position_in_grid]]'
+            ...(ci ? [`constant int& _hz_in_start [[buffer(${bufIdx++})]]`, `constant int& _hz_in_end [[buffer(${bufIdx++})]]`] : []),
+            'uint _hz_gid [[thread_position_in_grid]]',
+            ...(useStride ? ['uint _hz_gsize [[threads_per_grid]]'] : [])
         ];
         return `#include <metal_stdlib>\nusing namespace metal;\n` +
             `${deviceFnsCode}` +
             `kernel void ${kernelName}(${params.join(', ')}) {\n` +
-            `    int ${iter} = _hz_start + (int)_hz_gid;\n` +
-            `    if (${iter} >= _hz_end) return;\n` +
-            `${bodyCode}}\n`;
+            emitDispatchBody('(int)_hz_gid', '(int)_hz_gsize') +
+            `}\n`;
     }
 }

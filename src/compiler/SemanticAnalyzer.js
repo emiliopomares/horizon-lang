@@ -1885,14 +1885,17 @@ class SemanticAnalyzer {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, loopVar);
             }
         } else if (node.type === 'ForRangeStatement') {
-            if (this._hasGpuDecorator(node) && !node.isParallel) {
-                this.error("'@gpu' decorator requires a parallel loop ('pfor' or 'parallel for')", node, ctx);
-            }
             this._checkParallelAffinity(node, node.isParallel, ctx);
             this.checkNode(node.start, ctx);
             this.checkNode(node.end, ctx);
             if (node.varType && !this.isValidType(node.varType, ctx)) {
                 this.error(`Type '${node.varType}' is not defined`, node, ctx);
+            }
+            const isGpuOuter = !node._isCollapsedGpuInner && (this._hasGpuDecorator(node) || (ctx.inGpuBlock && node.isParallel));
+            if (isGpuOuter && Array.isArray(node.body) && node.body.length === 1 &&
+                node.body[0].type === 'ForRangeStatement' && this._hasGpuDecorator(node.body[0])) {
+                node._gpuCollapsedInner = node.body[0];
+                node.body[0]._isCollapsedGpuInner = true;
             }
             const forScope = {
                 symbols: new Set([node.id]),
@@ -1901,13 +1904,13 @@ class SemanticAnalyzer {
             };
             const forCtx = { ...ctx, lexicalScope: forScope };
             this.checkNodeBlock(node.body, forCtx);
-            if (node.isParallel) {
+            if (node.isParallel && !node._isCollapsedGpuInner) {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
             }
-            if (node.isDistributed) {
+            if (node.isDistributed && !node._isCollapsedGpuInner) {
                 this._analyzeDforLoop(node, forCtx);
             }
-            if (this._hasGpuDecorator(node) || (ctx.inGpuBlock && node.isParallel)) {
+            if (isGpuOuter) {
                 this._analyzeGpuLoop(node, forCtx);
             }
         } else if (node.type === 'ForInStatement') {
@@ -2593,25 +2596,85 @@ class SemanticAnalyzer {
     }
 
     _checkParallelAffinity(node, isParallel, ctx) {
-        if (!node.affinity) return;
-        if (!isParallel) {
-            this.error("Core affinity '[...]' is only allowed on 'pfor' or 'parallel for' loops", node, ctx);
-        }
         const intTypes = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'int', 'size_t']);
-        const checkIntExpr = (expr, label) => {
-            if (!expr) return;
-            const t = this.checkNode(expr, ctx) || this.resolveType(expr, ctx);
-            if (t && t !== 'any' && t !== 'auto' && !intTypes.has(t)) {
-                this.error(`Core affinity ${label} must be an integer type, got '${t}'`, expr, ctx);
+        const floatTypes = new Set(['float32', 'float64', 'float', 'double']);
+        const isGpuLoop = this._hasGpuDecorator(node) || Boolean(ctx.inGpuBlock && isParallel);
+
+        if (node.affinity) {
+            if (isGpuLoop) {
+                this.error("Explicit core affinity '[...]' is not supported on '@gpu'; use '@gpu(cores = 0.5)' or '@gpu(cores = 4)' to limit GPU compute units", node, ctx);
+                return;
             }
+            if (!isParallel) {
+                this.error("Core affinity '[...]' is only allowed on '@parallel' loops", node, ctx);
+            }
+            const checkIntExpr = (expr, label) => {
+                if (!expr) return;
+                const t = this.checkNode(expr, ctx) || this.resolveType(expr, ctx);
+                if (t && t !== 'any' && t !== 'auto' && !intTypes.has(t)) {
+                    this.error(`Core affinity ${label} must be an integer type, got '${t}'`, expr, ctx);
+                }
+            };
+            if (node.affinity.kind === 'slice') {
+                checkIntExpr(node.affinity.start, 'slice start');
+                checkIntExpr(node.affinity.stop, 'slice stop');
+                checkIntExpr(node.affinity.step, 'slice step');
+            } else if (node.affinity.kind === 'list') {
+                for (const el of (node.affinity.elements || [])) {
+                    checkIntExpr(el, 'core index');
+                }
+            }
+        }
+
+        const parseCoresOption = (dec, decLabel) => {
+            for (const arg of (dec.args || [])) {
+                const argName = arg.name;
+                const expr = arg.value ?? arg;
+                if (argName !== null && argName !== undefined && argName !== 'cores') {
+                    this.error(`Unknown option '${argName}' on '@${decLabel}'; expected 'cores'`, expr, ctx);
+                    continue;
+                }
+                const t = this.checkNode(expr, ctx) || this.resolveType(expr, ctx);
+                const isFloat = floatTypes.has(t) || expr.type === 'FloatLiteral';
+                const isInt = intTypes.has(t) || expr.type === 'IntegerLiteral' ||
+                    (expr.type === 'UnaryExpression' && expr.operator === '-' && expr.argument?.type === 'IntegerLiteral');
+                if (!isFloat && !isInt && t !== 'any' && t !== 'auto') {
+                    this.error(`'@${decLabel}' cores option must be an integer or float fraction, got '${t}'`, expr, ctx);
+                    continue;
+                }
+                if (expr.type === 'FloatLiteral') {
+                    const val = Number(expr.value);
+                    if (!(val > 0.0 && val <= 1.0)) {
+                        this.error(`'@${decLabel}' float core fraction must be in (0.0, 1.0], got ${val}`, expr, ctx);
+                    }
+                }
+                return { expr, isFloat };
+            }
+            return null;
         };
-        if (node.affinity.kind === 'slice') {
-            checkIntExpr(node.affinity.start, 'slice start');
-            checkIntExpr(node.affinity.stop, 'slice stop');
-            checkIntExpr(node.affinity.step, 'slice step');
-        } else if (node.affinity.kind === 'list') {
-            for (const el of (node.affinity.elements || [])) {
-                checkIntExpr(el, 'core index');
+
+        for (const dec of (node.decorators || [])) {
+            if (dec.name === 'parallel') {
+                const coresOpt = parseCoresOption(dec, 'parallel');
+                if (coresOpt) node._cpuCores = coresOpt;
+            } else if (dec.name === 'gpu' || dec.name === 'GPU') {
+                const coresOpt = parseCoresOption(dec, 'gpu');
+                if (coresOpt) node._gpuCores = coresOpt;
+            } else if (dec.name === 'distributed') {
+                for (const arg of (dec.args || [])) {
+                    const argName = arg.name;
+                    const expr = arg.value ?? arg;
+                    if (argName !== null && argName !== undefined && argName !== 'chunk') {
+                        this.error(`Unknown option '${argName}' on '@distributed'; expected 'chunk'`, expr, ctx);
+                        continue;
+                    }
+                    const t = this.checkNode(expr, ctx) || this.resolveType(expr, ctx);
+                    if (t && t !== 'any' && t !== 'auto' && !intTypes.has(t)) {
+                        this.error(`'@distributed' chunk size must be an integer type, got '${t}'`, expr, ctx);
+                        continue;
+                    }
+                    node._dforChunkExpr = expr;
+                }
             }
         }
     }
@@ -3067,9 +3130,12 @@ class SemanticAnalyzer {
 
     _analyzeGpuLoop(node, ctx) {
         const iterVar = node.id || node.iterator;
+        const inner = node._gpuCollapsedInner || null;
+        const gpuBody = inner ? inner.body : node.body;
+        const initLocals = inner ? new Set([iterVar, inner.id || inner.iterator]) : new Set([iterVar]);
         const { buffers, scalars, directGpuCalls } = this._validateGpuBody(
-            node.body,
-            new Set([iterVar]),
+            gpuBody,
+            initLocals,
             ctx,
             { allowReturn: false, allowCapture: true, contextLabel: "'@gpu' kernel" }
         );
@@ -3100,6 +3166,12 @@ class SemanticAnalyzer {
 
         node._gpuMeta = {
             iterVar,
+            collapsedInner: inner ? {
+                iterVar: inner.id || inner.iterator,
+                start: inner.start,
+                end: inner.end,
+                inclusive: Boolean(inner.inclusive)
+            } : null,
             buffers: Array.from(buffers.values()),
             scalars: Array.from(scalars.values()),
             calledGpuFns

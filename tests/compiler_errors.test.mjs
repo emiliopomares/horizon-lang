@@ -274,61 +274,79 @@ const negativeCategories = [
         ]
     },
     {
-        category: 'Category 6 — Parallel Loop (parallel for & pfor) Race Detection',
+        category: 'Category 6 — Parallel Loop (@parallel / @gpu / @distributed) Diagnostics',
         cases: [
             {
-                name: 'parallel for cross-iteration array dependency',
+                name: '@parallel cross-iteration array dependency',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Loop-carried data dependency on outer array 'arr'/,
-                source: `arr: [int32] = [int32].alloc(10)\nparallel for i in 1..10 {\n    arr[i] = arr[i - 1] + 1\n}\n`
+                source: `arr: [int32] = [int32].alloc(10)\n@parallel for i in 1..10 {\n    arr[i] = arr[i - 1] + 1\n}\n`
             },
             {
-                name: 'pfor cross-iteration array dependency',
+                name: '@parallel(cores=0.5) cross-iteration array dependency',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Loop-carried data dependency on outer array 'arr'/,
-                source: `arr: [int32] = [int32].alloc(10)\npfor i in 1..10 {\n    arr[i] = arr[i - 1] + 1\n}\n`
+                source: `arr: [int32] = [int32].alloc(10)\n@parallel(cores = 0.5) for i in 1..10 {\n    arr[i] = arr[i - 1] + 1\n}\n`
             },
             {
-                name: 'pfor shared scalar mutation / reduction race',
+                name: '@parallel shared scalar mutation / reduction race',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Cannot mutate outer variable 'total' inside 'parallel for'/,
-                source: `total: int32 = 0\npfor i in 0..10 {\n    total = total + i\n}\n`
+                source: `total: int32 = 0\n@parallel for i in 0..10 {\n    total = total + i\n}\n`
             },
             {
-                name: 'pfor shared list .append() mutation',
+                name: '@parallel shared list .append() mutation',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Cannot call mutating method '\.append\(\)' on outer collection 'res'/,
-                source: `res: [int32] = []\npfor i in 0..10 {\n    res.append(i)\n}\n`
+                source: `res: [int32] = []\n@parallel for i in 0..10 {\n    res.append(i)\n}\n`
             },
             {
-                name: 'pfor loop-invariant array index write',
+                name: '@parallel loop-invariant array index write',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Loop-invariant write to outer array 'arr\[0\]' inside 'parallel for'/,
-                source: `arr: [int32] = [int32].alloc(10)\npfor i in 0..10 {\n    arr[0] = i\n}\n`
+                source: `arr: [int32] = [int32].alloc(10)\n@parallel for i in 0..10 {\n    arr[0] = i\n}\n`
             },
             {
-                name: '@gpu on sequential for loop',
+                name: '@gpu with explicit core affinity [0:4] forbidden',
                 expectedKind: 'HorizonSemanticError',
-                expectedPattern: /'@gpu' decorator requires a parallel loop/,
-                source: `arr: [int32] = [int32].alloc(10)\n@gpu for i in 0..10 {\n    arr[i] = i\n}\n`
+                expectedPattern: /Explicit core affinity '\[\.\.\.\]' is not supported on '@gpu'/,
+                source: `arr: [int32] = [int32].alloc(10)\n@gpu[0:4] for i in 0..10 {\n    arr[i] = i\n}\n`
             },
             {
-                name: '@gpu pfor calling IO.Console.log',
+                name: '@gpu combined with @parallel[0:4] affinity forbidden',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /Explicit core affinity '\[\.\.\.\]' is not supported on '@gpu'/,
+                source: `arr: [int32] = [int32].alloc(10)\n@gpu @parallel[0:4] for i in 0..10 {\n    arr[i] = i\n}\n`
+            },
+            {
+                name: '@parallel float core fraction out of (0.0, 1.0]',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /float core fraction must be in \(0\.0, 1\.0\]/,
+                source: `arr: [int32] = [int32].alloc(10)\n@parallel(cores = 1.5) for i in 0..10 {\n    arr[i] = i\n}\n`
+            },
+            {
+                name: '@gpu float core fraction 0.0 rejected',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /float core fraction must be in \(0\.0, 1\.0\]/,
+                source: `arr: [int32] = [int32].alloc(10)\n@gpu(cores = 0.0) for i in 0..10 {\n    arr[i] = i\n}\n`
+            },
+            {
+                name: '@gpu for calling IO.Console.log',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /'@gpu' kernel does not allow/,
-                source: `arr: [int32] = [int32].alloc(10)\n@gpu pfor i in 0..10 {\n    IO.Console.log(i)\n    arr[i] = i\n}\n`
+                source: `arr: [int32] = [int32].alloc(10)\n@gpu for i in 0..10 {\n    IO.Console.log(i)\n    arr[i] = i\n}\n`
             },
             {
-                name: '@gpu fn with non-numeric parameter type',
+                name: '@gpu function with non-numeric parameter type',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /'@gpu' function 'bad'/,
                 source: `@gpu bad(s: string): int32 {\n    return 1\n}\n`
             },
             {
-                name: 'dfor capturing non-serializable class instance',
+                name: '@distributed capturing non-serializable class instance',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /'dfor' loop cannot capture non-serializable variable/,
-                source: `class Box {\n    val: int32 = 5\n}\nb: Box = new Box()\narr: [int32] = [int32].alloc(10)\ndfor i in 0..10 {\n    arr[i] = b.val + i\n}\n`
+                source: `class Box {\n    val: int32 = 5\n}\nb: Box = new Box()\narr: [int32] = [int32].alloc(10)\n@distributed for i in 0..10 {\n    arr[i] = b.val + i\n}\n`
             }
         ]
     },
@@ -395,16 +413,10 @@ const negativeCategories = [
                 source: `do {\n    x: int32 = 1\n} catch (e: GhostError) {\n    y: int32 = 2\n}\n`
             },
             {
-                name: 'Core affinity on non-parallel for loop',
-                expectedKind: 'HorizonSemanticError',
-                expectedPattern: /Core affinity '\[\.\.\.\]' is only allowed on 'pfor' or 'parallel for' loops/,
-                source: `for [0:2] i: int32 in 0..10 {\n    x: int32 = i\n}\n`
-            },
-            {
                 name: 'Non-integer core affinity slice bound',
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Core affinity slice start must be an integer type/,
-                source: `arr: [int32] = [int32].alloc(10)\npfor ["a":2] i: int32 in 0..10 {\n    arr[i] = i\n}\n`
+                source: `arr: [int32] = [int32].alloc(10)\n@parallel["a":2] for i: int32 in 0..10 {\n    arr[i] = i\n}\n`
             }
         ]
     }
@@ -412,12 +424,12 @@ const negativeCategories = [
 
 const positiveCases = [
     {
-        name: 'Safe pfor writing disjoint arr[i] = i * 2',
-        source: `arr: [int32] = [int32].alloc(10)\npfor i in 0..10 {\n    arr[i] = i * 2\n}\n`
+        name: 'Safe @parallel writing disjoint arr[i] = i * 2 + cores options',
+        source: `arr: [int32] = [int32].alloc(10)\n@parallel for i in 0..10 {\n    arr[i] = i * 2\n}\n@parallel(cores = 0.5) for i in 0..10 {\n    arr[i] = i * 3\n}\n@parallel(cores = 2) for i in 0..10 {\n    arr[i] = i * 4\n}\n@gpu(cores = 0.5) for i in 0..10 {\n    arr[i] = i * 5\n}\n`
     },
     {
-        name: 'Valid pfor with slice and list core affinity',
-        source: `arr: [int32] = [int32].alloc(10)\npfor [:] i: int32 in 0..10 {\n    arr[i] = i\n}\npfor [0:2] i: int32 in 0..10 {\n    arr[i] = i * 2\n}\npfor [0, 1] i: int32 in 0..10 {\n    arr[i] = i * 3\n}\n`
+        name: 'Valid @parallel with slice and list core affinity',
+        source: `arr: [int32] = [int32].alloc(10)\n@parallel[:] for i: int32 in 0..10 {\n    arr[i] = i\n}\n@parallel[0:2] for i: int32 in 0..10 {\n    arr[i] = i * 2\n}\n@parallel[0, 1] for i: int32 in 0..10 {\n    arr[i] = i * 3\n}\n`
     },
     {
         name: 'Valid cfor + afterUpdate + nested aggregate coercion + valid bool precondition',

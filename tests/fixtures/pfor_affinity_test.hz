@@ -4,45 +4,45 @@ from Horizon.System import Info
 
 const N: int32 = 16
 
-// 1. pfor [:] (all cores, equivalent to plain pfor)
+// 1. @parallel for [:] (all cores, equivalent to plain @parallel for)
 a: [int32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-pfor [:] i: int32 in 0..N {
+@parallel for [:] i: int32 in 0..N {
     a[i] = i * 2
 }
 
-// 2. pfor [0:2] (first 2 cores: 0 and 1)
+// 2. @parallel for [0:2] (first 2 cores: 0 and 1)
 b: [int32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-pfor [0:2] i: int32 in 0..N {
+@parallel for [0:2] i: int32 in 0..N {
     b[i] = i * 3
 }
 
-// 3. pfor [::2] (even cores)
+// 3. @parallel for [::2] (even cores)
 c: [int32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-pfor [::2] i: int32 in 0..N {
+@parallel for [::2] i: int32 in 0..N {
     c[i] = i + 10
 }
 
-// 4. pfor [-2:] (last 2 cores)
+// 4. @parallel for [-2:] (last 2 cores)
 d: [int32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-pfor [-2:] i: int32 in 0..N {
+@parallel for [-2:] i: int32 in 0..N {
     d[i] = i + 20
 }
 
-// 5. pfor [0, 1] (explicit core list)
+// 5. @parallel for [0, 1] (explicit core list)
 e: [int32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-pfor [0, 1] i: int32 in 0..N {
+@parallel for [0, 1] i: int32 in 0..N {
     e[i] = i + 30
 }
 
-// 6. pfor [0] (single pinned core)
+// 6. @parallel for [0] (single pinned core)
 f: [int32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-pfor [0] i: int32 in 0..N {
+@parallel for [0] i: int32 in 0..N {
     f[i] = i + 40
 }
 
-// 7. parallel for [0:2] C-style
+// 7. @parallel for [0:2] C-style
 g: [int32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-parallel for [0:2] (i: int32 = 0; i < N; i += 1) {
+@parallel for [0:2] (i: int32 = 0; i < N; i += 1) {
     g[i] = i * 5
 }
 

@@ -173,7 +173,7 @@ class DenseMatrix {
 
         if (execMode == MathBackend.MODE_GPU) {
             @gpu
-            pfor r: int32 in 0..m {
+            for r: int32 in 0..m {
                 acc: float64 = 0.0
                 offset: int32 = r * n
                 for c: int32 in 0..n {
@@ -182,7 +182,7 @@ class DenseMatrix {
                 outData[r] = acc
             }
         } else if (execMode == MathBackend.MODE_CPU_MULTI) {
-            pfor [:] r: int32 in 0..m {
+            @parallel for [:] r: int32 in 0..m {
                 acc: float64 = 0.0
                 offset: int32 = r * n
                 for c: int32 in 0..n {
@@ -219,7 +219,7 @@ class DenseMatrix {
 
         if (execMode == MathBackend.MODE_GPU) {
             @gpu
-            pfor idx: int32 in 0..total {
+            for idx: int32 in 0..total {
                 r: int32 = idx / n
                 c: int32 = idx % n
                 rowOff: int32 = r * kDim
@@ -234,7 +234,7 @@ class DenseMatrix {
         }
 
         if (execMode == MathBackend.MODE_CPU_MULTI) {
-            pfor [:] idx: int32 in 0..total {
+            @parallel for [:] idx: int32 in 0..total {
                 r: int32 = idx / n
                 c: int32 = idx % n
                 rowOff: int32 = r * kDim

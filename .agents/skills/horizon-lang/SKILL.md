@@ -26,7 +26,7 @@ Never emit legacy/vibe-coded syntax variants when writing or refactoring `.hz` c
 | **Dataflow Ports** | `inPort: inlet [float32]`, `ins: [inlet float32]`, `outPort: outlet float32 = 0.0` | Prefix `inlet inPort: T`, typo `intlet` |
 | **Dataflow Wiring** | `src.outPort -> dst.inPort`, `.onUpdate` **only** on own `inlet`s | Reverse pipe `<-`, attaching `.onUpdate` to an `outlet` |
 | **Dictionaries** | Type `{string: int32}`, literal `{"a": 1}` | Comma-typed `{string, int32}` |
-| **Loops & Ranges** | `for i: int32 in 0..n`, `for i: int32 in 0..=n`, `for x: T in list`, `loop { }`, `while` | Mutating shared outer state inside `parallel for` |
+| **Loops & Ranges** | `for i: int32 in 0..n`, `@parallel` / `@parallel(cores=0.5)` / `@parallel[0:4]`, `@gpu` / `@gpu(cores=0.5)`, `@distributed` / `@distributed @gpu`, `loop { }`, `while` | Mutating shared outer state inside `@parallel` / `@gpu` / `@distributed`; using `[...]` affinity on `@gpu` |
 | **Error Handling** | `throw ValueError("...")`, `defer cleanup()`, `x: T = expr() catch fallback`, scope-tail `catch (e: T) { ... }` (or `do { ... } catch ...`) | `try { ... } catch ...`, `{ ... }.onException(...)` |
 | **Naming** | `PascalCase` types/modules (`FrameBufferCanvas`), `camelCase` methods/functions (`setPosition`, `IO.Console.log`) | Mixing `snake_case` (`set_position`, `set_text`) |
 

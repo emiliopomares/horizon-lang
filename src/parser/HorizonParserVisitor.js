@@ -18,6 +18,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#decoratorName.
+	visitDecoratorName(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#decorator.
 	visitDecorator(ctx) {
 	  return this.visitChildren(ctx);

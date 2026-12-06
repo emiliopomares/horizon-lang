@@ -36,7 +36,7 @@ IO.Console.log($"Ranges: 0..5 sum={sumExcl}, 0..=5 sum={sumIncl}")
 
 // 3. Parallel range loop over pre-allocated list
 squares: [int32] = [int32].alloc(8)
-parallel for i: int32 in 0..8 {
+@parallel for i: int32 in 0..8 {
     squares[i] = i * i
 }
 IO.Console.log($"Parallel squares: {squares}")

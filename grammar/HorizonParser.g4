@@ -10,8 +10,13 @@ program
 nl  : NEWLINE ;
 
 // ─── Decorators ─────────────────────────────────────────────────────
+decoratorName
+    : IDENT
+    | PARALLEL
+    ;
+
 decorator
-    : AT IDENT (LPAREN argumentList? RPAREN)?
+    : AT decoratorName affinitySpec? (LPAREN argumentList? RPAREN)?
     ;
 
 // ─── Statements ─────────────────────────────────────────────────────
@@ -202,9 +207,9 @@ affinitySpec
     ;
 
 forStmt
-    : (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | DFOR | CFOR) affinitySpec? LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtForC
-    | (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | DFOR | CFOR) affinitySpec? IDENT (COLON type)? IN rangeStart=expression (RANGE_EXCL | RANGE_INCL) rangeEnd=expression LBRACE nl* (statement nl*)* RBRACE # StmtForRange
-    | (decorator nl*)* ((PARALLEL | CONCURRENT)? FOR | PFOR | DFOR | CFOR) affinitySpec? IDENT (COLON type)? IN expression LBRACE nl* (statement nl*)* RBRACE # StmtForIn
+    : (decorator nl*)* (CONCURRENT? FOR | CFOR) LPAREN (declaration | assignment | expression)? SEMI expression? SEMI (assignment | expression)? RPAREN LBRACE nl* (statement nl*)* RBRACE # StmtForC
+    | (decorator nl*)* (CONCURRENT? FOR | CFOR) IDENT (COLON type)? IN rangeStart=expression (RANGE_EXCL | RANGE_INCL) rangeEnd=expression LBRACE nl* (statement nl*)* RBRACE # StmtForRange
+    | (decorator nl*)* (CONCURRENT? FOR | CFOR) IDENT (COLON type)? IN expression LBRACE nl* (statement nl*)* RBRACE # StmtForIn
     ;
 
 methodDecl

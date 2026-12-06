@@ -9,7 +9,8 @@ from Horizon.System.Cluster import Cluster
 from Horizon.System.Devices.Gamepad import Gamepad
 from Horizon.Math import sqrt, sin, cos, abs
 
-// Deterministic fast xorshift32 -> float64 in [0, 1)
+// Deterministic fast xorshift32 -> float32 in [0, 1)
+@gpu
 nextRandState(s: uint32): uint32 {
     x: uint32 = s
     if (x == 0) { x = 2463534242 }
@@ -18,120 +19,124 @@ nextRandState(s: uint32): uint32 {
     return x
 }
 
-randFloat(s: uint32): float64 {
+@gpu
+randFloat(s: uint32): float32 {
     return (1.0 * (s % 16777216)) / 16777216.0
 }
 
-clamp01(v: float64): float64 {
+@gpu
+clamp01(v: float32): float32 {
     if (v < 0.0) { return 0.0 }
     if (v > 1.0) { return 1.0 }
     return v
 }
 
 // Ray-sphere intersection returning t > 0.001 or -1.0
-hitSphere(cx: float64, cy: float64, cz: float64, rad: float64, ox: float64, oy: float64, oz: float64, dx: float64, dy: float64, dz: float64): float64 {
-    ocx: float64 = ox - cx
-    ocy: float64 = oy - cy
-    ocz: float64 = oz - cz
-    a: float64 = dx * dx + dy * dy + dz * dz
-    halfB: float64 = ocx * dx + ocy * dy + ocz * dz
-    c: float64 = ocx * ocx + ocy * ocy + ocz * ocz - rad * rad
-    disc: float64 = halfB * halfB - a * c
+@gpu
+hitSphere(cx: float32, cy: float32, cz: float32, rad: float32, ox: float32, oy: float32, oz: float32, dx: float32, dy: float32, dz: float32): float32 {
+    ocx: float32 = ox - cx
+    ocy: float32 = oy - cy
+    ocz: float32 = oz - cz
+    a: float32 = dx * dx + dy * dy + dz * dz
+    halfB: float32 = ocx * dx + ocy * dy + ocz * dz
+    c: float32 = ocx * ocx + ocy * ocy + ocz * ocz - rad * rad
+    disc: float32 = halfB * halfB - a * c
     if (disc < 0.0) { return -1.0 }
-    sq: float64 = sqrt(disc)
-    t1: float64 = (-halfB - sq) / a
+    sq: float32 = sqrt(disc)
+    t1: float32 = (-halfB - sq) / a
     if (t1 > 0.001) { return t1 }
-    t2: float64 = (-halfB + sq) / a
+    t2: float32 = (-halfB + sq) / a
     if (t2 > 0.001) { return t2 }
     return -1.0
 }
 
 // Trace a single Monte Carlo path-traced pixel with thin-lens DoF (returns packed 0xFFRRGGBB)
-tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: float64, pitch: float64, dist: float64, fovScale: float64, aperture: float64): uint32 {
-    accR: float64 = 0.0
-    accG: float64 = 0.0
-    accB: float64 = 0.0
-    aspect: float64 = (1.0 * w) / (1.0 * h)
+@gpu
+tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: float32, pitch: float32, dist: float32, fovScale: float32, aperture: float32): uint32 {
+    accR: float32 = 0.0
+    accG: float32 = 0.0
+    accB: float32 = 0.0
+    aspect: float32 = (1.0 * w) / (1.0 * h)
     rng: uint32 = ((py + 1) * 73856093) + ((px + 1) * 19349663) + 83492791
 
     // Orbit camera rig: rotate around vertical axis (azimuth), then tilt around local X (pitch)
-    sinAz: float64 = sin(azimuth)
-    cosAz: float64 = cos(azimuth)
-    sinPt: float64 = sin(pitch)
-    cosPt: float64 = cos(pitch)
+    sinAz: float32 = sin(azimuth)
+    cosAz: float32 = cos(azimuth)
+    sinPt: float32 = sin(pitch)
+    cosPt: float32 = cos(pitch)
 
     // Scene centered at (0, 0.7, 0)
-    camX: float64 = dist * cosPt * sinAz
-    camY: float64 = 0.7 + dist * sinPt
-    camZ: float64 = dist * cosPt * cosAz
+    camX: float32 = dist * cosPt * sinAz
+    camY: float32 = 0.7 + dist * sinPt
+    camZ: float32 = dist * cosPt * cosAz
 
     // Orthonormal camera basis (forward -> target, right = local X, up = local Y)
-    fwdX: float64 = -cosPt * sinAz
-    fwdY: float64 = -sinPt
-    fwdZ: float64 = -cosPt * cosAz
-    rightX: float64 = cosAz
-    rightZ: float64 = -sinAz
-    upX: float64 = -sinPt * sinAz
-    upY: float64 = cosPt
-    upZ: float64 = -sinPt * cosAz
+    fwdX: float32 = -cosPt * sinAz
+    fwdY: float32 = -sinPt
+    fwdZ: float32 = -cosPt * cosAz
+    rightX: float32 = cosAz
+    rightZ: float32 = -sinAz
+    upX: float32 = -sinPt * sinAz
+    upY: float32 = cosPt
+    upZ: float32 = -sinPt * cosAz
 
-    lensRadius: float64 = aperture * 0.5
-    focusDist: float64 = dist
+    lensRadius: float32 = aperture * 0.5
+    focusDist: float32 = dist
 
     for sp: int32 in 0..samples {
         rng = nextRandState(rng)
-        jx: float64 = randFloat(rng)
+        jx: float32 = randFloat(rng)
         rng = nextRandState(rng)
-        jy: float64 = randFloat(rng)
+        jy: float32 = randFloat(rng)
 
-        u: float64 = ((1.0 * px + jx) / (1.0 * w) - 0.5) * 2.0 * aspect * fovScale
-        v: float64 = (0.5 - (1.0 * py + jy) / (1.0 * h)) * 2.0 * fovScale
+        u: float32 = ((1.0 * px + jx) / (1.0 * w) - 0.5) * 2.0 * aspect * fovScale
+        v: float32 = (0.5 - (1.0 * py + jy) / (1.0 * h)) * 2.0 * fovScale
 
         // Point on the focal plane at distance `focusDist`
-        pFocX: float64 = camX + (fwdX + rightX * u + upX * v) * focusDist
-        pFocY: float64 = camY + (fwdY + upY * v) * focusDist
-        pFocZ: float64 = camZ + (fwdZ + rightZ * u + upZ * v) * focusDist
+        pFocX: float32 = camX + (fwdX + rightX * u + upX * v) * focusDist
+        pFocY: float32 = camY + (fwdY + upY * v) * focusDist
+        pFocZ: float32 = camZ + (fwdZ + rightZ * u + upZ * v) * focusDist
 
         // Sample uniform circular lens disk for realistic bokeh DoF
         rng = nextRandState(rng)
-        lensR: float64 = lensRadius * sqrt(randFloat(rng))
+        lensR: float32 = lensRadius * sqrt(randFloat(rng))
         rng = nextRandState(rng)
-        lensAng: float64 = 6.2831853 * randFloat(rng)
-        offU: float64 = lensR * cos(lensAng)
-        offV: float64 = lensR * sin(lensAng)
+        lensAng: float32 = 6.2831853 * randFloat(rng)
+        offU: float32 = lensR * cos(lensAng)
+        offV: float32 = lensR * sin(lensAng)
 
-        ox: float64 = camX + rightX * offU + upX * offV
-        oy: float64 = camY + upY * offV
-        oz: float64 = camZ + rightZ * offU + upZ * offV
+        ox: float32 = camX + rightX * offU + upX * offV
+        oy: float32 = camY + upY * offV
+        oz: float32 = camZ + rightZ * offU + upZ * offV
 
-        dx: float64 = pFocX - ox
-        dy: float64 = pFocY - oy
-        dz: float64 = pFocZ - oz
-        invLen: float64 = 1.0 / sqrt(dx * dx + dy * dy + dz * dz)
+        dx: float32 = pFocX - ox
+        dy: float32 = pFocY - oy
+        dz: float32 = pFocZ - oz
+        invLen: float32 = 1.0 / sqrt(dx * dx + dy * dy + dz * dz)
         dx = dx * invLen
         dy = dy * invLen
         dz = dz * invLen
 
-        thrR: float64 = 1.0
-        thrG: float64 = 1.0
-        thrB: float64 = 1.0
-        radR: float64 = 0.0
-        radG: float64 = 0.0
-        radB: float64 = 0.0
+        thrR: float32 = 1.0
+        thrG: float32 = 1.0
+        thrB: float32 = 1.0
+        radR: float32 = 0.0
+        radG: float32 = 0.0
+        radB: float32 = 0.0
 
         for bounce: int32 in 0..5 {
-            bestT: float64 = 1000000.0
+            bestT: float32 = 1000000.0
             hitId: int32 = -1
-            hx: float64 = 0.0
-            hy: float64 = 0.0
-            hz: float64 = 0.0
-            nx: float64 = 0.0
-            ny: float64 = 1.0
-            nz: float64 = 0.0
+            hx: float32 = 0.0
+            hy: float32 = 0.0
+            hz: float32 = 0.0
+            nx: float32 = 0.0
+            ny: float32 = 1.0
+            nz: float32 = 0.0
 
             // 0: Ground plane y = 0
             if (dy < -0.0001 || dy > 0.0001) {
-                tg: float64 = -oy / dy
+                tg: float32 = -oy / dy
                 if (tg > 0.001 && tg < bestT) {
                     bestT = tg
                     hitId = 0
@@ -145,7 +150,7 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
             }
 
             // 1: Center gold metal sphere
-            t1: float64 = hitSphere(0.0, 0.85, -0.2, 0.85, ox, oy, oz, dx, dy, dz)
+            t1: float32 = hitSphere(0.0, 0.85, -0.2, 0.85, ox, oy, oz, dx, dy, dz)
             if (t1 > 0.001 && t1 < bestT) {
                 bestT = t1
                 hitId = 1
@@ -158,7 +163,7 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
             }
 
             // 2: Left cyan glossy metal sphere
-            t2: float64 = hitSphere(-1.55, 0.65, 0.35, 0.65, ox, oy, oz, dx, dy, dz)
+            t2: float32 = hitSphere(-1.55, 0.65, 0.35, 0.65, ox, oy, oz, dx, dy, dz)
             if (t2 > 0.001 && t2 < bestT) {
                 bestT = t2
                 hitId = 2
@@ -171,7 +176,7 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
             }
 
             // 3: Right crimson diffuse sphere
-            t3: float64 = hitSphere(1.55, 0.65, 0.25, 0.65, ox, oy, oz, dx, dy, dz)
+            t3: float32 = hitSphere(1.55, 0.65, 0.25, 0.65, ox, oy, oz, dx, dy, dz)
             if (t3 > 0.001 && t3 < bestT) {
                 bestT = t3
                 hitId = 3
@@ -184,7 +189,7 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
             }
 
             // 4: Small front emerald mirror sphere
-            t4: float64 = hitSphere(-0.45, 0.32, 1.25, 0.32, ox, oy, oz, dx, dy, dz)
+            t4: float32 = hitSphere(-0.45, 0.32, 1.25, 0.32, ox, oy, oz, dx, dy, dz)
             if (t4 > 0.001 && t4 < bestT) {
                 bestT = t4
                 hitId = 4
@@ -197,7 +202,7 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
             }
 
             // 5: Overhead warm emissive sun sphere
-            t5: float64 = hitSphere(1.6, 3.2, 1.4, 0.85, ox, oy, oz, dx, dy, dz)
+            t5: float32 = hitSphere(1.6, 3.2, 1.4, 0.85, ox, oy, oz, dx, dy, dz)
             if (t5 > 0.001 && t5 < bestT) {
                 bestT = t5
                 hitId = 5
@@ -205,10 +210,10 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
 
             if (hitId < 0) {
                 // Sky gradient
-                skyT: float64 = 0.5 * (dy + 1.0)
-                skyR: float64 = (1.0 - skyT) * 0.95 + skyT * 0.22
-                skyG: float64 = (1.0 - skyT) * 0.88 + skyT * 0.42
-                skyB: float64 = (1.0 - skyT) * 0.80 + skyT * 0.85
+                skyT: float32 = 0.5 * (dy + 1.0)
+                skyR: float32 = (1.0 - skyT) * 0.95 + skyT * 0.22
+                skyG: float32 = (1.0 - skyT) * 0.88 + skyT * 0.42
+                skyB: float32 = (1.0 - skyT) * 0.80 + skyT * 0.85
                 radR = radR + thrR * skyR * 0.9
                 radG = radG + thrG * skyG * 0.9
                 radB = radB + thrB * skyB * 0.9
@@ -225,17 +230,17 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
 
             // Random point on unit sphere for diffuse / rough reflection
             rng = nextRandState(rng)
-            zRand: float64 = 2.0 * randFloat(rng) - 1.0
+            zRand: float32 = 2.0 * randFloat(rng) - 1.0
             rng = nextRandState(rng)
-            phi: float64 = 6.2831853 * randFloat(rng)
-            rXY: float64 = sqrt(clamp01(1.0 - zRand * zRand))
-            rx: float64 = rXY * cos(phi)
-            ry: float64 = rXY * sin(phi)
-            rz: float64 = zRand
+            phi: float32 = 6.2831853 * randFloat(rng)
+            rXY: float32 = sqrt(clamp01(1.0 - zRand * zRand))
+            rx: float32 = rXY * cos(phi)
+            ry: float32 = rXY * sin(phi)
+            rz: float32 = zRand
 
             if (hitId == 0) {
                 // Checkered floor
-                check: float64 = sin(hx * 3.14159) * sin(hz * 3.14159)
+                check: float32 = sin(hx * 3.14159) * sin(hz * 3.14159)
                 if (check >= 0.0) {
                     thrR = thrR * 0.82
                     thrG = thrG * 0.84
@@ -253,7 +258,7 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
                 thrR = thrR * 0.95
                 thrG = thrG * 0.76
                 thrB = thrB * 0.32
-                dotDN: float64 = dx * nx + dy * ny + dz * nz
+                dotDN: float32 = dx * nx + dy * ny + dz * nz
                 dx = dx - 2.0 * dotDN * nx + rx * 0.09
                 dy = dy - 2.0 * dotDN * ny + ry * 0.09
                 dz = dz - 2.0 * dotDN * nz + rz * 0.09
@@ -262,7 +267,7 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
                 thrR = thrR * 0.38
                 thrG = thrG * 0.84
                 thrB = thrB * 0.96
-                dotDN: float64 = dx * nx + dy * ny + dz * nz
+                dotDN: float32 = dx * nx + dy * ny + dz * nz
                 dx = dx - 2.0 * dotDN * nx + rx * 0.04
                 dy = dy - 2.0 * dotDN * ny + ry * 0.04
                 dz = dz - 2.0 * dotDN * nz + rz * 0.04
@@ -279,13 +284,13 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
                 thrR = thrR * 0.45
                 thrG = thrG * 0.95
                 thrB = thrB * 0.62
-                dotDN: float64 = dx * nx + dy * ny + dz * nz
+                dotDN: float32 = dx * nx + dy * ny + dz * nz
                 dx = dx - 2.0 * dotDN * nx + rx * 0.02
                 dy = dy - 2.0 * dotDN * ny + ry * 0.02
                 dz = dz - 2.0 * dotDN * nz + rz * 0.02
             }
 
-            dLen: float64 = sqrt(dx * dx + dy * dy + dz * dz)
+            dLen: float32 = sqrt(dx * dx + dy * dy + dz * dz)
             if (dLen < 0.0001) { break }
             dx = dx / dLen
             dy = dy / dLen
@@ -300,11 +305,11 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
         accB = accB + radB
     }
 
-    invS: float64 = 1.0 / (1.0 * samples)
+    invS: float32 = 1.0 / (1.0 * samples)
     // Reinhard tone map + gamma 2.0
-    rVal: float64 = accR * invS
-    gVal: float64 = accG * invS
-    bVal: float64 = accB * invS
+    rVal: float32 = accR * invS
+    gVal: float32 = accG * invS
+    bVal: float32 = accB * invS
     rVal = sqrt(clamp01(rVal / (1.0 + rVal)))
     gVal = sqrt(clamp01(gVal / (1.0 + gVal)))
     bVal = sqrt(clamp01(bVal / (1.0 + bVal)))
@@ -358,19 +363,20 @@ unit RenderSpinner {
 }
 
 unit PathTracerApp {
-    win: Window = new Window("Horizon Path Tracer 3D — 1-Node vs Distributed dfor")
+    win: Window = new Window("Horizon Path Tracer 3D — Local/Distributed CPU & GPU")
     root: StackLayout = new StackLayout()
     canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 400)
     hudLabel: Label = new Label("Initializing Path Tracer 3D...")
     clusterLabel: Label = new Label("Cluster: scanning...")
-    helpLabel: Label = new Label("Select/Space: 1-Node<->dfor | O/North: Orbit | Start/R: Angle | L1/R1: spp | Esc: Quit")
+    helpLabel: Label = new Label("Select/Space: Cycle Mode (Local CPU/GPU, Dist CPU/GPU) | O/North: Orbit | Start/R: Angle | L1/R1: spp | Esc: Quit")
     spinner: RenderSpinner
     gp: Gamepad
 
     width: int32 = 640
     height: int32 = 400
     samples: int32 = 1024
-    distributedMode: bool = false
+    // 0 = LOCAL CPU (@parallel), 1 = LOCAL GPU (@gpu 2D), 2 = DISTRIBUTED CPU (@distributed), 3 = DISTRIBUTED GPU (@distributed @gpu 2D)
+    renderMode: int32 = 0
     orbitMode: bool = false
     clusterReady: bool = false
     localBaselineMs: int64 = 0
@@ -515,20 +521,47 @@ unit PathTracerApp {
         w: int32 = this.width
         h: int32 = this.height
         spp: int32 = this.samples
-        az: float64 = this.camAzimuth
-        pt: float64 = this.camPitch
-        dst: float64 = this.camDist
-        fov: float64 = this.camFovScale
-        ap: float64 = this.camAperture
+        mode: int32 = this.renderMode
+        az: float32 = this.camAzimuth
+        pt: float32 = this.camPitch
+        dst: float32 = this.camDist
+        fov: float32 = this.camFovScale
+        ap: float32 = this.camAperture
         outPixels: [uint32] = this.pixels
         owners: [int32] = this.rowOwners
 
         Cluster.bindRowOwners(owners)
         t0: int64 = getTimestamp()
 
-        dfor y: int32 in 0..h {
-            for x: int32 in 0..w {
-                outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+        if (mode == 0) {
+            // Mode 0: LOCAL CPU (@parallel)
+            for r: int32 in 0..h { owners[r] = 0 }
+            @parallel for y: int32 in 0..h {
+                for x: int32 in 0..w {
+                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                }
+            }
+        } else if (mode == 1) {
+            // Mode 1: LOCAL GPU (@gpu 2D auto-collapsed)
+            for r: int32 in 0..h { owners[r] = 0 }
+            @gpu for y: int32 in 0..h {
+                @gpu for x: int32 in 0..w {
+                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                }
+            }
+        } else if (mode == 2) {
+            // Mode 2: DISTRIBUTED CPU (@distributed)
+            @distributed for y: int32 in 0..h {
+                for x: int32 in 0..w {
+                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                }
+            }
+        } else {
+            // Mode 3: DISTRIBUTED GPU (@distributed @gpu 2D auto-collapsed)
+            @distributed @gpu for y: int32 in 0..h {
+                @gpu for x: int32 in 0..w {
+                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                }
             }
         }
 
@@ -545,54 +578,76 @@ unit PathTracerApp {
             this.updateCamDesc()
         }
         spp: int32 = this.samples
+        mode: int32 = this.renderMode
 
-        if (this.distributedMode) {
+        if (mode == 2 || mode == 3) {
             if (!keepCamera || !this.clusterReady) {
                 Cluster.discover()
                 this.clusterReady = true
             }
             Cluster.setDistributedEnabled(true)
-            this.hudLabel.setColor(74, 222, 128)
-            this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
-            this.spinner.start($"Rendering DISTRIBUTED ({spp} spp | Nodes={Cluster.nodeCount()} Cores={Cluster.totalCores()} GPUs={Cluster.totalGpus()})")
+            if (mode == 2) {
+                this.hudLabel.setColor(56, 189, 248)
+                this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
+                this.spinner.start($"Rendering DISTRIBUTED CPU ({spp} spp | Nodes={Cluster.nodeCount()} Cores={Cluster.totalCores()})")
+            } else {
+                this.hudLabel.setColor(74, 222, 128)
+                this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
+                this.spinner.start($"Rendering DISTRIBUTED GPU ({spp} spp | Nodes={Cluster.nodeCount()} GPUs={Cluster.totalGpus()})")
+            }
         } else {
             Cluster.setDistributedEnabled(false)
-            this.hudLabel.setColor(251, 191, 36)
-            localGpuInit: int32 = 0
-            if (GPU.isAvailable()) { localGpuInit = 1 }
-            this.clusterLabel.setText($"1 local node ({Info.parallelWorkers()} cores) | {this.camDesc}")
-            this.spinner.start($"Rendering LOCAL 1-NODE ({spp} spp | Cores={Info.parallelWorkers()} GPUs={localGpuInit})")
+            if (mode == 0) {
+                this.hudLabel.setColor(251, 191, 36)
+                this.clusterLabel.setText($"Local CPU ({Info.parallelWorkers()} cores) | {this.camDesc}")
+                this.spinner.start($"Rendering LOCAL CPU ({spp} spp | Cores={Info.parallelWorkers()})")
+            } else {
+                this.hudLabel.setColor(192, 132, 252)
+                this.clusterLabel.setText($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) | {this.camDesc}")
+                this.spinner.start($"Rendering LOCAL GPU ({spp} spp | {GPU.deviceName()})")
+            }
         }
 
         dt: int64 .= this.runRenderTask()
         this.spinner.stop()
         this.presentBuffer()
 
-        if (!this.distributedMode) {
+        speedup: float64 = 1.0
+        if (this.localBaselineMs > 0 && dt > 0) {
+            speedup = (1.0 * this.localBaselineMs) / (1.0 * dt)
+        }
+
+        if (mode == 0) {
             this.localBaselineMs = dt
-            localGpus: int32 = 0
-            if (GPU.isAvailable()) { localGpus = 1 }
-            this.hudLabel.setText($"[LOCAL 1-NODE] {dt} ms | {spp} spp | Nodes: 1 | Cores: {Info.parallelWorkers()} | GPUs: {localGpus}")
-            this.clusterLabel.setText($"{this.camDesc} — Select/Space: Distributed")
-            this.win.setTitle($"Path Tracer 3D — LOCAL 1-NODE: {dt} ms ({this.camDesc})")
-            Console.log($"[LOCAL 1-NODE] {dt} ms | {spp} spp | Nodes=1 Cores={Info.parallelWorkers()} GPUs={localGpus} | {this.camDesc}")
+            this.hudLabel.setText($"[1/4 LOCAL CPU] {dt} ms | {spp} spp | Cores: {Info.parallelWorkers()}")
+            this.clusterLabel.setText($"{this.camDesc} — Select/Space: Local GPU")
+            this.win.setTitle($"Path Tracer 3D — LOCAL CPU: {dt} ms ({this.camDesc})")
+            Console.log($"[1/4 LOCAL CPU] {dt} ms | {spp} spp | Cores={Info.parallelWorkers()} | {this.camDesc}")
+        } else if (mode == 1) {
+            this.hudLabel.setText($"[2/4 LOCAL GPU] {dt} ms ({speedup}x vs CPU) | {spp} spp | {GPU.deviceName()} ({GPU.backend()})")
+            this.clusterLabel.setText($"{this.camDesc} — Select/Space: Distributed CPU")
+            this.win.setTitle($"Path Tracer 3D — LOCAL GPU: {dt} ms ({speedup}x) ({this.camDesc})")
+            Console.log($"[2/4 LOCAL GPU] {dt} ms ({speedup}x) | {spp} spp | {GPU.deviceName()} ({GPU.backend()}) | {this.camDesc}")
+        } else if (mode == 2) {
+            nodes: int32 = Cluster.nodeCount()
+            cores: int32 = Cluster.totalCores()
+            this.hudLabel.setText($"[3/4 DISTRIBUTED CPU] {dt} ms ({speedup}x vs CPU) | {spp} spp | Nodes: {nodes} | Cores: {cores}")
+            this.clusterLabel.setText($"{Cluster.lastStats()} | {this.camDesc}")
+            this.win.setTitle($"Path Tracer 3D — DISTRIBUTED CPU: {dt} ms ({nodes} nodes, {cores} cores)")
+            Console.log($"[3/4 DISTRIBUTED CPU] {dt} ms ({speedup}x) | {spp} spp | Nodes={nodes} Cores={cores} | {Cluster.lastStats()} | {this.camDesc}")
         } else {
             nodes: int32 = Cluster.nodeCount()
             cores: int32 = Cluster.totalCores()
             gpus: int32 = Cluster.totalGpus()
-            speedup: float64 = 1.0
-            if (this.localBaselineMs > 0 && dt > 0) {
-                speedup = (1.0 * this.localBaselineMs) / (1.0 * dt)
-            }
-            this.hudLabel.setText($"[DISTRIBUTED dfor] {dt} ms ({speedup}x) | {spp} spp | Nodes: {nodes} | Cores: {cores} | GPUs: {gpus}")
+            this.hudLabel.setText($"[4/4 DISTRIBUTED GPU] {dt} ms ({speedup}x vs CPU) | {spp} spp | Nodes: {nodes} | GPUs: {gpus}")
             this.clusterLabel.setText($"{Cluster.lastStats()} | {this.camDesc}")
-            this.win.setTitle($"Path Tracer 3D — DISTRIBUTED dfor: {dt} ms ({nodes} nodes, {cores} cores, {gpus} GPUs)")
-            Console.log($"[DISTRIBUTED dfor] {dt} ms ({speedup}x) | Nodes={nodes} Cores={cores} GPUs={gpus} | {Cluster.lastStats()} | {this.camDesc}")
+            this.win.setTitle($"Path Tracer 3D — DISTRIBUTED GPU: {dt} ms ({nodes} nodes, {gpus} GPUs)")
+            Console.log($"[4/4 DISTRIBUTED GPU] {dt} ms ({speedup}x) | {spp} spp | Nodes={nodes} Cores={cores} GPUs={gpus} | {Cluster.lastStats()} | {this.camDesc}")
         }
     }
 
     behavior {
-        // First render automatically on 1 local node
+        // First render automatically on Mode 0 (LOCAL CPU) to establish baseline
         this.renderScene(false)
 
         loop {
@@ -604,7 +659,7 @@ unit PathTracerApp {
 
             tog: bool = this.gp.select() || this.win.isKeyDown("Space") || this.win.isKeyDown("Return")
             if (tog && !this.prevToggle) {
-                this.distributedMode = !this.distributedMode
+                this.renderMode = (this.renderMode + 1) % 4
                 this.clusterReady = false
                 this.renderScene(this.orbitMode)
             }

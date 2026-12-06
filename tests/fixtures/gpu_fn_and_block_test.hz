@@ -35,7 +35,7 @@ mandelIter(cr: float64, ci: float64, maxIter: int32): int32 {
 runTest() {
     Console.log("BACKEND=" + GPU.backend() + " DEVICE=" + GPU.deviceName())
 
-    // 1. Test @gpu fn called from CPU AND from @gpu pfor
+    // 1. Test @gpu fn called from CPU AND from @gpu for
     cpuVal: float32 = polyF32(3.0, 2.5)
     cpuOk: bool = abs(cpuVal - 11.5) < 0.001
     if (cpuOk) {
@@ -60,10 +60,10 @@ runTest() {
     //    Pass 1 writes tmp in VRAM; Pass 2 reads tmp in VRAM (zero RAM round-trip!)
     //    and calls transitive @gpu fn polyF32 -> squareF32.
     @gpu {
-        pfor i: int32 in 0..n {
+        for i: int32 in 0..n {
             tmp[i] = a[i] * 2.0 + b[i]
         }
-        pfor i: int32 in 0..n {
+        @parallel for i: int32 in 0..n {
             out[i] = polyF32(tmp[i], 1.5)
         }
     }
@@ -83,7 +83,7 @@ runTest() {
         Console.log("GPU_BLOCK_OK=false")
     }
 
-    // 3. Test @gpu fn with float64 inside @gpu pfor vs CPU
+    // 3. Test @gpu fn with float64 inside @gpu for vs CPU
     mCount: int32 = 1024
     crArr: [float64] = []
     ciArr: [float64] = []
@@ -95,7 +95,7 @@ runTest() {
     }
 
     @gpu
-    pfor i: int32 in 0..mCount {
+    for i: int32 in 0..mCount {
         gpuIt[i] = mandelIter(crArr[i], ciArr[i], 64)
     }
 

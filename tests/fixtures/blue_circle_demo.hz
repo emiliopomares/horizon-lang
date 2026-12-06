@@ -14,7 +14,7 @@ unit CirculoApp {
         r: int32 = 120
         r2: int32 = r * r
 
-        pfor y: int32 in (cy - r)..=(cy + r) {
+        @parallel for y: int32 in (cy - r)..=(cy + r) {
             for x: int32 in (cx - r)..=(cx + r) {
                 dx: int32 = x - cx
                 dy: int32 = y - cy

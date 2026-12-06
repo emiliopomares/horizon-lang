@@ -1,6 +1,6 @@
 
 items: [int32] = []
-parallel for i in 0..10 {
+@parallel for i in 0..10 {
     items.append(i)
 }
 IO.Console.Log("count = ${items.length}")

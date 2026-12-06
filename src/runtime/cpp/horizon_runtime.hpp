@@ -1116,6 +1116,54 @@ namespace Horizon {
             }
         }
 
+        inline int32_t resolveCoreCountFrac(double frac) {
+            unsigned int hw = std::thread::hardware_concurrency();
+            if (hw == 0) hw = 4;
+            if (frac <= 0.0) return 1;
+            if (frac >= 1.0) return static_cast<int32_t>(hw);
+            int32_t n = static_cast<int32_t>(std::floor(static_cast<double>(hw) * frac));
+            return n < 1 ? 1 : n;
+        }
+
+        inline int32_t resolveCoreCountInt(int32_t count) {
+            unsigned int hw = std::thread::hardware_concurrency();
+            if (hw == 0) hw = 4;
+            if (count > 0) return count;
+            if (count < 0) {
+                int32_t n = static_cast<int32_t>(hw) + count;
+                return n < 1 ? 1 : n;
+            }
+            return static_cast<int32_t>(hw);
+        }
+
+        template<typename IndexType, typename BodyFn>
+        inline void parallel_for_range_cores(IndexType start, IndexType end, bool inclusive, int32_t maxThreads, BodyFn&& body) {
+            long long s = static_cast<long long>(start);
+            long long e = static_cast<long long>(end) + (inclusive ? 1LL : 0LL);
+            long long total = e - s;
+            if (total <= 0) return;
+            long long numWorkers = std::min<long long>(total, static_cast<long long>(std::max<int32_t>(1, maxThreads)));
+            if (numWorkers <= 1) {
+                for (long long i = s; i < e; ++i) body(static_cast<IndexType>(i));
+                return;
+            }
+            std::atomic<long long> nextIdx{s};
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<size_t>(numWorkers));
+            for (long long w = 0; w < numWorkers; ++w) {
+                workers.emplace_back([&]() {
+                    while (true) {
+                        long long idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                        if (idx >= e) break;
+                        body(static_cast<IndexType>(idx));
+                    }
+                });
+            }
+            for (auto& t : workers) {
+                if (t.joinable()) t.join();
+            }
+        }
+
         class ExceptionEngine {
         public:
             struct Handler {

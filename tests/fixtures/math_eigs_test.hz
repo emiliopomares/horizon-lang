@@ -31,7 +31,7 @@ unit Main {
         IO.Console.Log("--- 2. Running 4 Diagonalizations in a PARALLEL FOR ---")
         
         t2: uint64 = Time.GetTimestamp()
-        parallel for (let mut k: int32 = 0; k < 4; k++) {
+        @parallel for (let mut k: int32 = 0; k < 4; k++) {
             IO.Console.Log($"[Thread {k}] Generating random matrix...")
             m_local: Matrix = Matrix(size, size)
             for (let mut i: int32 = 0; i < size; i++) {
