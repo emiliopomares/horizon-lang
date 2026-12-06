@@ -1,0 +1,233 @@
+// Horizon Standard Library — Input Action & Axis Mapper
+// Decouples application actions from physical Keyboard & Gamepad inputs.
+//
+// Usage:
+//   from Horizon.Input.Mapper import InputMapper
+//   input: InputMapper = new InputMapper(this.win, this.gp)
+//   input.bindAction("changeMode", "Space", "select")
+//        .bindKey("changeMode", "Return")
+//        .bindAxis("filter", "a", "d", "leftX")
+//
+//   // Inside frame loop:
+//   input.poll()
+//   if (input.justPressed("changeMode")) { ... }
+//   f: float32 = input.axis("filter")
+
+from Horizon.UI import Window
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Math import abs
+
+class InputMapper {
+    win: Window
+    gp: Gamepad
+    deadzone: float32 = 0.14
+
+    // Registered action names + edge-detection state
+    actionNames: [string] = []
+    actionCurr: [bool] = []
+    actionPrev: [bool] = []
+
+    // Action bindings: each entry maps (bindActionIdx -> key, padBtn)
+    bindActionIdx: [int32] = []
+    bindKeyName: [string] = []
+    bindPadName: [string] = []
+
+    // Axis bindings: each entry maps axisName -> (negKey, posKey, padAxis, keyScale)
+    axisNames: [string] = []
+    axisNegKeys: [string] = []
+    axisPosKeys: [string] = []
+    axisPadNames: [string] = []
+    axisKeyScales: [float32] = []
+
+    constructor(win: Window, gp: Gamepad) {
+        this.win = win
+        this.gp = gp
+    }
+
+    setDeadzone(dz: float32): InputMapper {
+        this.deadzone = dz
+        return this
+    }
+
+    _findOrAddAction(name: string): int32 {
+        n: int32 = this.actionNames.length
+        for i: int32 in 0..n {
+            if (this.actionNames[i] == name) {
+                return i
+            }
+        }
+        this.actionNames.append(name)
+        this.actionCurr.append(false)
+        this.actionPrev.append(false)
+        return n
+    }
+
+    _findAction(name: string): int32 {
+        n: int32 = this.actionNames.length
+        for i: int32 in 0..n {
+            if (this.actionNames[i] == name) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // Bind an action to a keyboard key and/or gamepad button (pass "" to omit either).
+    // Calling multiple times for the same action ORs all bindings together.
+    bindAction(action: string, key: string, padBtn: string): InputMapper {
+        idx: int32 = this._findOrAddAction(action)
+        this.bindActionIdx.append(idx)
+        this.bindKeyName.append(key)
+        this.bindPadName.append(padBtn)
+        return this
+    }
+
+    bindKey(action: string, key: string): InputMapper {
+        return this.bindAction(action, key, "")
+    }
+
+    bindPadButton(action: string, padBtn: string): InputMapper {
+        return this.bindAction(action, "", padBtn)
+    }
+
+    // Bind a named axis in [-1.0, 1.0] to a negative/positive key pair and/or a gamepad axis.
+    // Supported padAxis names: "leftX", "leftY", "rightX", "rightY", "dpadX", "dpadY",
+    // "leftTrigger", "rightTrigger", "triggers" (rightTrigger - leftTrigger).
+    bindAxis(axisName: string, negKey: string, posKey: string, padAxis: string): InputMapper {
+        this.axisNames.append(axisName)
+        this.axisNegKeys.append(negKey)
+        this.axisPosKeys.append(posKey)
+        this.axisPadNames.append(padAxis)
+        this.axisKeyScales.append(1.0)
+        return this
+    }
+
+    // Bind a single key to contribute `dir` (e.g. +1.0 or -1.0) to a named axis.
+    bindAxisKey(axisName: string, key: string, dir: float32 = 1.0): InputMapper {
+        this.axisNames.append(axisName)
+        if (dir < 0.0) {
+            this.axisNegKeys.append(key)
+            this.axisPosKeys.append("")
+            this.axisKeyScales.append(-dir)
+        } else {
+            this.axisNegKeys.append("")
+            this.axisPosKeys.append(key)
+            this.axisKeyScales.append(dir)
+        }
+        this.axisPadNames.append("")
+        return this
+    }
+
+    _readPadButton(btn: string): bool {
+        if (btn == "") { return false }
+        if (btn == "south" || btn == "a") { return this.gp.buttonSouth() }
+        if (btn == "east" || btn == "b") { return this.gp.buttonEast() }
+        if (btn == "west" || btn == "x") { return this.gp.buttonWest() }
+        if (btn == "north" || btn == "y") { return this.gp.buttonNorth() }
+        if (btn == "l1" || btn == "lb") { return this.gp.l1() }
+        if (btn == "r1" || btn == "rb") { return this.gp.r1() }
+        if (btn == "l2" || btn == "lt") { return this.gp.l2() }
+        if (btn == "r2" || btn == "rt") { return this.gp.r2() }
+        if (btn == "l3") { return this.gp.l3() }
+        if (btn == "r3") { return this.gp.r3() }
+        if (btn == "select" || btn == "minus" || btn == "back") { return this.gp.select() }
+        if (btn == "start" || btn == "plus") { return this.gp.start() }
+        if (btn == "dpadUp") { return this.gp.dpadUp() }
+        if (btn == "dpadDown") { return this.gp.dpadDown() }
+        if (btn == "dpadLeft") { return this.gp.dpadLeft() }
+        if (btn == "dpadRight") { return this.gp.dpadRight() }
+        if (btn == "home") { return this.gp.home() }
+        if (btn == "capture") { return this.gp.capture() }
+        return false
+    }
+
+    _readPadAxis(ax: string): float32 {
+        if (ax == "") { return 0.0 }
+        v: float32 = 0.0
+        if (ax == "leftX") { v = this.gp.leftX() }
+        else if (ax == "leftY") { v = this.gp.leftY() }
+        else if (ax == "rightX") { v = this.gp.rightX() }
+        else if (ax == "rightY") { v = this.gp.rightY() }
+        else if (ax == "dpadX") { v = this.gp.dpadX() }
+        else if (ax == "dpadY") { v = this.gp.dpadY() }
+        else if (ax == "leftTrigger") { v = this.gp.leftTrigger() }
+        else if (ax == "rightTrigger") { v = this.gp.rightTrigger() }
+        else if (ax == "triggers") { v = this.gp.rightTrigger() - this.gp.leftTrigger() }
+        if (abs(v) < this.deadzone) {
+            return 0.0
+        }
+        return v
+    }
+
+    // Call once per frame to refresh all action states and edge transitions.
+    poll() {
+        nAct: int32 = this.actionNames.length
+        for i: int32 in 0..nAct {
+            this.actionPrev[i] = this.actionCurr[i]
+            this.actionCurr[i] = false
+        }
+
+        nBind: int32 = this.bindActionIdx.length
+        for b: int32 in 0..nBind {
+            idx: int32 = this.bindActionIdx[b]
+            if (!this.actionCurr[idx]) {
+                kName: string = this.bindKeyName[b]
+                pName: string = this.bindPadName[b]
+                pressed: bool = false
+                if (kName != "" && this.win.isKeyDown(kName)) {
+                    pressed = true
+                }
+                if (!pressed && pName != "" && this._readPadButton(pName)) {
+                    pressed = true
+                }
+                if (pressed) {
+                    this.actionCurr[idx] = true
+                }
+            }
+        }
+    }
+
+    isDown(action: string): bool {
+        idx: int32 = this._findAction(action)
+        if (idx < 0) { return false }
+        return this.actionCurr[idx]
+    }
+
+    justPressed(action: string): bool {
+        idx: int32 = this._findAction(action)
+        if (idx < 0) { return false }
+        return this.actionCurr[idx] && !this.actionPrev[idx]
+    }
+
+    justReleased(action: string): bool {
+        idx: int32 = this._findAction(action)
+        if (idx < 0) { return false }
+        return !this.actionCurr[idx] && this.actionPrev[idx]
+    }
+
+    axis(axisName: string): float32 {
+        total: float32 = 0.0
+        nAx: int32 = this.axisNames.length
+        for i: int32 in 0..nAx {
+            if (this.axisNames[i] == axisName) {
+                nk: string = this.axisNegKeys[i]
+                pk: string = this.axisPosKeys[i]
+                pa: string = this.axisPadNames[i]
+                sc: float32 = this.axisKeyScales[i]
+
+                if (nk != "" && this.win.isKeyDown(nk)) {
+                    total = total - sc
+                }
+                if (pk != "" && this.win.isKeyDown(pk)) {
+                    total = total + sc
+                }
+                if (pa != "") {
+                    total = total + this._readPadAxis(pa)
+                }
+            }
+        }
+        if (total > 1.0) { return 1.0 }
+        if (total < -1.0) { return -1.0 }
+        return total
+    }
+}

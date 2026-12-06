@@ -7,6 +7,7 @@ from Horizon.System import Info, Async
 from Horizon.System.GPU import GPU
 from Horizon.System.Cluster import Cluster
 from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Input.Mapper import InputMapper
 from Horizon.Math import exp, sqrt, sin, cos, abs
 
 // Fast deterministic LCG PRNG (GPU + CPU device function)
@@ -365,6 +366,7 @@ unit SpinGlassPTApp {
     spinner: SimSpinner
     worker: SimWorker
     gp: Gamepad
+    input: InputMapper
 
     // 3D EA ±J lattice & PT parameters (8x8x8 = 512 spins)
     L: int32 = 8
@@ -405,15 +407,20 @@ unit SpinGlassPTApp {
     lastMouseX: int32 = 0
     lastMouseY: int32 = 0
 
-    prevToggle: bool = false
-    prevL1: bool = false
-    prevR1: bool = false
-    prevStart: bool = false
-
     constructor() {
         this.win.setBackground(10, 14, 24)
         this.canvas.clear("#0c111d")
         this.gp = new Gamepad(0)
+        this.input = new InputMapper(this.win, this.gp)
+        this.input.setDeadzone(0.12)
+                  .bindAction("prevTemp", "Left", "l1")
+                  .bindAction("nextTemp", "Right", "r1")
+                  .bindAction("toggleMode", "Space", "select")
+                  .bindKey("toggleMode", "Return")
+                  .bindAction("rerun", "r", "start")
+                  .bindKey("quit", "Escape")
+                  .bindAxis("rotX", "a", "d", "rightX")
+                  .bindAxis("rotY", "w", "s", "rightY")
         this.spinner = new SimSpinner(this.hudLabel)
 
         // Geometric temperature ladder from T=0.45 to T=2.35 (crosses 3D EA Tc ~ 1.102)
@@ -949,7 +956,9 @@ unit SpinGlassPTApp {
         this.requestSimulation()
 
         loop {
-            if (this.win.isKeyDown("Escape")) {
+            this.input.poll()
+
+            if (this.input.isDown("quit")) {
                 this.worker.kill()
                 this.spinner.kill()
                 this.gp.kill()
@@ -995,10 +1004,10 @@ unit SpinGlassPTApp {
                 camDirty = true
             }
 
-            // Gamepad right stick 3D rotation
-            rx: float32 = this.gp.rightX()
-            ry: float32 = this.gp.rightY()
-            if (abs(rx) > 0.12 || abs(ry) > 0.12) {
+            // Unified 3D rotation axis: Gamepad Right Stick OR Keyboard WASD
+            rx: float32 = this.input.axis("rotX")
+            ry: float32 = this.input.axis("rotY")
+            if (rx != 0.0 || ry != 0.0) {
                 this.camAz = this.camAz + (1.0 * rx) * 0.055
                 this.camPitch = this.camPitch - (1.0 * ry) * 0.045
                 if (this.camPitch > 1.35) { this.camPitch = 1.35 }
@@ -1006,38 +1015,30 @@ unit SpinGlassPTApp {
                 camDirty = true
             }
 
-            // Change inspected temperature with L1/R1 (or Left/Right)
-            bL1: bool = this.gp.l1() || this.win.isKeyDown("Left")
-            bR1: bool = this.gp.r1() || this.win.isKeyDown("Right")
-            if (bL1 && !this.prevL1 && this.selectedTemp > 0) {
+            // Change inspected temperature with L1/R1 or Left/Right
+            if (this.input.justPressed("prevTemp") && this.selectedTemp > 0) {
                 this.selectedTemp = this.selectedTemp - 1
                 camDirty = true
             }
-            if (bR1 && !this.prevR1 && this.selectedTemp + 1 < this.R) {
+            if (this.input.justPressed("nextTemp") && this.selectedTemp + 1 < this.R) {
                 this.selectedTemp = this.selectedTemp + 1
                 camDirty = true
             }
-            this.prevL1 = bL1
-            this.prevR1 = bR1
 
             if (camDirty) {
                 this.drawView()
             }
 
-            // Toggle Local @gpu <-> Distributed @distributed @gpu for with Select / Space
-            tog: bool = this.gp.select() || this.win.isKeyDown("Space") || this.win.isKeyDown("Return")
-            if (tog && !this.prevToggle) {
+            // Toggle Local @gpu <-> Distributed @gpu with Select / Space / Return
+            if (this.input.justPressed("toggleMode")) {
                 this.distributedMode = !this.distributedMode
                 this.requestSimulation()
             }
-            this.prevToggle = tog
 
             // Re-run with Start / R
-            st: bool = this.gp.start() || this.win.isKeyDown("r")
-            if (st && !this.prevStart) {
+            if (this.input.justPressed("rerun")) {
                 this.requestSimulation()
             }
-            this.prevStart = st
 
             .= this.win.frameManager.waitNextFrame()
         }

@@ -3,6 +3,7 @@ from Horizon.UI import Window, StackLayout, Label
 from Horizon.UI2D import FrameBufferCanvas
 from Horizon.System.IO import Console
 from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Input.Mapper import InputMapper
 from Horizon.Sound.AudioOut import AudioOut
 from Horizon.Sound.Nodes import PolyFMNode, ReducerNode, FormantNode, LowPassNode, ClipperNode, KickNode, SnareNode, AudioMixer, ScopeTapNode
 from Horizon.Math import sin, pow
@@ -12,8 +13,9 @@ unit YoiSynthApp {
     root: StackLayout = new StackLayout()
     canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 500)
     headerLabel: Label = new Label("Horizon FM YOI Synth")
-    infoLabel: Label = new Label("DO..DO: D-Pad + Y/B/A/X | ZL=Kick | ZR=Snare | +=Drone")
+    infoLabel: Label = new Label("Notes: Z..M / Pad | Kick: Q/ZL | Snare: E/ZR | Drone: Tab/+ | Filter: A/D/W/S | Wobble: J/L")
     gp: Gamepad
+    input: InputMapper
 
     // ── Audio Graph Nodes ───────────────────────────────────────────────────
     synthNode: PolyFMNode
@@ -34,11 +36,6 @@ unit YoiSynthApp {
     blockSize: int32 = 512
     octaveShift: int32 = 0
     droneMode: bool = false
-    prevStart: bool = false
-    prevL1: bool = false
-    prevR1: bool = false
-    prevL2: bool = false
-    prevR2: bool = false
     kickFlash: float32 = 0.0
     snareFlash: float32 = 0.0
 
@@ -55,6 +52,26 @@ unit YoiSynthApp {
         this.win.setBackground(10, 12, 22)
         this.gp = new Gamepad(0)
         this.gp.setDeadzone(0.08)
+        this.input = new InputMapper(this.win, this.gp)
+        this.input.setDeadzone(0.08)
+                  .bindAction("drone", "Tab", "start")
+                  .bindAction("octDown", "minus", "l1")
+                  .bindAction("octUp", "equal", "r1")
+                  .bindAction("kick", "q", "l2")
+                  .bindAction("snare", "e", "r2")
+                  .bindAction("note0", "z", "dpadLeft")
+                  .bindKey("note0", "Space")
+                  .bindAction("note1", "x", "dpadDown")
+                  .bindAction("note2", "c", "dpadRight")
+                  .bindAction("note3", "v", "dpadUp")
+                  .bindAction("note4", "b", "west")
+                  .bindAction("note5", "n", "south")
+                  .bindAction("note6", "m", "east")
+                  .bindAction("note7", "comma", "north")
+                  .bindAxis("vowel", "a", "d", "leftX")
+                  .bindAxis("growl", "w", "s", "leftY")
+                  .bindAxis("wobble", "j", "l", "rightX")
+                  .bindAxis("crunch", "i", "k", "rightY")
 
         // Instantiate graph nodes
         this.synthNode   = new PolyFMNode(44100.0, 8)
@@ -79,13 +96,13 @@ unit YoiSynthApp {
 
         if (this.gp.isConnected()) {
             prof: string = this.gp.getProfileName()
-            this.headerLabel.setText($"YOI GRAPH SYNTH (8v+Drums)  |  [{prof}] {this.gp.getName()}")
+            this.headerLabel.setText($"YOI GRAPH SYNTH (8v+Drums)  |  [{prof}] {this.gp.getName()} + Keyboard")
             this.headerLabel.setColor(56, 189, 248)
             Console.log($"AudioOpen={this.audioOut.isOpen()} Gamepad=[{prof}] {this.gp.getName()}")
         } else {
-            this.headerLabel.setText("YOI GRAPH SYNTH (8v+Drums)  |  Keyboard (Space=DO, Esc=quit)")
+            this.headerLabel.setText("YOI GRAPH SYNTH (8v+Drums)  |  Keyboard + Gamepad (InputMapper)")
             this.headerLabel.setColor(251, 191, 36)
-            Console.log($"AudioOpen={this.audioOut.isOpen()} No gamepad detected (keyboard mode)")
+            Console.log($"AudioOpen={this.audioOut.isOpen()} No gamepad detected (keyboard mode via InputMapper)")
         }
 
         this.headerLabel.setPosition(20, 26)
@@ -98,57 +115,44 @@ unit YoiSynthApp {
     }
 
     pollControls() {
-        // Toggle drone mode with Start (+) button
-        st: bool = this.gp.start()
-        if (st && !this.prevStart) {
+        this.input.poll()
+
+        if (this.input.justPressed("drone")) {
             this.droneMode = !this.droneMode
         }
-        this.prevStart = st
-
-        // Octave shift with L1 / R1
-        bL1: bool = this.gp.l1()
-        bR1: bool = this.gp.r1()
-        if (bL1 && !this.prevL1 && this.octaveShift > -2) {
+        if (this.input.justPressed("octDown") && this.octaveShift > -2) {
             this.octaveShift = this.octaveShift - 1
         }
-        if (bR1 && !this.prevR1 && this.octaveShift < 2) {
+        if (this.input.justPressed("octUp") && this.octaveShift < 2) {
             this.octaveShift = this.octaveShift + 1
         }
-        this.prevL1 = bL1
-        this.prevR1 = bR1
 
-        // 8-note C-major polyphonic mapping for NSW layout:
-        // DO(Left) RE(Down) MI(Right) FA(Up) | SOL(Y) LA(B) SI(A) DO+(X)
-        this.voiceGate[0] = this.gp.dpadLeft() || this.win.isKeyDown("Space") || this.droneMode
-        this.voiceGate[1] = this.gp.dpadDown()
-        this.voiceGate[2] = this.gp.dpadRight()
-        this.voiceGate[3] = this.gp.dpadUp()
-        this.voiceGate[4] = this.gp.buttonWest()
-        this.voiceGate[5] = this.gp.buttonSouth()
-        this.voiceGate[6] = this.gp.buttonEast()
-        this.voiceGate[7] = this.gp.buttonNorth()
+        // 8-note C-major polyphonic mapping via InputMapper (Keyboard + Gamepad)
+        this.voiceGate[0] = this.input.isDown("note0") || this.droneMode
+        this.voiceGate[1] = this.input.isDown("note1")
+        this.voiceGate[2] = this.input.isDown("note2")
+        this.voiceGate[3] = this.input.isDown("note3")
+        this.voiceGate[4] = this.input.isDown("note4")
+        this.voiceGate[5] = this.input.isDown("note5")
+        this.voiceGate[6] = this.input.isDown("note6")
+        this.voiceGate[7] = this.input.isDown("note7")
 
-        // L2 (ZL) click -> Kick Drum, R2 (ZR) click -> Snare Drum
-        bL2: bool = this.gp.l2()
-        bR2: bool = this.gp.r2()
-        if (bL2 && !this.prevL2) {
+        if (this.input.justPressed("kick")) {
             this.kickNode.trigger()
             this.kickFlash = 1.0
         }
-        if (bR2 && !this.prevR2) {
+        if (this.input.justPressed("snare")) {
             this.snareNode.trigger()
             this.snareFlash = 1.0
         }
-        this.prevL2 = bL2
-        this.prevR2 = bR2
         this.kickFlash = this.kickFlash * 0.82
         this.snareFlash = this.snareFlash * 0.82
 
-        // Left Stick: Vowel morph (X) & FM Growl (Y)
-        lx: float32 = this.gp.leftX()
-        ly: float32 = this.gp.leftY()
-        rx: float32 = this.gp.rightX()
-        ry: float32 = this.gp.rightY()
+        // Unified analog/keyboard axes
+        lx: float32 = this.input.axis("vowel")
+        ly: float32 = this.input.axis("growl")
+        rx: float32 = this.input.axis("wobble")
+        ry: float32 = this.input.axis("crunch")
 
         baseVowel: float32 = (lx + 1.0) * 0.5
         growlNorm: float32 = (-ly + 1.0) * 0.5

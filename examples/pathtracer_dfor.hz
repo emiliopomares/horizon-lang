@@ -7,6 +7,7 @@ from Horizon.System import Info, Async
 from Horizon.System.GPU import GPU
 from Horizon.System.Cluster import Cluster
 from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Input.Mapper import InputMapper
 from Horizon.Math import sqrt, sin, cos, abs
 
 // Deterministic fast xorshift32 -> float32 in [0, 1)
@@ -371,6 +372,7 @@ unit PathTracerApp {
     helpLabel: Label = new Label("Select/Space: Cycle Mode (Local CPU/GPU, Dist CPU/GPU) | O/North: Orbit | Start/R: Angle | L1/R1: spp | Esc: Quit")
     spinner: RenderSpinner
     gp: Gamepad
+    input: InputMapper
 
     width: int32 = 640
     height: int32 = 400
@@ -395,15 +397,17 @@ unit PathTracerApp {
     camAperture: float64 = 0.16
     camDesc: string = ""
 
-    prevToggle: bool = false
-    prevReshoot: bool = false
-    prevOrbit: bool = false
-    prevL1: bool = false
-    prevR1: bool = false
-
     constructor() {
         this.win.setBackground(10, 14, 24)
         this.gp = new Gamepad(0)
+        this.input = new InputMapper(this.win, this.gp)
+        this.input.bindAction("changeMode", "Space", "select")
+                  .bindKey("changeMode", "Return")
+                  .bindAction("orbit", "o", "north")
+                  .bindAction("reshoot", "r", "start")
+                  .bindAction("lessSpp", "minus", "l1")
+                  .bindAction("moreSpp", "equal", "r1")
+                  .bindKey("quit", "Escape")
         this.spinner = new RenderSpinner(this.hudLabel)
         this.pixels = [uint32].alloc(this.width * this.height)
         this.rowOwners = [int32].alloc(this.height)
@@ -651,46 +655,38 @@ unit PathTracerApp {
         this.renderScene(false)
 
         loop {
-            if (this.win.isKeyDown("Escape")) {
+            this.input.poll()
+
+            if (this.input.isDown("quit")) {
                 this.gp.kill()
                 this.kill()
                 break
             }
 
-            tog: bool = this.gp.select() || this.win.isKeyDown("Space") || this.win.isKeyDown("Return")
-            if (tog && !this.prevToggle) {
+            if (this.input.justPressed("changeMode")) {
                 this.renderMode = (this.renderMode + 1) % 4
                 this.clusterReady = false
                 this.renderScene(this.orbitMode)
             }
-            this.prevToggle = tog
 
-            orb: bool = this.gp.buttonNorth() || this.win.isKeyDown("o")
-            if (orb && !this.prevOrbit) {
+            if (this.input.justPressed("orbit")) {
                 this.orbitMode = !this.orbitMode
                 this.updateCamDesc()
                 Console.log($"Orbit mode: {this.orbitMode}")
             }
-            this.prevOrbit = orb
 
-            reshoot: bool = this.gp.start() || this.win.isKeyDown("r")
-            if (reshoot && !this.prevReshoot) {
+            if (this.input.justPressed("reshoot")) {
                 this.renderScene(false)
             }
-            this.prevReshoot = reshoot
 
-            bL1: bool = this.gp.l1() || this.win.isKeyDown("minus")
-            bR1: bool = this.gp.r1() || this.win.isKeyDown("equal")
-            if (bL1 && !this.prevL1 && this.samples > 64) {
+            if (this.input.justPressed("lessSpp") && this.samples > 64) {
                 this.samples = this.samples / 2
                 this.renderScene(this.orbitMode)
             }
-            if (bR1 && !this.prevR1 && this.samples < 4096) {
+            if (this.input.justPressed("moreSpp") && this.samples < 4096) {
                 this.samples = this.samples * 2
                 this.renderScene(this.orbitMode)
             }
-            this.prevL1 = bL1
-            this.prevR1 = bR1
 
             if (this.orbitMode) {
                 this.stepOrbit(12.0)
