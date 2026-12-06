@@ -32,8 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Parallel non-blocking TCP `/24` LAN scan fallback + `~/.cache/hzd/known_peers.txt` persistence + `EINTR`-safe deadline polling.
   - Cross-architecture remote compilation (`CMD_PUT_SRC`) across `linux-x86_64`, `linux-aarch64`, `darwin-arm64` (Metal with `-lobjc`), and `win32-x86_64` (MinGW-w64 `-lws2_32`).
   - Remote GPU model and Linux OpenCL ICD detection reported in `CMD_PING`, daemon startup banner, and `Cluster.summary()`.
-- **Cross-OS Setup & Dependencies Documentation** (`5b5d53b`, `README.md`):
-  - Documented full system dependency installation across Linux (Debian/Ubuntu, Fedora, Arch: `g++`, `libx11-dev`, OpenCL ICDs, PulseAudio, firewall), macOS (Xcode CLT, XQuartz, Metal), and Windows (MSYS2/MinGW-w64, `npm link`, PowerShell, WSL2 for X11).
+- **Cross-OS Setup Scripts & Dependencies Documentation** (`5b5d53b`, `c3bf8d7`, `scripts/`):
+  - Added automated setup scripts for every OS: `scripts/setup-linux.sh` (auto-detects `apt`/`dnf`/`pacman`/`zypper` + GPU vendor OpenCL ICD + `--headless`), `scripts/setup-macos.sh` (Xcode CLT, Node.js, XQuartz, `--headless`), and `scripts/setup-windows.ps1` (Node.js, MSYS2/MinGW-w64 `g++`, ExecutionPolicy, `npm link`, firewall rules).
+  - Documented full system dependency installation across Linux, macOS, and Windows in `README.md`.
 
 ### Changed
 - **Breaking — Retired `pfor`, `dfor`, and `parallel for` keywords** (`5f8d8dc`):

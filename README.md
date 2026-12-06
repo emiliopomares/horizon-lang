@@ -8,6 +8,14 @@ Horizon combines the familiarity of C-family syntax with built-in support for st
 
 Horizon compiles `.hz` programs to native C++20 binaries (`g++` / `clang++`) and loads optional GPU (`CUDA` / `Metal` / `OpenCL`) and audio (`PulseAudio`) backends dynamically at runtime.
 
+### ⚡ One-Command Setup Scripts
+
+| OS | Full Setup (Compiler + GUI + GPU + `hzc`) | Headless Worker Only (`hzc node`) |
+|----|-------------------------------------------|-----------------------------------|
+| **Linux** | `./scripts/setup-linux.sh` | `./scripts/setup-linux.sh --headless` |
+| **macOS** | `./scripts/setup-macos.sh` | `./scripts/setup-macos.sh --headless` |
+| **Windows (PowerShell)** | `powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1` | *(same script)* |
+
 ### 🐧 Linux Setup
 
 1. **Install System Dependencies** (C++20 compiler, **X11 headers/libs** for GUI apps, optional **OpenCL** for `@gpu`, optional **PulseAudio** for audio):
