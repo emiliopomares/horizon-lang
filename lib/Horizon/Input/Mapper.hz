@@ -230,4 +230,42 @@ class InputMapper {
         if (total < -1.0) { return -1.0 }
         return total
     }
+
+    // Returns a human-readable binding string for a single action, e.g. "Space/Return/select"
+    describeAction(action: string): string {
+        idx: int32 = this._findAction(action)
+        if (idx < 0) { return "" }
+        out: string = ""
+        nBind: int32 = this.bindActionIdx.length
+        for b: int32 in 0..nBind {
+            if (this.bindActionIdx[b] == idx) {
+                kName: string = this.bindKeyName[b]
+                pName: string = this.bindPadName[b]
+                if (kName != "") {
+                    if (out != "") { out = out + "/" }
+                    out = out + kName
+                }
+                if (pName != "") {
+                    if (out != "") { out = out + "/" }
+                    out = out + pName
+                }
+            }
+        }
+        return out
+    }
+
+    // Auto-generates a compact help bar listing every bound action and its keyboard/gamepad inputs
+    summary(): string {
+        out: string = ""
+        nAct: int32 = this.actionNames.length
+        for i: int32 in 0..nAct {
+            name: string = this.actionNames[i]
+            desc: string = this.describeAction(name)
+            if (desc != "") {
+                if (out != "") { out = out + " | " }
+                out = out + name + ": " + desc
+            }
+        }
+        return out
+    }
 }
