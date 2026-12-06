@@ -686,7 +686,7 @@ unit PathTracerApp {
                 this.samples = this.samples / 2
                 this.renderScene(this.orbitMode)
             }
-            if (this.input.justPressed("moreSpp") && this.samples < 4096) {
+            if (this.input.justPressed("moreSpp") && this.samples < 65536) {
                 this.samples = this.samples * 2
                 this.renderScene(this.orbitMode)
             }
