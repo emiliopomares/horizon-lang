@@ -663,6 +663,7 @@ struct RemoteNode {
     std::string arch;
     int cores = 1;
     bool hasGpu = false;
+    std::string gpuName;
     bool binSynced = false;
     std::string activeHash;
 };
@@ -993,6 +994,12 @@ public:
             off += archLen;
             if (!readU32(rep.data(), rep.size(), off, cores)) continue;
             if (!readU8(rep.data(), rep.size(), off, hasGpu)) continue;
+            std::string gpuName;
+            uint16_t gpuNameLen = 0;
+            if (off + 2 <= rep.size() && readU16(rep.data(), rep.size(), off, gpuNameLen) && off + gpuNameLen <= rep.size()) {
+                gpuName.assign(reinterpret_cast<const char*>(rep.data() + off), gpuNameLen);
+                off += gpuNameLen;
+            }
 
             if (arch != myArch && workerSrc.empty()) continue;
 
@@ -1003,6 +1010,7 @@ public:
             node.arch = arch;
             node.cores = static_cast<int>(cores);
             node.hasGpu = (hasGpu != 0);
+            node.gpuName = gpuName;
             node.binSynced = false;
             found.push_back(std::move(node));
         }
@@ -1553,6 +1561,9 @@ public:
                 bool sameOs = (dash != std::string::npos && myDash != std::string::npos &&
                                r.arch.compare(0, dash, myArch, 0, myDash) == 0);
                 oss << "/" << (sameOs ? r.arch.substr(dash + 1) : r.arch);
+            }
+            if (!r.gpuName.empty()) {
+                oss << " [" << r.gpuName << "]";
             }
             first = false;
         }

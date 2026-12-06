@@ -3,7 +3,7 @@ import net from 'net';
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
-import { spawn } from 'child_process';
+import { spawn, execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
 const runtimeCppDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../runtime/cpp');
@@ -112,14 +112,55 @@ class WorkerHandle {
     }
 }
 
+function detectGpuInfo() {
+    let gpuName = '';
+    let hasGpu = false;
+    try {
+        if (process.platform === 'linux') {
+            const out = execSync("lspci 2>/dev/null | grep -iE 'vga|3d|display' | head -n 1", { encoding: 'utf8', timeout: 1500 }).trim();
+            if (out) {
+                const colonIdx = out.indexOf(': ');
+                let desc = colonIdx >= 0 ? out.slice(colonIdx + 2) : out;
+                // Extract concise bracketed model name if present, e.g. [GeForce GTX 960]
+                const m = desc.match(/\[([^\]]+)\]/);
+                gpuName = m ? m[1] : desc.replace(/\s*\(rev [^)]+\)\s*$/, '').trim();
+            }
+            let hasOpenClIcd = false;
+            try {
+                if (fs.existsSync('/etc/OpenCL/vendors')) {
+                    hasOpenClIcd = fs.readdirSync('/etc/OpenCL/vendors').some(f => f.endsWith('.icd'));
+                }
+            } catch (_) {}
+            hasGpu = fs.existsSync('/dev/dri/renderD128') && hasOpenClIcd;
+            if (gpuName && !hasOpenClIcd) {
+                gpuName = `${gpuName} (no OpenCL)`;
+            }
+        } else if (process.platform === 'darwin') {
+            hasGpu = true;
+            const out = execSync("system_profiler SPDisplaysDataType 2>/dev/null | grep -i 'Chipset Model' | head -n 1", { encoding: 'utf8', timeout: 2000 }).trim();
+            const colonIdx = out.indexOf(':');
+            gpuName = colonIdx >= 0 ? out.slice(colonIdx + 1).trim() : 'Apple Metal';
+        } else if (process.platform === 'win32') {
+            const out = execSync('wmic path win32_VideoController get name', { encoding: 'utf8', timeout: 2000 });
+            const lines = out.split(/\r?\n/).map(s => s.trim()).filter(s => s && s.toLowerCase() !== 'name');
+            if (lines.length > 0) {
+                gpuName = lines[0];
+                hasGpu = true;
+            }
+        }
+    } catch (_) {
+        hasGpu = (process.platform === 'linux' && fs.existsSync('/dev/dri/renderD128')) || process.platform === 'darwin';
+    }
+    return { hasGpu, gpuName: gpuName || (hasGpu ? 'GPU' : 'CPU only') };
+}
+
 export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
     const normArch = process.arch === 'x64'
         ? 'x86_64'
         : (process.arch === 'arm64' && process.platform === 'linux' ? 'aarch64' : process.arch);
     const arch = `${process.platform}-${normArch}`;
     const cores = Math.max(1, os.cpus().length || 1);
-    const hasGpu = (process.platform === 'linux' && fs.existsSync('/dev/dri/renderD128'))
-        || process.platform === 'darwin';
+    const { hasGpu, gpuName } = detectGpuInfo();
 
     const cacheDir = path.join(os.homedir(), '.cache', 'hzd');
     fs.mkdirSync(cacheDir, { recursive: true });
@@ -152,7 +193,8 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
         if (cmd === CMD_PING) {
             const nameBuf = Buffer.from(name, 'utf8');
             const archBuf = Buffer.from(arch, 'utf8');
-            const rep = Buffer.allocUnsafe(1 + 2 + nameBuf.length + 2 + archBuf.length + 4 + 1);
+            const gpuBuf = Buffer.from(gpuName, 'utf8');
+            const rep = Buffer.allocUnsafe(1 + 2 + nameBuf.length + 2 + archBuf.length + 4 + 1 + 2 + gpuBuf.length);
             let off = 0;
             rep.writeUInt8(1, off); off += 1;
             rep.writeUInt16LE(nameBuf.length, off); off += 2;
@@ -160,7 +202,9 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
             rep.writeUInt16LE(archBuf.length, off); off += 2;
             archBuf.copy(rep, off); off += archBuf.length;
             rep.writeUInt32LE(cores, off); off += 4;
-            rep.writeUInt8(hasGpu ? 1 : 0, off);
+            rep.writeUInt8(hasGpu ? 1 : 0, off); off += 1;
+            rep.writeUInt16LE(gpuBuf.length, off); off += 2;
+            gpuBuf.copy(rep, off);
             return rep;
         }
 
@@ -414,7 +458,7 @@ export function startNodeDaemon({ port = 43001, name = os.hostname() } = {}) {
     tcpServer.listen(port, '0.0.0.0', () => {
         const { ips } = getLanTargets();
         const ipHint = ips.length > 0 ? ips.join(', ') : '0.0.0.0';
-        console.log(`[hzd] Node "${name}" listening on tcp://${ipHint}:${port} (${arch}, ${cores} cores, discovery udp:${MULTICAST_PORT})`);
+        console.log(`[hzd] Node "${name}" listening on tcp://${ipHint}:${port} (${arch}, ${cores} cores, GPU: ${gpuName}, discovery udp:${MULTICAST_PORT})`);
     });
 
     const shutdown = () => {
