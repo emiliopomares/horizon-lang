@@ -4,41 +4,82 @@
 
 Horizon combines the familiarity of C-family syntax with built-in support for state machines, event channels, and automatic parallelism — making distributed and concurrent programming a natural part of the language, not a library afterthought.
 
-## Quick Start
+## Quick Start & System Dependencies
+
+Horizon compiles `.hz` programs to native C++20 binaries (`g++` / `clang++`) and loads optional GPU (`CUDA` / `Metal` / `OpenCL`) and audio (`PulseAudio`) backends dynamically at runtime.
 
 ### 🐧 Linux Setup
 
-```bash
-# Install dependencies and register global `hzc` / `hc` commands
-npm install
-npm link
-make setup
+1. **Install System Dependencies** (C++20 compiler, **X11 headers/libs** for GUI apps, optional **OpenCL** for `@gpu`, optional **PulseAudio** for audio):
 
-# Transpile and compile a Horizon program to a native binary
-hzc build tests/fixtures/sprite_test.hz -o build/sprite_test
-./build/sprite_test
-```
+   **Debian / Ubuntu / Mint / Pop!_OS:**
+   ```bash
+   # Core compiler + X11 GUI (fixes missing X11/Xlib.h or -lX11)
+   sudo apt update && sudo apt install -y build-essential g++ libx11-dev nodejs npm
+
+   # Optional: GPU compute (@gpu / @distributed @gpu via OpenCL)
+   sudo apt install -y ocl-icd-libopencl1 clinfo
+   # Plus your GPU vendor OpenCL ICD (pick the one matching your GPU):
+   #   NVIDIA: sudo apt install -y nvidia-opencl-icd   (usually included with NVIDIA proprietary driver)
+   #   Intel:  sudo apt install -y intel-opencl-icd
+   #   AMD:    sudo apt install -y mesa-opencl-icd
+
+   # Optional: Audio playback (AudioOut / synth demos)
+   sudo apt install -y libpulse0
+   ```
+
+   **Fedora / RHEL / Nobara:**
+   ```bash
+   sudo dnf install -y gcc-c++ libX11-devel nodejs npm ocl-icd clinfo pulseaudio-libs
+   ```
+
+   **Arch / Manjaro / EndeavourOS:**
+   ```bash
+   sudo pacman -S --needed base-devel libx11 nodejs npm ocl-icd clinfo libpulse
+   ```
+
+   > **Headless LAN Workers (`hzc node`):** X11 (`libx11-dev`) is **not** required on worker-only machines — remote `@distributed` kernels are compiled automatically with `-DHORIZON_NO_X11`.
+   > **Firewall:** If `ufw` or `firewalld` is enabled, allow inbound **TCP `43001`** and **UDP `42990`** for `@distributed` LAN clusters.
+
+2. **Install Horizon CLI & Build:**
+   ```bash
+   npm install
+   npm link
+   make setup
+
+   # Transpile and compile a Horizon program to a native binary
+   hzc build tests/fixtures/sprite_test.hz -o build/sprite_test
+   ./build/sprite_test
+   ```
 
 ### 🍎 macOS Setup
 
-To compile and run graphics/UI features (such as sprites and viewports) on macOS, you need **XQuartz**:
+1. **Install Prerequisites:**
+   - **Xcode Command Line Tools** (`clang++` C++20 compiler & Apple **Metal** GPU support):
+     ```bash
+     xcode-select --install
+     ```
+   - **Node.js** (v18+):
+     ```bash
+     brew install node
+     ```
+   - **XQuartz** (required for X11 GUI windows/sprites; not needed for headless `hzc node` workers):
+     ```bash
+     brew install --cask xquartz
+     ```
+     *(Log out of your macOS session and log back in after installing XQuartz so `/opt/X11` and `$DISPLAY` are registered.)*
+   - **GPU (`@gpu` / `@distributed @gpu`)**: Apple Silicon / macOS **Metal** works out of the box with zero extra packages.
 
-1. **Install XQuartz** via Homebrew:
-   ```bash
-   brew install --cask xquartz
-   ```
-   *(Be sure to log out of your macOS user session and log back in to register environment variables!)*
-
-2. **Bootstrap the project**:
+2. **Bootstrap the Project:**
    ```bash
    npm install
    npm link
    make setup
    ```
-   *This automatically configures Python, downloads the macOS Universal2 ONNX Runtime C++ SDK, and fetches the required ML models!*
+   *This automatically configures Python, downloads the macOS Universal2 ONNX Runtime C++ SDK, and fetches the required ML models.*
 
-3. **Compile & Run**:
-   Ensure XQuartz is launched, then compile and run your Horizon scripts:
+3. **Compile & Run:**
+   Ensure XQuartz is running, then build and execute:
    ```bash
    hzc build tests/fixtures/sprite_test.hz -o build/sprite_test
    ./build/sprite_test
@@ -46,11 +87,17 @@ To compile and run graphics/UI features (such as sprites and viewports) on macOS
 
 ### 🪟 Windows Setup
 
-1. **Prerequisites**:
-   - **Node.js** (v18+)
-   - **C++20 compiler (`g++`)**: install **MSYS2 / MinGW-w64** (`pacman -S mingw-w64-ucrt-x86_64-gcc`) and add `C:\msys64\ucrt64\bin` to your system `PATH` (verify with `g++ --version`).
+1. **Install Prerequisites:**
+   - **Node.js** (v18+): [nodejs.org](https://nodejs.org/)
+   - **C++20 compiler (`g++`)**: install [MSYS2](https://www.msys2.org/), open the **MSYS2 UCRT64** terminal, and run:
+     ```bash
+     pacman -S --needed mingw-w64-ucrt-x86_64-gcc
+     ```
+     Add `C:\msys64\ucrt64\bin` to your Windows System `PATH` and verify with `g++ --version`.
+   - **GPU (`@gpu` / `@distributed @gpu`)**: standard NVIDIA, AMD, and Intel Windows GPU drivers include `OpenCL.dll` (and `nvcuda.dll` on NVIDIA) automatically.
+   - **GUI Apps (X11)**: native Windows supports CLI apps and `@distributed` / `@distributed @gpu` worker nodes (`hzc node`). To build and display X11 GUI demos on Windows, run them inside **WSL2 (WSLg)** following the Linux Setup instructions above.
 
-2. **Install & register the `hzc` CLI**:
+2. **Install & Register the `hzc` CLI:**
    ```powershell
    npm install
    npm link
@@ -64,8 +111,8 @@ To compile and run graphics/UI features (such as sprites and viewports) on macOS
    > node src/index.js node --name WinPC
    > ```
 
-3. **Firewall (for `dfor` distributed worker)**:
-   - Allow inbound **TCP port `43001`** (and UDP `42990`) on Private networks when Windows Defender Firewall prompts for `node.exe`.
+3. **Firewall (for `@distributed` LAN worker):**
+   - Allow inbound **TCP port `43001`** (and **UDP `42990`**) on Private networks when Windows Defender Firewall prompts for `node.exe`.
 
 ## Hello, World
 

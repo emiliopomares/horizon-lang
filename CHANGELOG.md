@@ -32,8 +32,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Parallel non-blocking TCP `/24` LAN scan fallback + `~/.cache/hzd/known_peers.txt` persistence + `EINTR`-safe deadline polling.
   - Cross-architecture remote compilation (`CMD_PUT_SRC`) across `linux-x86_64`, `linux-aarch64`, `darwin-arm64` (Metal with `-lobjc`), and `win32-x86_64` (MinGW-w64 `-lws2_32`).
   - Remote GPU model and Linux OpenCL ICD detection reported in `CMD_PING`, daemon startup banner, and `Cluster.summary()`.
-- **Windows Setup Documentation** (`5b5d53b`):
-  - Added full Linux/macOS/Windows setup and `npm link` / PowerShell / MinGW-w64 instructions to `README.md`.
+- **Cross-OS Setup & Dependencies Documentation** (`5b5d53b`, `README.md`):
+  - Documented full system dependency installation across Linux (Debian/Ubuntu, Fedora, Arch: `g++`, `libx11-dev`, OpenCL ICDs, PulseAudio, firewall), macOS (Xcode CLT, XQuartz, Metal), and Windows (MSYS2/MinGW-w64, `npm link`, PowerShell, WSL2 for X11).
 
 ### Changed
 - **Breaking — Retired `pfor`, `dfor`, and `parallel for` keywords** (`5f8d8dc`):
