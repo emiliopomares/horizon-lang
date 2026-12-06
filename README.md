@@ -103,7 +103,7 @@ Horizon compiles `.hz` programs to native C++20 binaries (`g++` / `clang++`) and
      ```
      Add `C:\msys64\ucrt64\bin` to your Windows System `PATH` and verify with `g++ --version`.
    - **GPU (`@gpu` / `@distributed @gpu`)**: standard NVIDIA, AMD, and Intel Windows GPU drivers include `OpenCL.dll` (and `nvcuda.dll` on NVIDIA) automatically.
-   - **GUI Apps (X11)**: native Windows supports CLI apps and `@distributed` / `@distributed @gpu` worker nodes (`hzc node`). To build and display X11 GUI demos on Windows, run them inside **WSL2 (WSLg)** following the Linux Setup instructions above.
+   - **GUI Apps (Native Win32)**: Windows renders Horizon windows, `FrameBufferCanvas`, `Label`, keyboard, and mouse **natively via Win32 GDI** (`-lgdi32 -luser32`, bundled with MinGW-w64) — **no X11 or WSL2 required**.
 
 2. **Install & Register the `hzc` CLI:**
    ```powershell

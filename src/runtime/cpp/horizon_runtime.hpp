@@ -67,6 +67,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #include <conio.h>
 #endif
 
@@ -4328,6 +4329,208 @@ namespace Horizon {
                     }
                     XPutImage(display, x11_window, gc, ximage, 0, 0, 0, 0, currentW, currentH); XFlush(display);
                 });
+#elif defined(_WIN32) && !defined(HORIZON_NO_X11)
+                auto mapVkToKey = [](WPARAM vk) -> std::string {
+                    if (vk == VK_ESCAPE) return "Escape";
+                    if (vk == VK_SPACE) return "Space";
+                    if (vk == VK_RETURN) return "Return";
+                    if (vk == VK_TAB) return "Tab";
+                    if (vk == VK_BACK) return "BackSpace";
+                    if (vk == VK_LEFT) return "Left";
+                    if (vk == VK_RIGHT) return "Right";
+                    if (vk == VK_UP) return "Up";
+                    if (vk == VK_DOWN) return "Down";
+                    if (vk == VK_OEM_MINUS || vk == VK_SUBTRACT) return "minus";
+                    if (vk == VK_OEM_PLUS || vk == VK_ADD) return "equal";
+                    if (vk == VK_OEM_COMMA) return "comma";
+                    if (vk == VK_OEM_PERIOD) return "period";
+                    if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>('a' + (vk - 'A')));
+                    if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
+                    return "";
+                };
+                static auto win32Proc = [](HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) -> LRESULT {
+                    AppWindow* self = reinterpret_cast<AppWindow*>(GetWindowLongPtrA(hwnd, GWLP_USERDATA));
+                    if (msg == WM_CREATE) {
+                        auto* cs = reinterpret_cast<CREATESTRUCTA*>(lParam);
+                        SetWindowLongPtrA(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+                        return 0;
+                    }
+                    if (!self) return DefWindowProcA(hwnd, msg, wParam, lParam);
+                    if (msg == WM_CLOSE || msg == WM_DESTROY) {
+                        self->ui_active = false;
+                        self->kill();
+                        PostQuitMessage(0);
+                        return 0;
+                    }
+                    if (msg == WM_KEYDOWN || msg == WM_KEYUP) {
+                        bool down = (msg == WM_KEYDOWN);
+                        std::string k;
+                        if (wParam == VK_ESCAPE) k = "Escape";
+                        else if (wParam == VK_SPACE) k = "Space";
+                        else if (wParam == VK_RETURN) k = "Return";
+                        else if (wParam == VK_TAB) k = "Tab";
+                        else if (wParam == VK_BACK) k = "BackSpace";
+                        else if (wParam == VK_LEFT) k = "Left";
+                        else if (wParam == VK_RIGHT) k = "Right";
+                        else if (wParam == VK_UP) k = "Up";
+                        else if (wParam == VK_DOWN) k = "Down";
+                        else if (wParam == VK_OEM_MINUS || wParam == VK_SUBTRACT) k = "minus";
+                        else if (wParam == VK_OEM_PLUS || wParam == VK_ADD) k = "equal";
+                        else if (wParam == VK_OEM_COMMA) k = "comma";
+                        else if (wParam == VK_OEM_PERIOD) k = "period";
+                        else if (wParam >= 'A' && wParam <= 'Z') k = std::string(1, static_cast<char>('a' + (wParam - 'A')));
+                        else if (wParam >= '0' && wParam <= '9') k = std::string(1, static_cast<char>(wParam));
+                        if (!k.empty()) {
+                            {
+                                std::lock_guard<std::mutex> kl(self->keys_mtx);
+                                self->keys_down[k] = down;
+                            }
+                            self->onKey = KeyEvent{ k, down };
+                        }
+                        return 0;
+                    }
+                    if (msg == WM_LBUTTONDOWN) {
+                        int mx = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+                        int my = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+                        self->mouse_x.store(mx, std::memory_order_release);
+                        self->mouse_y.store(my, std::memory_order_release);
+                        self->mouse_down.store(true, std::memory_order_release);
+                        SetCapture(hwnd);
+                        std::lock_guard<std::mutex> rl(self->root_mtx);
+                        if (self->root) self->root->handleMousePress(mx, my);
+                        return 0;
+                    }
+                    if (msg == WM_MOUSEMOVE) {
+                        int mx = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+                        int my = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+                        self->mouse_x.store(mx, std::memory_order_release);
+                        self->mouse_y.store(my, std::memory_order_release);
+                        if (self->mouse_down.load(std::memory_order_acquire)) {
+                            std::lock_guard<std::mutex> rl(self->root_mtx);
+                            if (self->root) self->root->handleMouseDrag(mx, my);
+                        }
+                        return 0;
+                    }
+                    if (msg == WM_LBUTTONUP) {
+                        int mx = static_cast<int>(static_cast<short>(LOWORD(lParam)));
+                        int my = static_cast<int>(static_cast<short>(HIWORD(lParam)));
+                        self->mouse_x.store(mx, std::memory_order_release);
+                        self->mouse_y.store(my, std::memory_order_release);
+                        self->mouse_down.store(false, std::memory_order_release);
+                        ReleaseCapture();
+                        std::lock_guard<std::mutex> rl(self->root_mtx);
+                        if (self->root) self->root->handleMouseRelease(mx, my);
+                        return 0;
+                    }
+                    if (msg == WM_MOUSEWHEEL) {
+                        int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                        if (delta > 0) self->mouse_wheel.fetch_add(1, std::memory_order_acq_rel);
+                        else if (delta < 0) self->mouse_wheel.fetch_sub(1, std::memory_order_acq_rel);
+                        return 0;
+                    }
+                    return DefWindowProcA(hwnd, msg, wParam, lParam);
+                };
+                (void)mapVkToKey;
+                ui_thread = std::thread([this, title]() {
+                    HINSTANCE hInst = GetModuleHandleA(nullptr);
+                    static std::once_flag regOnce;
+                    std::call_once(regOnce, [hInst]() {
+                        WNDCLASSA wc{};
+                        wc.style = CS_HREDRAW | CS_VREDRAW;
+                        wc.lpfnWndProc = +win32Proc;
+                        wc.hInstance = hInst;
+                        wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
+                        wc.lpszClassName = "HorizonWin32Window";
+                        RegisterClassA(&wc);
+                    });
+
+                    RECT rc = { 0, 0, 800, 600 };
+                    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+                    HWND hwnd = CreateWindowExA(
+                        0, "HorizonWin32Window", title.c_str(),
+                        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                        CW_USEDEFAULT, CW_USEDEFAULT,
+                        rc.right - rc.left, rc.bottom - rc.top,
+                        nullptr, nullptr, hInst, this
+                    );
+                    if (!hwnd) return;
+                    ShowWindow(hwnd, SW_SHOW);
+                    UpdateWindow(hwnd);
+
+                    HDC memDC = nullptr;
+                    HBITMAP memBmp = nullptr;
+                    int backW = 0, backH = 0;
+
+                    auto next_frame = std::chrono::steady_clock::now();
+                    auto last_tick = next_frame;
+                    while (ui_active && !Horizon::System::g_sigint_received.load(std::memory_order_acquire)) {
+                        next_frame += std::chrono::milliseconds(16);
+                        MSG msg;
+                        while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                            if (msg.message == WM_QUIT) {
+                                ui_active = false;
+                                break;
+                            }
+                            TranslateMessage(&msg);
+                            DispatchMessageA(&msg);
+                        }
+                        if (!ui_active) break;
+
+                        if (titleDirty.exchange(false, std::memory_order_acq_rel)) {
+                            std::string t;
+                            {
+                                std::lock_guard<std::mutex> lock(gpuHookMtx);
+                                t = pendingTitle;
+                            }
+                            SetWindowTextA(hwnd, t.c_str());
+                        }
+
+                        RECT crect{};
+                        GetClientRect(hwnd, &crect);
+                        int w = std::max(1, static_cast<int>(crect.right - crect.left));
+                        int h = std::max(1, static_cast<int>(crect.bottom - crect.top));
+
+                        HDC wndDC = GetDC(hwnd);
+                        if (wndDC) {
+                            if (!memDC || backW != w || backH != h) {
+                                if (memBmp) DeleteObject(memBmp);
+                                if (memDC) DeleteDC(memDC);
+                                memDC = CreateCompatibleDC(wndDC);
+                                memBmp = CreateCompatibleBitmap(wndDC, w, h);
+                                SelectObject(memDC, memBmp);
+                                backW = w; backH = h;
+                            }
+                            unsigned long bg = custom_bg ? bg_color : 0xFFFFFFul;
+                            COLORREF bgCol = RGB((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF);
+                            HBRUSH bgBrush = CreateSolidBrush(bgCol);
+                            RECT fillRc = { 0, 0, w, h };
+                            FillRect(memDC, &fillRc, bgBrush);
+                            DeleteObject(bgBrush);
+
+                            {
+                                std::lock_guard<std::mutex> rl(root_mtx);
+                                if (root) {
+                                    root->drawLayout(nullptr, 0, reinterpret_cast<GC>(memDC), 0, 0, w, h);
+                                }
+                            }
+                            BitBlt(wndDC, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
+                            ReleaseDC(hwnd, wndDC);
+                        }
+
+                        auto now_tick = std::chrono::steady_clock::now();
+                        float dt = std::chrono::duration<float>(now_tick - last_tick).count();
+                        last_tick = now_tick;
+                        if (frameManager) frameManager->tick(dt);
+
+                        auto now = std::chrono::steady_clock::now();
+                        if (next_frame < now) next_frame = now;
+                        std::this_thread::sleep_until(next_frame);
+                    }
+
+                    if (memBmp) DeleteObject(memBmp);
+                    if (memDC) DeleteDC(memDC);
+                    DestroyWindow(hwnd);
+                });
 #else
                 (void)title;
                 static std::once_flag uiNoticeOnce;
@@ -4805,6 +5008,88 @@ namespace Horizon {
                         }
                     }
                 }
+#elif defined(_WIN32) && !defined(HORIZON_NO_X11)
+                (void)d; (void)win;
+                HDC hdc = reinterpret_cast<HDC>(gc);
+                if (!hdc || targetW <= 0 || targetH <= 0) return;
+                std::lock_guard<std::mutex> lock(mtx);
+
+                auto parseWinColor = [](const std::string& hex) -> COLORREF {
+                    unsigned long rgb = 0x0f141cul;
+                    if (hex.size() == 7 && hex[0] == '#') {
+                        try { rgb = std::stoul(hex.substr(1), nullptr, 16); } catch (...) {}
+                    }
+                    return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+                };
+
+                if (hasPixelBuffer.load(std::memory_order_relaxed) && !pixels.empty()) {
+                    BITMAPINFO bmi{};
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = this->width;
+                    bmi.bmiHeader.biHeight = -this->height; // top-down
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+                    SetStretchBltMode(hdc, COLORONCOLOR);
+                    StretchDIBits(hdc, x, y, targetW, targetH, 0, 0, this->width, this->height,
+                                  pixels.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                } else {
+                    HBRUSH bgBrush = CreateSolidBrush(parseWinColor(clearColor));
+                    RECT rc = { x, y, x + targetW, y + targetH };
+                    FillRect(hdc, &rc, bgBrush);
+                    DeleteObject(bgBrush);
+                }
+
+                float scaleX = static_cast<float>(targetW) / static_cast<float>(std::max(1, this->width));
+                float scaleY = static_cast<float>(targetH) / static_cast<float>(std::max(1, this->height));
+                for (const auto& cmd : commands) {
+                    COLORREF col = parseWinColor(cmd.color);
+                    if (cmd.type == "line") {
+                        int penW = std::max(1, static_cast<int>(std::round(cmd.thickness)));
+                        HPEN pen = CreatePen(PS_SOLID, penW, col);
+                        HGDIOBJ oldPen = SelectObject(hdc, pen);
+                        MoveToEx(hdc, x + static_cast<int>(cmd.x1 * scaleX), y + static_cast<int>(cmd.y1 * scaleY), nullptr);
+                        LineTo(hdc, x + static_cast<int>(cmd.x2 * scaleX), y + static_cast<int>(cmd.y2 * scaleY));
+                        SelectObject(hdc, oldPen);
+                        DeleteObject(pen);
+                    } else if (cmd.type == "circle") {
+                        int cx = x + static_cast<int>(cmd.cx * scaleX);
+                        int cy = y + static_cast<int>(cmd.cy * scaleY);
+                        int r = static_cast<int>(cmd.r * (scaleX + scaleY) * 0.5f);
+                        HPEN pen = CreatePen(PS_SOLID, 1, col);
+                        HBRUSH brush = cmd.fill ? CreateSolidBrush(col) : static_cast<HBRUSH>(GetStockObject(NULL_BRUSH));
+                        HGDIOBJ oldPen = SelectObject(hdc, pen);
+                        HGDIOBJ oldBrush = SelectObject(hdc, brush);
+                        Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
+                        SelectObject(hdc, oldPen);
+                        SelectObject(hdc, oldBrush);
+                        DeleteObject(pen);
+                        if (cmd.fill) DeleteObject(brush);
+                    } else if (cmd.type == "rect") {
+                        int rx = x + static_cast<int>(cmd.x * scaleX);
+                        int ry = y + static_cast<int>(cmd.y * scaleY);
+                        int rw = std::max(0, static_cast<int>(cmd.w * scaleX));
+                        int rh = std::max(0, static_cast<int>(cmd.h * scaleY));
+                        if (rw > 0 && rh > 0) {
+                            if (cmd.fill) {
+                                HBRUSH brush = CreateSolidBrush(col);
+                                RECT rc = { rx, ry, rx + rw, ry + rh };
+                                FillRect(hdc, &rc, brush);
+                                DeleteObject(brush);
+                            } else {
+                                HPEN pen = CreatePen(PS_SOLID, 1, col);
+                                HGDIOBJ oldPen = SelectObject(hdc, pen);
+                                HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                                Rectangle(hdc, rx, ry, rx + rw, ry + rh);
+                                SelectObject(hdc, oldPen);
+                                SelectObject(hdc, oldBrush);
+                                DeleteObject(pen);
+                            }
+                        }
+                    } else if (cmd.type == "pixel") {
+                        SetPixel(hdc, x + static_cast<int>(cmd.x * scaleX), y + static_cast<int>(cmd.y * scaleY), col);
+                    }
+                }
 #else
                 (void)d; (void)win; (void)gc; (void)x; (void)y; (void)targetW; (void)targetH;
 #endif
@@ -5212,6 +5497,27 @@ namespace Horizon {
                 }
                 XSetForeground(d, gc, fgColor);
                 XDrawString(d, w, gc, rx, ry, text.c_str(), static_cast<int>(text.size()));
+#elif defined(_WIN32) && !defined(HORIZON_NO_X11)
+                (void)d; (void)w; (void)width; (void)height;
+                HDC hdc = reinterpret_cast<HDC>(gc);
+                if (!hdc) return;
+                std::lock_guard<std::mutex> lock(mtx);
+                if (text.empty()) return;
+                int rx = x + posX;
+                int ry = y + posY - 14;
+                if (drawBg) {
+                    int padX = 8;
+                    int boxW = static_cast<int>(text.size()) * 7 + padX * 2;
+                    int boxH = 22;
+                    COLORREF bgCol = RGB((bgColor >> 16) & 0xFF, (bgColor >> 8) & 0xFF, bgColor & 0xFF);
+                    HBRUSH bgBrush = CreateSolidBrush(bgCol);
+                    RECT rc = { rx - padX, ry - 2, rx - padX + boxW, ry - 2 + boxH };
+                    FillRect(hdc, &rc, bgBrush);
+                    DeleteObject(bgBrush);
+                }
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, RGB((fgColor >> 16) & 0xFF, (fgColor >> 8) & 0xFF, fgColor & 0xFF));
+                TextOutA(hdc, rx, ry, text.c_str(), static_cast<int>(text.size()));
 #else
                 (void)d; (void)w; (void)gc; (void)x; (void)y; (void)width; (void)height;
 #endif

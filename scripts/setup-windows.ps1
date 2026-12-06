@@ -84,5 +84,6 @@ if (Get-Command g++ -ErrorAction SilentlyContinue) {
     Write-Host "    g++:  $((g++ --version | Select-Object -First 1))"
 }
 Write-Host ""
-Write-Host "Done! Open a new terminal and run: hzc node --port 43001 --name WinPC" -ForegroundColor Cyan
-Write-Host "(For X11 GUI demos on Windows, run inside WSL2 using ./scripts/setup-linux.sh)"
+Write-Host "Done! Open a new terminal and run:" -ForegroundColor Cyan
+Write-Host "  hzc build examples/pathtracer_dfor.hz -o build/pathtracer_dfor.exe && .\build\pathtracer_dfor.exe"
+Write-Host "  hzc node --port 43001 --name WinPC"

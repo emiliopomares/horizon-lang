@@ -474,7 +474,7 @@ function getPlatformCompileFlags(cppCode = '') {
         }
     } else if (isWin) {
         platformFlags = '';
-        platformLibs = '-lws2_32 -lpthread';
+        platformLibs = '-lgdi32 -luser32 -lws2_32 -lpthread';
     }
     return { platformFlags, platformLibs };
 }
