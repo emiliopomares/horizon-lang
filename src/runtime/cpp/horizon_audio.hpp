@@ -2,17 +2,21 @@
 
 #include "horizon_runtime.hpp"
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include <dlfcn.h>
 #endif
 
 #include <cstdint>
+#include <cstring>
 #include <cmath>
 #include <algorithm>
 #include <mutex>
+#include <condition_variable>
 #include <atomic>
 #include <vector>
 #include <string>
+#include <chrono>
+#include <thread>
 
 namespace Horizon {
     namespace Sound {
@@ -81,6 +85,130 @@ namespace Horizon {
                     return api;
                 }
             };
+
+#ifdef __APPLE__
+            // Minimal CoreAudio AudioQueue C ABI (loaded via dlopen — zero -framework link flags!)
+            struct AudioStreamBasicDescription {
+                double mSampleRate;
+                uint32_t mFormatID;
+                uint32_t mFormatFlags;
+                uint32_t mBytesPerPacket;
+                uint32_t mFramesPerPacket;
+                uint32_t mBytesPerFrame;
+                uint32_t mChannelsPerFrame;
+                uint32_t mBitsPerChannel;
+                uint32_t mReserved;
+            };
+
+            struct AudioQueueBuffer {
+                const uint32_t mAudioDataBytesCapacity;
+                void* const mAudioData;
+                uint32_t mAudioDataByteSize;
+                void* mUserData;
+                const uint32_t mPacketDescriptionCapacity;
+                void* const mPacketDescriptions;
+                uint32_t mPacketDescriptionCount;
+            };
+
+            using AudioQueueRef = void*;
+            using AudioQueueBufferRef = AudioQueueBuffer*;
+            using AudioQueueOutputCallback = void (*)(void* inUserData, AudioQueueRef inAQ, AudioQueueBufferRef inBuffer);
+
+            struct CoreAudioApi {
+                using FnNewOutput = int32_t (*)(const AudioStreamBasicDescription*, AudioQueueOutputCallback, void*, void*, void*, uint32_t, AudioQueueRef*);
+                using FnAllocBuf = int32_t (*)(AudioQueueRef, uint32_t, AudioQueueBufferRef*);
+                using FnEnqueueBuf = int32_t (*)(AudioQueueRef, AudioQueueBufferRef, uint32_t, const void*);
+                using FnStart = int32_t (*)(AudioQueueRef, const void*);
+                using FnStop = int32_t (*)(AudioQueueRef, uint8_t);
+                using FnDispose = int32_t (*)(AudioQueueRef, uint8_t);
+
+                void* handle = nullptr;
+                FnNewOutput newOutput = nullptr;
+                FnAllocBuf allocBuf = nullptr;
+                FnEnqueueBuf enqueueBuf = nullptr;
+                FnStart start = nullptr;
+                FnStop stop = nullptr;
+                FnDispose dispose = nullptr;
+                bool valid = false;
+
+                CoreAudioApi() {
+                    handle = ::dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
+                    if (!handle) return;
+                    newOutput = reinterpret_cast<FnNewOutput>(::dlsym(handle, "AudioQueueNewOutput"));
+                    allocBuf = reinterpret_cast<FnAllocBuf>(::dlsym(handle, "AudioQueueAllocateBuffer"));
+                    enqueueBuf = reinterpret_cast<FnEnqueueBuf>(::dlsym(handle, "AudioQueueEnqueueBuffer"));
+                    start = reinterpret_cast<FnStart>(::dlsym(handle, "AudioQueueStart"));
+                    stop = reinterpret_cast<FnStop>(::dlsym(handle, "AudioQueueStop"));
+                    dispose = reinterpret_cast<FnDispose>(::dlsym(handle, "AudioQueueDispose"));
+                    valid = (newOutput && allocBuf && enqueueBuf && start && stop && dispose);
+                }
+
+                static const CoreAudioApi& get() {
+                    static CoreAudioApi api;
+                    return api;
+                }
+            };
+#endif
+
+#ifdef _WIN32
+            // Minimal WinMM waveOut C ABI (loaded via LoadLibraryA("winmm.dll") — zero -lwinmm link flag!)
+            struct HzWaveFormatEx {
+                uint16_t wFormatTag;
+                uint16_t nChannels;
+                uint32_t nSamplesPerSec;
+                uint32_t nAvgBytesPerSec;
+                uint16_t nBlockAlign;
+                uint16_t wBitsPerSample;
+                uint16_t cbSize;
+            };
+
+            struct HzWaveHdr {
+                char* lpData;
+                uint32_t dwBufferLength;
+                uint32_t dwBytesRecorded;
+                uintptr_t dwUser;
+                uint32_t dwFlags;
+                uint32_t dwLoops;
+                HzWaveHdr* lpNext;
+                uintptr_t reserved;
+            };
+
+            struct WinMMApi {
+                using FnOpen = uint32_t (__stdcall *)(void**, uint32_t, const HzWaveFormatEx*, uintptr_t, uintptr_t, uint32_t);
+                using FnPrepare = uint32_t (__stdcall *)(void*, HzWaveHdr*, uint32_t);
+                using FnUnprepare = uint32_t (__stdcall *)(void*, HzWaveHdr*, uint32_t);
+                using FnWrite = uint32_t (__stdcall *)(void*, HzWaveHdr*, uint32_t);
+                using FnReset = uint32_t (__stdcall *)(void*);
+                using FnClose = uint32_t (__stdcall *)(void*);
+
+                HMODULE handle = nullptr;
+                FnOpen waveOutOpen = nullptr;
+                FnPrepare waveOutPrepareHeader = nullptr;
+                FnUnprepare waveOutUnprepareHeader = nullptr;
+                FnWrite waveOutWrite = nullptr;
+                FnReset waveOutReset = nullptr;
+                FnClose waveOutClose = nullptr;
+                bool valid = false;
+
+                WinMMApi() {
+                    handle = LoadLibraryA("winmm.dll");
+                    if (!handle) return;
+                    waveOutOpen = reinterpret_cast<FnOpen>(GetProcAddress(handle, "waveOutOpen"));
+                    waveOutPrepareHeader = reinterpret_cast<FnPrepare>(GetProcAddress(handle, "waveOutPrepareHeader"));
+                    waveOutUnprepareHeader = reinterpret_cast<FnUnprepare>(GetProcAddress(handle, "waveOutUnprepareHeader"));
+                    waveOutWrite = reinterpret_cast<FnWrite>(GetProcAddress(handle, "waveOutWrite"));
+                    waveOutReset = reinterpret_cast<FnReset>(GetProcAddress(handle, "waveOutReset"));
+                    waveOutClose = reinterpret_cast<FnClose>(GetProcAddress(handle, "waveOutClose"));
+                    valid = (waveOutOpen && waveOutPrepareHeader && waveOutUnprepareHeader &&
+                             waveOutWrite && waveOutReset && waveOutClose);
+                }
+
+                static const WinMMApi& get() {
+                    static WinMMApi api;
+                    return api;
+                }
+            };
+#endif
         } // namespace detail
 
         class VirtualAudioOut : public Horizon::System::Distributed::BaseUnit {
@@ -122,6 +250,7 @@ namespace Horizon {
                     return;
                 }
 
+#ifdef __linux__
                 const auto& api = detail::PulseApi::get();
                 if (!api.valid) {
                     opened.store(false, std::memory_order_release);
@@ -155,6 +284,73 @@ namespace Horizon {
                     &err
                 );
                 opened.store(paHandle != nullptr, std::memory_order_release);
+
+#elif defined(__APPLE__)
+                const auto& api = detail::CoreAudioApi::get();
+                if (!api.valid) {
+                    opened.store(false, std::memory_order_release);
+                    return;
+                }
+                detail::AudioStreamBasicDescription fmt{};
+                fmt.mSampleRate = static_cast<double>(rate);
+                fmt.mFormatID = 0x6C70636Du; // 'lpcm'
+                fmt.mFormatFlags = 1u | 4u;  // kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked
+                fmt.mBytesPerPacket = static_cast<uint32_t>(ch * sizeof(float));
+                fmt.mFramesPerPacket = 1;
+                fmt.mBytesPerFrame = static_cast<uint32_t>(ch * sizeof(float));
+                fmt.mChannelsPerFrame = static_cast<uint32_t>(ch);
+                fmt.mBitsPerChannel = 32;
+                fmt.mReserved = 0;
+
+                if (api.newOutput(&fmt, &AudioOut::macAudioCallback, this, nullptr, nullptr, 0, &macQueue) != 0 || !macQueue) {
+                    macQueue = nullptr;
+                    opened.store(false, std::memory_order_release);
+                    return;
+                }
+                const uint32_t bufCap = static_cast<uint32_t>(std::max<int32_t>(bufFrames, 2048) * ch * static_cast<int32_t>(sizeof(float)));
+                macFreeBufs.reserve(4);
+                for (int i = 0; i < 4; ++i) {
+                    detail::AudioQueueBufferRef b = nullptr;
+                    if (api.allocBuf(macQueue, bufCap, &b) == 0 && b) {
+                        macAllBufs.push_back(b);
+                        macFreeBufs.push_back(b);
+                    }
+                }
+                if (macFreeBufs.empty() || api.start(macQueue, nullptr) != 0) {
+                    api.dispose(macQueue, 1);
+                    macQueue = nullptr;
+                    macFreeBufs.clear();
+                    macAllBufs.clear();
+                    opened.store(false, std::memory_order_release);
+                    return;
+                }
+                opened.store(true, std::memory_order_release);
+
+#elif defined(_WIN32)
+                const auto& api = detail::WinMMApi::get();
+                if (!api.valid) {
+                    opened.store(false, std::memory_order_release);
+                    return;
+                }
+                detail::HzWaveFormatEx wfx{};
+                wfx.wFormatTag = 1; // WAVE_FORMAT_PCM
+                wfx.nChannels = static_cast<uint16_t>(ch);
+                wfx.nSamplesPerSec = static_cast<uint32_t>(rate);
+                wfx.wBitsPerSample = 16;
+                wfx.nBlockAlign = static_cast<uint16_t>(ch * 2);
+                wfx.nAvgBytesPerSec = static_cast<uint32_t>(rate) * wfx.nBlockAlign;
+                wfx.cbSize = 0;
+
+                if (api.waveOutOpen(&winWaveOut, 0xFFFFFFFFu /* WAVE_MAPPER */, &wfx, 0, 0, 0) != 0 || !winWaveOut) {
+                    winWaveOut = nullptr;
+                    opened.store(false, std::memory_order_release);
+                    return;
+                }
+                winSlots.resize(4);
+                opened.store(true, std::memory_order_release);
+#else
+                opened.store(false, std::memory_order_release);
+#endif
             }
 
             ~AudioOut() override {
@@ -190,14 +386,6 @@ namespace Horizon {
                     sink->pushSamples(samples);
                     return true;
                 }
-                if (!paHandle) {
-                    return false;
-                }
-
-                const auto& api = detail::PulseApi::get();
-                if (!api.pa_simple_write) {
-                    return false;
-                }
 
                 safeBuf.resize(samples.size());
                 for (size_t i = 0; i < samples.size(); ++i) {
@@ -210,6 +398,10 @@ namespace Horizon {
                     safeBuf[i] = s;
                 }
 
+#ifdef __linux__
+                if (!paHandle) return false;
+                const auto& api = detail::PulseApi::get();
+                if (!api.pa_simple_write) return false;
                 int err = 0;
                 int res = api.pa_simple_write(
                     paHandle,
@@ -218,12 +410,74 @@ namespace Horizon {
                     &err
                 );
                 return res >= 0;
+
+#elif defined(__APPLE__)
+                if (!macQueue) return false;
+                const auto& api = detail::CoreAudioApi::get();
+                detail::AudioQueueBufferRef buf = nullptr;
+                {
+                    std::unique_lock<std::mutex> ml(macBufMtx);
+                    macBufCv.wait_for(ml, std::chrono::milliseconds(120), [&]() {
+                        return !macFreeBufs.empty() || !opened.load(std::memory_order_acquire);
+                    });
+                    if (macFreeBufs.empty() || !opened.load(std::memory_order_acquire)) return false;
+                    buf = macFreeBufs.back();
+                    macFreeBufs.pop_back();
+                }
+                uint32_t copyBytes = static_cast<uint32_t>(std::min<size_t>(
+                    safeBuf.size() * sizeof(float),
+                    static_cast<size_t>(buf->mAudioDataBytesCapacity)
+                ));
+                std::memcpy(buf->mAudioData, safeBuf.data(), copyBytes);
+                buf->mAudioDataByteSize = copyBytes;
+                return api.enqueueBuf(macQueue, buf, 0, nullptr) == 0;
+
+#elif defined(_WIN32)
+                if (!winWaveOut || winSlots.empty()) return false;
+                const auto& api = detail::WinMMApi::get();
+                WinSlot& slot = winSlots[winSlotIdx];
+                winSlotIdx = (winSlotIdx + 1) % winSlots.size();
+
+                // Wait for previous playback in this ring slot to finish (WHDR_DONE = 0x01)
+                if (slot.inUse) {
+                    int spins = 0;
+                    while ((slot.hdr.dwFlags & 0x00000001u) == 0 && opened.load(std::memory_order_acquire) && spins < 200) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        spins++;
+                    }
+                    api.waveOutUnprepareHeader(winWaveOut, &slot.hdr, sizeof(detail::HzWaveHdr));
+                    slot.inUse = false;
+                }
+
+                slot.pcm.resize(safeBuf.size());
+                for (size_t i = 0; i < safeBuf.size(); ++i) {
+                    slot.pcm[i] = static_cast<int16_t>(safeBuf[i] * 32767.0f);
+                }
+                std::memset(&slot.hdr, 0, sizeof(detail::HzWaveHdr));
+                slot.hdr.lpData = reinterpret_cast<char*>(slot.pcm.data());
+                slot.hdr.dwBufferLength = static_cast<uint32_t>(slot.pcm.size() * sizeof(int16_t));
+                if (api.waveOutPrepareHeader(winWaveOut, &slot.hdr, sizeof(detail::HzWaveHdr)) != 0) {
+                    return false;
+                }
+                if (api.waveOutWrite(winWaveOut, &slot.hdr, sizeof(detail::HzWaveHdr)) != 0) {
+                    api.waveOutUnprepareHeader(winWaveOut, &slot.hdr, sizeof(detail::HzWaveHdr));
+                    return false;
+                }
+                slot.inUse = true;
+                return true;
+#else
+                return false;
+#endif
             }
 
             void close() {
                 opened.exchange(false, std::memory_order_acq_rel);
+#ifdef __APPLE__
+                macBufCv.notify_all();
+#endif
                 std::lock_guard<std::mutex> lock(ioMtx);
                 virtualSink = nullptr;
+#ifdef __linux__
                 if (paHandle) {
                     const auto& api = detail::PulseApi::get();
                     if (api.pa_simple_free) {
@@ -231,6 +485,30 @@ namespace Horizon {
                     }
                     paHandle = nullptr;
                 }
+#elif defined(__APPLE__)
+                if (macQueue) {
+                    const auto& api = detail::CoreAudioApi::get();
+                    api.stop(macQueue, 1);
+                    api.dispose(macQueue, 1);
+                    macQueue = nullptr;
+                    std::lock_guard<std::mutex> ml(macBufMtx);
+                    macFreeBufs.clear();
+                    macAllBufs.clear();
+                }
+#elif defined(_WIN32)
+                if (winWaveOut) {
+                    const auto& api = detail::WinMMApi::get();
+                    api.waveOutReset(winWaveOut);
+                    for (auto& slot : winSlots) {
+                        if (slot.inUse) {
+                            api.waveOutUnprepareHeader(winWaveOut, &slot.hdr, sizeof(detail::HzWaveHdr));
+                            slot.inUse = false;
+                        }
+                    }
+                    api.waveOutClose(winWaveOut);
+                    winWaveOut = nullptr;
+                }
+#endif
             }
 
             void wait() {}
@@ -243,6 +521,32 @@ namespace Horizon {
             void dispatchNotify(const std::string&, const std::string&) override {}
 
         private:
+#ifdef __APPLE__
+            static void macAudioCallback(void* userData, detail::AudioQueueRef, detail::AudioQueueBufferRef buf) {
+                auto* self = static_cast<AudioOut*>(userData);
+                if (!self || !buf) return;
+                {
+                    std::lock_guard<std::mutex> ml(self->macBufMtx);
+                    self->macFreeBufs.push_back(buf);
+                }
+                self->macBufCv.notify_one();
+            }
+            detail::AudioQueueRef macQueue = nullptr;
+            std::mutex macBufMtx;
+            std::condition_variable macBufCv;
+            std::vector<detail::AudioQueueBufferRef> macAllBufs;
+            std::vector<detail::AudioQueueBufferRef> macFreeBufs;
+#endif
+#ifdef _WIN32
+            struct WinSlot {
+                detail::HzWaveHdr hdr{};
+                std::vector<int16_t> pcm;
+                bool inUse = false;
+            };
+            void* winWaveOut = nullptr;
+            std::vector<WinSlot> winSlots;
+            size_t winSlotIdx = 0;
+#endif
             VirtualAudioOut* virtualSink = nullptr;
             int32_t rate = 44100;
             int32_t ch = 1;

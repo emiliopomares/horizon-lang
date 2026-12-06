@@ -32,7 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Parallel non-blocking TCP `/24` LAN scan fallback + `~/.cache/hzd/known_peers.txt` persistence + `EINTR`-safe deadline polling.
   - Cross-architecture remote compilation (`CMD_PUT_SRC`) across `linux-x86_64`, `linux-aarch64`, `darwin-arm64` (Metal with `-lobjc`), and `win32-x86_64` (MinGW-w64 `-lws2_32`).
   - Remote GPU model and Linux OpenCL ICD detection reported in `CMD_PING`, daemon startup banner, and `Cluster.summary()`.
-- **Native Windows GUI Backend (Win32 GDI, Zero X11)** (`horizon_runtime.hpp`, `src/index.js`):
+- **Native Cross-Platform Audio (`AudioOut`)** (`horizon_audio.hpp`):
+  - Added zero-link-dependency native audio playback backends for **macOS** (`AudioToolbox.framework` `AudioQueue` via `dlopen`) and **Windows** (`winmm.dll` `waveOut` via `LoadLibraryA`), alongside existing Linux PulseAudio (`libpulse-simple.so.0`).
+- **Native Windows GUI Backend (Win32 GDI, Zero X11)** (`c7b6e35`, `horizon_runtime.hpp`, `src/index.js`):
   - Implemented native Win32 windowing (`RegisterClassA`, `CreateWindowExA`, double-buffered `BitBlt`), `FrameBufferCanvas` (`StretchDIBits` + GDI lines/circles/rects), `Label` (`TextOutA`), keyboard, mouse drag, and scroll wheel support using built-in `-lgdi32 -luser32` (no X11 or WSL2 needed on Windows).
 - **Cross-OS Setup Scripts & Dependencies Documentation** (`5b5d53b`, `c3bf8d7`, `e6472e5`, `scripts/`):
   - Added automated setup scripts for every OS: `scripts/setup-linux.sh` (auto-detects `apt`/`dnf`/`pacman`/`zypper` + GPU vendor OpenCL ICD + `--headless`), `scripts/setup-macos.sh` (Xcode CLT, Node.js, XQuartz, `--headless`), and `scripts/setup-windows.ps1` (Node.js, MSYS2/MinGW-w64 `g++`, ExecutionPolicy, `npm link`, firewall rules).
