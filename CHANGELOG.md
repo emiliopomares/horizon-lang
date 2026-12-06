@@ -1,0 +1,46 @@
+# Changelog
+
+All notable changes to the **Horizon** language compiler (`hzc`), C++/WASM runtimes, standard library, and example demos are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+---
+
+## [Unreleased]
+
+### Added
+- **Composable Execution Decorators (`@parallel`, `@gpu`, `@distributed`)** (`5f8d8dc`):
+  - Unified loop parallelism under composable decorators on standard `for` (stackable or single-line, e.g. `@distributed @gpu for ...`):
+    - `@parallel`, `@parallel(cores = 0.5)` (fraction in `(0.0, 1.0]`), `@parallel(cores = 4)` / `@parallel(cores = -1)` (exact/reserved thread count without OS pinning), and explicit core affinity `@parallel[0:4]` / `@parallel[::2]`.
+    - `@gpu`, `@gpu(cores = 0.5)` / `@gpu(cores = 4)` (portable OpenCL / CUDA / Metal grid-stride CU occupancy control with automatic CPU fallback).
+    - `@distributed`, `@distributed(chunk = N)`, and `@distributed @gpu` (heterogeneous multi-GPU LAN execution).
+  - **Automatic 2D GPU Loop Collapse**: nested `@gpu for y { @gpu for x { ... } }` and `@distributed @gpu for y { @gpu for x { ... } }` automatically collapse into a single 2D GPU dispatch.
+  - **Strict Compile-Time Diagnostics**: explicit core affinity `[...]` in `@gpu` scope (`@gpu[0:4]` or `@gpu @parallel[0:4]`) emits a `HorizonSemanticError`, guiding users to `@gpu(cores = ...)`.
+- **Standard Library — `Horizon.Input.Mapper`** (`2b6c167`, `47e632a`):
+  - Pure Horizon module (`lib/Horizon/Input/Mapper.hz`) decoupling logical actions & analog axes from physical Keyboard and Gamepad inputs, with built-in edge detection (`justPressed`, `justReleased`), analog deadzone, and auto-generated help bars (`describeAction()`, `summary()`).
+  - Migrated `examples/pathtracer_dfor.hz`, `examples/ea_spin_glass_pt.hz`, and `examples/yoi_dubstep_synth.hz` to dual Keyboard + Gamepad input via `InputMapper`.
+- **Window Mouse & Scroll API** (`eec6cad`):
+  - Added `win.mouseX()`, `win.mouseY()`, `win.isMouseDown()`, and `win.consumeWheelDelta()` to `Horizon.UI.Window` (`AppWindow` in `horizon_runtime.hpp`).
+- **3D Edwards-Anderson ($\pm J$) Spin Glass Parallel Tempering Testbench** (`0316f00`, `eec6cad`, `7ab58a4`, `f047d0a`):
+  - `examples/ea_spin_glass_pt.hz`: $8 \times 8 \times 8$ ($N = 512$ spins), $R = 20$ geometric temperatures $T \in [0.45, 2.35]$ crossing $T_c \approx 1.102$, running on `@distributed @gpu`.
+  - Live Monte Carlo thermalization evolution plot $E(t)/N$ vs sweeps (`0..600`) with background temperature fan, equilibrium reference line, and Y-axis labels.
+  - Interactive translucent 3D voxel volume raymarcher (3D DDA in `@parallel`) controlled by mouse drag, scroll wheel zoom, gamepad right stick, and `WASD`.
+  - Non-blocking `SimWorker` actor architecture keeping the UI responsive at 60 FPS during heavy GPU/cluster runs.
+- **4-Mode 3D Monte Carlo Path Tracer** (`5a028ea`, `c082772`, `84f60d8`, `5f8d8dc`, `6e05942`):
+  - `examples/pathtracer_dfor.hz`: cycles through **Local CPU (`@parallel`)**, **Local GPU (`@gpu` 2D)**, **Distributed CPU (`@distributed`)**, and **Distributed GPU (`@distributed @gpu` 2D)** in native FP32 up to **65,536 spp**, with Orbit Camera Rig, thin-lens Depth of Field (circular bokeh), and continuous Orbit Mode.
+- **Heterogeneous Multi-Arch Distributed LAN Cluster** (`20d4634`..`e4229f1`):
+  - Parallel non-blocking TCP `/24` LAN scan fallback + `~/.cache/hzd/known_peers.txt` persistence + `EINTR`-safe deadline polling.
+  - Cross-architecture remote compilation (`CMD_PUT_SRC`) across `linux-x86_64`, `linux-aarch64`, `darwin-arm64` (Metal with `-lobjc`), and `win32-x86_64` (MinGW-w64 `-lws2_32`).
+  - Remote GPU model and Linux OpenCL ICD detection reported in `CMD_PING`, daemon startup banner, and `Cluster.summary()`.
+- **Windows Setup Documentation** (`5b5d53b`):
+  - Added full Linux/macOS/Windows setup and `npm link` / PowerShell / MinGW-w64 instructions to `README.md`.
+
+### Changed
+- **Breaking — Retired `pfor`, `dfor`, and `parallel for` keywords** (`5f8d8dc`):
+  - Removed `PFOR` and `DFOR` from `HorizonLexer.g4` and `parallel for` from `forStmt` in `HorizonParser.g4`; migrated all stdlib modules, examples, test fixtures, and error tests (68/68 passing) to `@parallel` / `@gpu` / `@distributed`.
+
+### Fixed
+- **Distributed GPU Local Writeback Race** (`d23f2a2`):
+  - Staged local GPU write buffers in `@distributed @gpu` loops and merged only dirty byte ranges `[firstDirty, lastDirty)` via `DforRunner::mergeDirtyList` under `dispatchMergeMtx`, preventing full-buffer GPU readbacks from clobbering concurrent remote worker chunks with stale frames.
+- **Linux/macOS/WiFi LAN Discovery Reliability** (`6e7be1a`, `9b76b57`, `3d4b0a8`, `0440eb2`):
+  - Fixed premature `poll()` exit on fast TCP `RST`s, `EINTR` handling from X11/Gamepad threads, and WiFi ARP burst saturation (`batchSz = 32`).
