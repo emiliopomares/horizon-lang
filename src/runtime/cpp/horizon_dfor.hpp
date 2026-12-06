@@ -676,6 +676,35 @@ public:
     static constexpr uint8_t CMD_PUT_SRC    = 0x05;
 
     std::mutex mtx;
+    std::mutex dispatchMergeMtx;
+
+    template<typename T>
+    void mergeDirtyList(Horizon::HorizonList<T>& dst, const Horizon::HorizonList<T>& local, const std::vector<uint8_t>& baseline) {
+        size_t nBytes = std::min(dst.size(), local.size()) * sizeof(T);
+        if (nBytes == 0) return;
+        const uint8_t* cur = reinterpret_cast<const uint8_t*>(local.data());
+        size_t firstDirty = nBytes;
+        size_t lastDirty = 0;
+        if (baseline.size() == nBytes) {
+            for (size_t i = 0; i < nBytes; ++i) {
+                if (cur[i] != baseline[i]) {
+                    if (firstDirty == nBytes) firstDirty = i;
+                    lastDirty = i + 1;
+                }
+            }
+        } else {
+            for (size_t i = 0; i < nBytes; ++i) {
+                if (cur[i] != 0) {
+                    if (firstDirty == nBytes) firstDirty = i;
+                    lastDirty = i + 1;
+                }
+            }
+        }
+        if (firstDirty < lastDirty) {
+            std::lock_guard<std::mutex> lock(dispatchMergeMtx);
+            std::memcpy(reinterpret_cast<uint8_t*>(dst.data()) + firstDirty, cur + firstDirty, lastDirty - firstDirty);
+        }
+    }
     std::vector<RemoteNode> remotes;
     bool discovered = false;
     int32_t chunkSize = 0;
@@ -1290,7 +1319,7 @@ public:
 
         std::atomic<size_t> completedChunks{0};
         std::atomic<bool> allDone{false};
-        std::mutex mergeMtx;
+        std::mutex& mergeMtx = dispatchMergeMtx;
         std::mutex sockMtx;
         std::vector<int> activeFds(activeRemotes.size(), -1);
         std::vector<int32_t> chunksDone(activeRemotes.size() + 1, 0);

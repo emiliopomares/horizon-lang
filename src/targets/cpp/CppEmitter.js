@@ -2187,13 +2187,51 @@ export class CppEmitter {
                             `        }\n` +
                             `    }\n`;
 
+                        const localStageDecls = [];
+                        const localMergeCalls = [];
+                        const localBufName = (b) => b.write ? `_hz_lbuf_${b.name}` : b.name;
+                        for (const b of gmeta.buffers) {
+                            if (b.write) {
+                                const elemCpp = this.mapType(b.elemType);
+                                if (b.read) {
+                                    localStageDecls.push(`${ind2}    auto _hz_lbuf_${b.name} = ${b.name};`);
+                                    localStageDecls.push(`${ind2}    std::vector<uint8_t> _hz_lbase_${b.name}(_hz_lbuf_${b.name}.size() * sizeof(${elemCpp}));`);
+                                    localStageDecls.push(`${ind2}    if (!_hz_lbase_${b.name}.empty()) std::memcpy(_hz_lbase_${b.name}.data(), _hz_lbuf_${b.name}.data(), _hz_lbase_${b.name}.size());`);
+                                } else {
+                                    localStageDecls.push(`${ind2}    Horizon::HorizonList<${elemCpp}> _hz_lbuf_${b.name}(${b.name}.size(), ${elemCpp}{});`);
+                                    localStageDecls.push(`${ind2}    std::vector<uint8_t> _hz_lbase_${b.name};`);
+                                }
+                                localMergeCalls.push(`${ind2}        Horizon::Distributed::DforRunner::get().mergeDirtyList(${b.name}, _hz_lbuf_${b.name}, _hz_lbase_${b.name});`);
+                            }
+                        }
+
+                        const buildLocalGpuArgLines = (prefix, sVar, eVar) => {
+                            const out = [];
+                            for (const b of gmeta.buffers) {
+                                out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::buffer(${localBufName(b)}, ${!b.write}, ${b.write}));`);
+                            }
+                            for (const s of gmeta.scalars) {
+                                out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(${s.name}));`);
+                            }
+                            out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(${sVar}));`);
+                            out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(${eVar}));`);
+                            if (ci) {
+                                out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(_hz_in_s));`);
+                                out.push(`${prefix}_hz_gargs.push_back(Horizon::GPU::KernelArg::scalar(_hz_in_e));`);
+                            }
+                            return out.join('\n');
+                        };
+
                         localExecBlock =
                             ciSetup(ind2, '_hz_ls', '_hz_le') +
                             `${ind2}if (_hz_gn > 0) {\n` +
+                            (localStageDecls.length ? localStageDecls.join('\n') + '\n' : '') +
                             `${ind2}    Horizon::GPU::KernelSources _hz_gsrc{"${gpuId}", R"HZGPU(${openclSrc})HZGPU", R"HZGPU(${cudaSrc})HZGPU", R"HZGPU(${metalSrc})HZGPU"};\n` +
                             `${ind2}    std::vector<Horizon::GPU::KernelArg> _hz_gargs;\n` +
-                            `${buildGpuArgLines(ind2 + '    ', '_hz_ls', '_hz_le')}\n` +
-                            `${ind2}    if (!Horizon::GPU::Runner::get().launch(_hz_gsrc, ${gpuGridExpr('_hz_gn')}, _hz_gargs)) {\n` +
+                            `${buildLocalGpuArgLines(ind2 + '    ', '_hz_ls', '_hz_le')}\n` +
+                            `${ind2}    if (Horizon::GPU::Runner::get().launch(_hz_gsrc, ${gpuGridExpr('_hz_gn')}, _hz_gargs)) {\n` +
+                            (localMergeCalls.length ? localMergeCalls.join('\n') + '\n' : '') +
+                            `${ind2}    } else {\n` +
                             `${ind2}        Horizon::System::parallel_for_range<int32_t>(_hz_ls, _hz_le, false, [&](int32_t ${iterVar}) {\n` +
                             `${bodyCode}` +
                             `${ind2}        });\n` +
