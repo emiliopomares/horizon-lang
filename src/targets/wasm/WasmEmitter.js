@@ -2225,6 +2225,13 @@ export class WasmEmitter {
                     ];
                     return this.module.call('horizon_ui2d.sprite_set_rotation', castArgs, binaryen.none);
                 }
+                if (methodName === 'set_visible' || methodName === 'setVisible') {
+                    const castArgs = [
+                        callArgs[0],
+                        this._autoCast(callArgs[1], binaryen.i32),
+                    ];
+                    return this.module.call('horizon_ui2d.sprite_set_visible', castArgs, binaryen.none);
+                }
             }
             if (objType === 'Slider' || objType === 'UI.Slider' || objType === 'Horizon.UI.Slider') {
                 const methodName = node.callee.member;

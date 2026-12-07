@@ -909,7 +909,7 @@ export class WasmRunner {
             horizon_ui2d: {
                 create_sprite: () => {
                     const id = self.nextUiId++;
-                    const sprite = { id, image: null, x: 0, y: 0, sx: 1, sy: 1, r: 0 };
+                    const sprite = { id, image: null, x: 0, y: 0, sx: 1, sy: 1, r: 0, visible: true };
                     self.sprites.set(id, sprite);
                     return id;
                 },
@@ -928,6 +928,10 @@ export class WasmRunner {
                 sprite_set_rotation: (spriteId, r) => {
                     const sprite = self.sprites.get(spriteId);
                     if (sprite) sprite.r = r;
+                },
+                sprite_set_visible: (spriteId, v) => {
+                    const sprite = self.sprites.get(spriteId);
+                    if (sprite) sprite.visible = Boolean(v);
                 },
                 fbc_create: (w, h) => {
                     const id = self.nextUiId++;
@@ -2033,6 +2037,7 @@ export class WasmRunner {
     }
 
     drawSpriteAtOrigin(ctx, sprite) {
+        if (sprite.visible === false) return;
         if (sprite.x < -120 || sprite.y < -120 || sprite.x > 1000 || sprite.y > 800) return;
 
         let imgElement = null;

@@ -134,6 +134,7 @@ export const WASM_IMPORTS = {
         sprite_set_scale:    { params: ['i32', 'f32', 'f32'], result: null, desc: 'Set sprite scale (sprite_handle, sx, sy)' },
         sprite_set_position: { params: ['i32', 'f32', 'f32'], result: null, desc: 'Set sprite position (sprite_handle, x, y)' },
         sprite_set_rotation: { params: ['i32', 'f32'],     result: null,    desc: 'Set sprite rotation (sprite_handle, r)' },
+        sprite_set_visible:  { params: ['i32', 'i32'],     result: null,    desc: 'Set sprite visibility (sprite_handle, visible)' },
         fbc_create:          { params: ['i32', 'i32'],     result: ['i32'], desc: 'Create frame buffer canvas (w, h) -> fbc_handle' },
         fbc_add:             { params: ['i32', 'i32'],     result: null,    desc: 'Add floating sprite to FBC (fbc_handle, sprite_handle)' },
         fbc_clear:           { params: ['i32', 'i32', 'i32'], result: null,    desc: 'Clear FBC pixels (fbc_handle, color_ptr, color_len)' },

@@ -380,6 +380,10 @@ export class NodeWasmRuntime {
                     const sprite = self.sprites.get(spriteId);
                     if (sprite) sprite.r = r;
                 },
+                sprite_set_visible: (spriteId, v) => {
+                    const sprite = self.sprites.get(spriteId);
+                    if (sprite) sprite.visible = Boolean(v);
+                },
                 fbc_create: (w, h) => {
                     const id = self.nextUiId++;
                     self.fbcs.set(id, { width: w, height: h, sprites: [], commands: [] });
@@ -1433,6 +1437,7 @@ if (!isMainThread) {
                     sprite_set_scale: () => {},
                     sprite_set_position: () => {},
                     sprite_set_rotation: () => {},
+                sprite_set_visible: () => {},
                 },
                 horizon_image: {
                     load: () => 0,
