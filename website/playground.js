@@ -1430,6 +1430,7 @@ export class WasmRunner {
                     });
                     
                     // Synchronize initial value from source outlet to destination inlet!
+                    if (destFieldOffset === -9999) return; // Built-in AudioOut sink handle
                     const view = new DataView(self.memory.buffer);
                     if (self.sliders.has(srcUnitPtr)) {
                         const slider = self.sliders.get(srcUnitPtr);
@@ -1452,6 +1453,11 @@ export class WasmRunner {
                     // Propagate to all connected inlets!
                     for (const conn of self.connections) {
                         if (conn.srcUnitPtr === unitPtr && conn.srcFieldOffset === fieldOffset) {
+                            // Built-in AudioOut sink: forward audio block list directly to Web Audio API!
+                            if (conn.destFieldOffset === -9999) {
+                                allImports.horizon_sound.audio_out_write(conn.destUnitPtr, val);
+                                continue;
+                            }
                             // Write to destination inlet's memory!
                             view.setInt32(conn.destUnitPtr + conn.destFieldOffset, val, true);
                             
@@ -1512,6 +1518,55 @@ export class WasmRunner {
                     const { pad, deadzone } = getPad(id);
                     return (pad && idx < pad.axes.length) ? applyDz(pad.axes[idx], deadzone) : 0.0;
                 };
+                const isNswRaw = (pad) => pad && pad.mapping !== 'standard' && /nintendo|switch|pro controller|joy-con|057e/i.test(pad.id || '');
+                // Unified D-Pad reader: supports W3C buttons[12..15], Linux dual-axis hats (axes[4..5] / axes[6..7]), and HID single-axis hat (axes[9])
+                const getDpad = (id) => {
+                    const { pad } = getPad(id);
+                    if (!pad) return { up: 0, down: 0, left: 0, right: 0 };
+                    let up = 0, down = 0, left = 0, right = 0;
+                    if (pad.mapping === 'standard') {
+                        up    = (pad.buttons[12] && pad.buttons[12].pressed) ? 1 : 0;
+                        down  = (pad.buttons[13] && pad.buttons[13].pressed) ? 1 : 0;
+                        left  = (pad.buttons[14] && pad.buttons[14].pressed) ? 1 : 0;
+                        right = (pad.buttons[15] && pad.buttons[15].pressed) ? 1 : 0;
+                    } else {
+                        // Raw Linux evdev / hid-nintendo: D-Pad is usually on axes[4]/axes[5] (or axes[6]/axes[7])
+                        if (pad.axes.length >= 6) {
+                            const hx = pad.axes[4];
+                            const hy = pad.axes[5];
+                            if (hx < -0.5) left = 1;
+                            if (hx >  0.5) right = 1;
+                            if (hy < -0.5) up = 1;
+                            if (hy >  0.5) down = 1;
+                        }
+                        if (pad.axes.length >= 8 && !up && !down && !left && !right) {
+                            const hx = pad.axes[6];
+                            const hy = pad.axes[7];
+                            if (hx < -0.5) left = 1;
+                            if (hx >  0.5) right = 1;
+                            if (hy < -0.5) up = 1;
+                            if (hy >  0.5) down = 1;
+                        }
+                        // Chrome HID single-axis hat at axes[9] (-1.0=U, -0.43=R, 0.14=D, 0.71=L, >1.1=center)
+                        if (pad.axes.length >= 10 && !up && !down && !left && !right) {
+                            const h = pad.axes[9];
+                            if (h <= 1.05 && h >= -1.05) {
+                                if (h < -0.85 || h > 0.85) up = 1;
+                                if (h > -0.85 && h < 0.0) right = 1;
+                                if (h > -0.25 && h < 0.55) down = 1;
+                                if (h > 0.30 && h < 1.05) left = 1;
+                            }
+                        }
+                        // Fallback to buttons[12..15] if present on non-NSW pads
+                        if (!isNswRaw(pad) && !up && !down && !left && !right) {
+                            up    = (pad.buttons[12] && pad.buttons[12].pressed) ? 1 : 0;
+                            down  = (pad.buttons[13] && pad.buttons[13].pressed) ? 1 : 0;
+                            left  = (pad.buttons[14] && pad.buttons[14].pressed) ? 1 : 0;
+                            right = (pad.buttons[15] && pad.buttons[15].pressed) ? 1 : 0;
+                        }
+                    }
+                    return { up, down, left, right };
+                };
                 return {
                     create: (index) => {
                         const id = self.nextUiId++;
@@ -1526,8 +1581,8 @@ export class WasmRunner {
                     is_connected: (id) => getPad(id).pad ? 1 : 0,
                     set_deadzone: (id, dz) => { const m = pads.get(id); if (m) m.deadzone = dz; },
                     get_name: (id) => allocStr(getPad(id).pad?.id || 'No Browser Gamepad'),
-                    get_profile: (id) => allocStr(getPad(id).pad?.mapping || 'standard'),
-                    get_profile_name: (id) => allocStr(getPad(id).pad?.mapping || 'standard'),
+                    get_profile: (id) => allocStr(isNswRaw(getPad(id).pad) ? 'nsw-linux' : (getPad(id).pad?.mapping || 'standard')),
+                    get_profile_name: (id) => allocStr(isNswRaw(getPad(id).pad) ? 'NSW-Linux' : (getPad(id).pad?.mapping || 'standard')),
                     set_profile: () => {},
                     axis_count: (id) => getPad(id).pad?.axes?.length || 0,
                     button_count: (id) => getPad(id).pad?.buttons?.length || 0,
@@ -1539,15 +1594,26 @@ export class WasmRunner {
                         if (roleId >= 0 && roleId <= 3) return axis(id, roleId);
                         if (roleId === 4) { const { pad } = getPad(id); return (pad && pad.buttons[6]) ? pad.buttons[6].value : 0.0; }
                         if (roleId === 5) { const { pad } = getPad(id); return (pad && pad.buttons[7]) ? pad.buttons[7].value : 0.0; }
-                        if (roleId === 6) return (btn(id, 15) ? 1.0 : 0.0) - (btn(id, 14) ? 1.0 : 0.0);
-                        if (roleId === 7) return (btn(id, 13) ? 1.0 : 0.0) - (btn(id, 12) ? 1.0 : 0.0);
+                        if (roleId === 6) { const d = getDpad(id); return d.right - d.left; }
+                        if (roleId === 7) { const d = getDpad(id); return d.down - d.up; }
                         return 0.0;
                     },
                     get_role_button: (id, roleId) => {
-                        // Map Horizon btnRoles (0..17) -> W3C Standard Gamepad button indices
-                        // Horizon: 0=south,1=east,2=west,3=north, 4=l1,5=r1,6=l2,7=r2, 8=l3,9=r3, 10=select,11=start,12=home,13=capture, 14=dpadUp,15=dpadDown,16=dpadLeft,17=dpadRight
-                        // W3C:     0=A,1=B,2=X,3=Y, 4=LB,5=RB,6=LT,7=RT, 8=Back/Select,9=Start, 10=L3,11=R3, 12=Up,13=Down,14=Left,15=Right, 16=Home
-                        const w3cMap = [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 8, 9, 16, 17, 12, 13, 14, 15];
+                        // Horizon btnRoles (0..17):
+                        // 0=south,1=east,2=west,3=north, 4=l1,5=r1,6=l2,7=r2, 8=l3,9=r3, 10=select,11=start,12=home,13=capture, 14=dpadUp,15=dpadDown,16=dpadLeft,17=dpadRight
+                        if (roleId === 14) return getDpad(id).up;
+                        if (roleId === 15) return getDpad(id).down;
+                        if (roleId === 16) return getDpad(id).left;
+                        if (roleId === 17) return getDpad(id).right;
+                        const { pad } = getPad(id);
+                        if (isNswRaw(pad)) {
+                            // Linux hid-nintendo raw evdev: 0=B(south),1=A(east),2=X(north),3=Y(west),4=L,5=R,6=ZL,7=ZR,8=Minus,9=Plus,10=Home,11=L3,12=R3,13=Capture
+                            const nswMap = [0, 1, 3, 2, 4, 5, 6, 7, 11, 12, 8, 9, 10, 13];
+                            const idx = (roleId >= 0 && roleId < nswMap.length) ? nswMap[roleId] : roleId;
+                            return btn(id, idx);
+                        }
+                        // W3C Standard Gamepad: 0=A,1=B,2=X,3=Y, 4=LB,5=RB,6=LT,7=RT, 8=Back/Select,9=Start, 10=L3,11=R3, 12..15=DPad, 16=Home, 17=Capture
+                        const w3cMap = [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 8, 9, 16, 17];
                         const w3cIdx = (roleId >= 0 && roleId < w3cMap.length) ? w3cMap[roleId] : roleId;
                         return btn(id, w3cIdx);
                     },
@@ -1555,8 +1621,8 @@ export class WasmRunner {
                     left_y: (id) => axis(id, 1),
                     right_x: (id) => axis(id, 2),
                     right_y: (id) => axis(id, 3),
-                    dpad_x: (id) => (btn(id, 15) ? 1 : 0) - (btn(id, 14) ? 1 : 0),
-                    dpad_y: (id) => (btn(id, 13) ? 1 : 0) - (btn(id, 12) ? 1 : 0),
+                    dpad_x: (id) => { const d = getDpad(id); return d.right - d.left; },
+                    dpad_y: (id) => { const d = getDpad(id); return d.down - d.up; },
                     l2: (id) => { const { pad } = getPad(id); return (pad && pad.buttons[6]) ? pad.buttons[6].value : 0.0; },
                     r2: (id) => { const { pad } = getPad(id); return (pad && pad.buttons[7]) ? pad.buttons[7].value : 0.0; },
                     set_rumble: () => {},

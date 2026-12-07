@@ -640,6 +640,10 @@ export class WasmEmitter {
         switch (node.type) {
             case 'ConnectionStatement':
                 return this._asVoidStmt(this._compileConnection(node));
+            case 'ConnectionChain': {
+                const exprs = (node.connections || []).map(c => this._asVoidStmt(this._compileConnection(c))).filter(Boolean);
+                return exprs.length > 0 ? this.module.block(null, exprs) : this.module.nop();
+            }
             case 'VariableDeclaration':
                 return this._asVoidStmt(this._compileVarDecl(node));
             case 'Assignment':
@@ -715,12 +719,12 @@ export class WasmEmitter {
     }
 
     _compileConnection(node) {
-        const leftInfo = this._getUnitPtrAndOffset(node.left);
-        const rightInfo = this._getUnitPtrAndOffset(node.right);
-        if (leftInfo && rightInfo) {
-            const isLeftSource = (node.operator === '->');
-            const srcInfo = isLeftSource ? leftInfo : rightInfo;
-            const destInfo = isLeftSource ? rightInfo : leftInfo;
+        const isLeftSource = (node.operator === '->');
+        const srcNode = isLeftSource ? node.left : node.right;
+        const destNode = isLeftSource ? node.right : node.left;
+        const srcInfo = this._getUnitPtrAndOffset(srcNode, 'src');
+        const destInfo = this._getUnitPtrAndOffset(destNode, 'dst');
+        if (srcInfo && destInfo) {
             return this.module.call('horizon_dataflow.connect', [
                 srcInfo.ptr,
                 this.module.i32.const(srcInfo.offset),
@@ -731,7 +735,33 @@ export class WasmEmitter {
         return this.module.nop();
     }
 
-    _getUnitPtrAndOffset(node) {
+    _getUnitPtrAndOffset(node, role = 'src') {
+        const nodeType = this._inferType(node);
+        // Built-in AudioOut sink: sentinel offset -9999 routes dataflow pushes directly to horizon_sound.audio_out_write
+        if (nodeType === 'AudioOut' || nodeType === 'VirtualAudioOut' || nodeType === 'Horizon.Sound.AudioOut.AudioOut') {
+            return { ptr: this._compileExpression(node), offset: -9999 };
+        }
+        // Unit-to-unit shorthand (`unitA -> unitB`): resolve default outlet (for src) or default inlet (for dst)
+        if (nodeType && !nodeType.startsWith('inlet ') && !nodeType.startsWith('outlet ') && this.memory.getUnitLayout(nodeType)) {
+            const targetLayout = this.memory.getUnitLayout(nodeType);
+            const prefix = role === 'src' ? 'outlet ' : 'inlet ';
+            const preferred = role === 'src' ? 'output' : 'input';
+            let portField = null;
+            if (targetLayout.fields[preferred] && (targetLayout.fields[preferred].horizonType || '').startsWith(prefix)) {
+                portField = targetLayout.fields[preferred];
+            } else {
+                for (const fname of Object.keys(targetLayout.fields)) {
+                    const f = targetLayout.fields[fname];
+                    if (f && (f.horizonType || '').startsWith(prefix)) {
+                        portField = f;
+                        break;
+                    }
+                }
+            }
+            if (portField) {
+                return { ptr: this._compileExpression(node), offset: portField.offset };
+            }
+        }
         if (node.type === 'MemberAccess') {
             const objExpr = this._compileExpression(node.object);
             const objType = this._inferType(node.object);
@@ -1876,16 +1906,11 @@ export class WasmEmitter {
             const buf = node.args && node.args[2] ? this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32) : this.module.i32.const(512);
             return this.module.call('horizon_sound.audio_out_create', [rate, ch, buf], binaryen.i32);
         }
-        const soundNodeKinds = {
-            PolyFMNode: 1, ReducerNode: 2, FormantNode: 3, LowPassNode: 4,
-            ClipperNode: 5, KickNode: 6, SnareNode: 7, AudioMixer: 8,
-            ScopeTapNode: 9, VirtualAudioOut: 10,
-        };
-        if (soundNodeKinds[unitName] !== undefined) {
+        if (unitName === 'VirtualAudioOut') {
             const a0 = node.args && node.args[0] ? this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32) : this.module.f32.const(0.0);
             const a1 = node.args && node.args[1] ? this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32) : this.module.f32.const(0.0);
             const a2 = node.args && node.args[2] ? this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.f32) : this.module.f32.const(0.0);
-            return this.module.call('horizon_sound.node_create', [this.module.i32.const(soundNodeKinds[unitName]), a0, a1, a2], binaryen.i32);
+            return this.module.call('horizon_sound.node_create', [this.module.i32.const(10), a0, a1, a2], binaryen.i32);
         }
         if (unitName === 'ExternalModule' || unitName === 'Horizon.System.External.ExternalModule') {
             let ptr = this.module.i32.const(0);
@@ -2609,10 +2634,7 @@ export class WasmEmitter {
                 }
                 if (methodName === 'kill') return this.module.call('horizon_gamepad.kill', [objExpr], binaryen.none);
             }
-            if (objType === 'AudioOut' || objType === 'VirtualAudioOut' ||
-                objType === 'PolyFMNode' || objType === 'ReducerNode' || objType === 'FormantNode' ||
-                objType === 'LowPassNode' || objType === 'ClipperNode' || objType === 'KickNode' ||
-                objType === 'SnareNode' || objType === 'AudioMixer' || objType === 'ScopeTapNode') {
+            if (objType === 'AudioOut' || objType === 'VirtualAudioOut' || objType === 'Horizon.Sound.AudioOut.AudioOut') {
                 const methodName = node.callee.member;
                 const objExpr = this._compileExpression(node.callee.object);
                 if (methodName === 'isOpen') return this.module.call('horizon_sound.audio_out_is_open', [objExpr], binaryen.i32);
@@ -2621,25 +2643,6 @@ export class WasmEmitter {
                     return this.module.call('horizon_sound.audio_out_write', [objExpr, listH], binaryen.i32);
                 }
                 if (methodName === 'close' || methodName === 'kill') return this.module.call('horizon_sound.audio_out_close', [objExpr], binaryen.none);
-                if (methodName === 'trigger') return this.module.call('horizon_sound.node_trigger', [objExpr], binaryen.none);
-                if (methodName === 'render') {
-                    const n = node.args[0] ? this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32) : this.module.i32.const(512);
-                    return this.module.call('horizon_sound.node_render', [objExpr, n], binaryen.i32);
-                }
-                if (methodName === 'getScope' || methodName === 'getSamples') {
-                    return this.module.call('horizon_sound.node_get_scope', [objExpr], binaryen.i32);
-                }
-                if (methodName === 'setVoice') {
-                    const idx = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
-                    const freq = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32);
-                    const gate = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
-                    return this.module.call('horizon_sound.node_set_voice', [objExpr, idx, freq, gate], binaryen.none);
-                }
-                if (methodName.startsWith('set') && node.args && node.args.length >= 1) {
-                    const { offset, length } = this.memory.addStringConstant(methodName);
-                    const val = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
-                    return this.module.call('horizon_sound.node_set_param', [objExpr, this.module.i32.const(offset), this.module.i32.const(length), val], binaryen.none);
-                }
             }
             if (objType === 'ExternalModule' || objType === 'Horizon.System.External.ExternalModule') {
                 const methodName = node.callee.member;
