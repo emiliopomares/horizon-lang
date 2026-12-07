@@ -1726,38 +1726,96 @@ export class WasmRunner {
                 const bitI32 = new Int32Array(bitBuf);
                 const floatToI32Bits = (f) => { bitF32[0] = f; return bitI32[0]; };
                 const i32BitsToFloat = (b) => { bitI32[0] = b; return bitF32[0]; };
-                const audioBlockQueue = [];
+
+                // Continuous PLL-tracked Ring Buffer for gapless, click-free Web Audio streaming
+                const RING_SIZE = 16384;
+                const RING_MASK = RING_SIZE - 1;
+                const ringBuf = new Float32Array(RING_SIZE);
+                let writePos = 0;
+                let readPos = 0;
+                let lastSample = 0.0;
+                let scriptNode = null;
+                let primed = false;
+
+                const ensureStream = () => {
+                    const ac = ensureAudio();
+                    if (!ac) return null;
+                    if (!scriptNode) {
+                        scriptNode = ac.createScriptProcessor(1024, 0, 1);
+                        scriptNode.onaudioprocess = (ev) => {
+                            const out = ev.outputBuffer.getChannelData(0);
+                            const n = out.length;
+                            if (!self.active) {
+                                out.fill(0);
+                                return;
+                            }
+                            let avail = writePos - readPos;
+                            // Wait until ~40ms of audio is buffered before starting playback
+                            if (!primed) {
+                                if (avail < 1800) {
+                                    out.fill(0);
+                                    return;
+                                }
+                                primed = true;
+                            }
+                            const baseStep = 44100.0 / ac.sampleRate;
+                            // Subtle PLL rate nudge (±1.5%) keeps buffer centered without ever dropping chunks
+                            let step = baseStep;
+                            if (avail > 5200) step = baseStep * 1.015;
+                            else if (avail < 1400) step = baseStep * 0.985;
+
+                            for (let i = 0; i < n; i++) {
+                                if (writePos - readPos >= 2) {
+                                    const idx = Math.floor(readPos);
+                                    const frac = readPos - idx;
+                                    const s0 = ringBuf[idx & RING_MASK];
+                                    const s1 = ringBuf[(idx + 1) & RING_MASK];
+                                    const s = s0 + (s1 - s0) * frac;
+                                    out[i] = s;
+                                    lastSample = s;
+                                    readPos += step;
+                                } else {
+                                    // Soft fade on extreme CPU stall so it never clicks
+                                    lastSample *= 0.96;
+                                    out[i] = lastSample;
+                                }
+                            }
+                        };
+                        scriptNode.connect(ac.destination);
+                    }
+                    return ac;
+                };
+
+                const closeAudio = () => {
+                    if (scriptNode) { try { scriptNode.disconnect(); } catch (_) {} scriptNode = null; }
+                    if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+                    writePos = 0; readPos = 0; primed = false; lastSample = 0;
+                };
+                self._closeAudio = closeAudio;
 
                 return {
                     audio_out_create: () => {
-                        ensureAudio();
-                        nextPlayTime = audioCtx ? audioCtx.currentTime + 0.065 : 0;
+                        ensureStream();
                         return self.nextUiId++;
                     },
                     audio_out_create_virtual: () => self.nextUiId++,
                     audio_out_is_open: () => (audioCtx ? 1 : 0),
                     audio_out_write: (_id, listId) => {
-                        const ac = ensureAudio();
+                        const ac = ensureStream();
                         const list = self.collections.get(listId);
                         if (!ac || !list || !list.data || list.data.length === 0) return 1;
-                        const now = ac.currentTime;
-                        // Keep queue bounded (~45-160ms jitter buffer) without dropping audio on normal 60Hz jitter
-                        if (nextPlayTime > now + 0.18) return 1;
-                        const len = list.data.length;
-                        const buf = ac.createBuffer(1, len, 44100);
-                        const ch = buf.getChannelData(0);
+                        const data = list.data;
+                        const len = data.length;
                         for (let i = 0; i < len; i++) {
-                            ch[i] = i32BitsToFloat(list.data[i]);
+                            ringBuf[writePos & RING_MASK] = i32BitsToFloat(data[i]);
+                            writePos++;
                         }
-                        const src = ac.createBufferSource();
-                        src.buffer = buf;
-                        src.connect(ac.destination);
-                        if (nextPlayTime < now + 0.005) nextPlayTime = now + 0.055;
-                        src.start(nextPlayTime);
-                        nextPlayTime += buf.duration;
+                        // If tab was backgrounded and buffer overfilled, recenter cleanly
+                        if (writePos - readPos > 10240) {
+                            readPos = writePos - 3072;
+                        }
 
                         // Evict old transient audio block lists so long sessions never leak RAM
-                        audioBlockQueue.push(listId);
                         if (self.collections.size > 256) {
                             const cutoffId = listId - 32;
                             for (const [cid, entry] of self.collections) {
@@ -1766,11 +1824,10 @@ export class WasmRunner {
                                 }
                             }
                         }
-                        if (audioBlockQueue.length > 64) audioBlockQueue.shift();
                         return 1;
                     },
                     audio_out_close: () => {
-                        if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+                        closeAudio();
                     },
                     node_create: (kind) => {
                         const id = self.nextUiId++;
@@ -1884,6 +1941,7 @@ export class WasmRunner {
 
     stop() {
         this.active = false;
+        if (this._closeAudio) { this._closeAudio(); this._closeAudio = null; }
         this.tasks = [];
         this.activeDelays.clear();
         if (this.watchdogTimer) {
