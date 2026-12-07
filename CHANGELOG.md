@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Official Horizon Vector Logo & White/Clear Editorial Landing Page (`website/`)**:
+  - Created `website/logo.svg`: symbolic 180°-symmetric horizon mark (blue horizontal taper from the left forming the upper sun outline; symmetric red-magenta lower sun outline tapering out to the right), wired as favicon and brand mark in `index.html` and `playground.html`.
+  - Redesigned `website/index.html` with a dedicated light editorial stylesheet (`website/landing.css`) and subtle live architectural canvas diagram, showcasing Horizon's 4 core pillars: Event/Stream dataflow (`inlet`/`outlet`, `->`, network events), Native RPC (`+`), Composable Parallel/Distributed compute (`@parallel`, `@gpu`, `@distributed`), and HSM + `inherit` hierarchy patterns (explaining how `inherit` eliminates prop-drilling, avoids hidden singletons, and enables subtree virtualization).
 - **Portable Auto-Launching Browser Canvas Host for GUI `.hzc` Binaries (`src/runtime/wasm/browser_host.js`)**:
   - `hzc run <file.hzc>` now inspects `WebAssembly.Module.imports(mod)`: non-GUI `.hzc` binaries (`hello.hzc`, `modules.hzc`, compute benchmarks) execute directly in the terminal with zero GUI overhead, while GUI `.hzc` binaries importing `horizon_ui` or `horizon_ui2d` automatically start an ephemeral local host (`127.0.0.1:<port>`) and open the OS browser (`xdg-open` / `open` / `start`) with live canvas, keyboard, mouse, wheel, Gamepad API, and terminal log forwarding (use `--headless` to force terminal mode).
 - **Modernized Web Playground & Browser WASM Sandbox (`website/`)**:
