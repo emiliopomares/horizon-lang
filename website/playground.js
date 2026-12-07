@@ -463,7 +463,7 @@ class Playground {
         const code = this.codeEditor.value;
         this.log('[system] Compiling code...', 'info');
         this.runBtn.disabled = true;
-        this.runBtn.textContent = '⚡ Compiling...';
+        this.runBtn.textContent = 'Compiling...';
         
         try {
             const response = await fetch('/api/compile', {
@@ -476,7 +476,7 @@ class Playground {
             if (!data.success) {
                 this.log(`[compiler] ${data.error}`, 'error');
                 this.runBtn.disabled = false;
-                this.runBtn.textContent = '▶ Run Code';
+                this.runBtn.textContent = 'Run Code';
                 return;
             }
 
@@ -498,7 +498,7 @@ class Playground {
             await this.currentRunner.init();
             
             this.runBtn.disabled = false;
-            this.runBtn.textContent = '▶ Run Code';
+            this.runBtn.textContent = 'Run Code';
             this.stopBtn.disabled = false;
             this.canvasStatus.className = 'status-indicator status-running';
             this.canvasStatus.textContent = 'Running';
@@ -507,7 +507,7 @@ class Playground {
         } catch (err) {
             this.log(`[system] Network/Server Error: ${err.message}`, 'error');
             this.runBtn.disabled = false;
-            this.runBtn.textContent = '▶ Run Code';
+            this.runBtn.textContent = 'Run Code';
         }
     }
 
