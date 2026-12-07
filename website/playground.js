@@ -1767,13 +1767,8 @@ export class WasmRunner {
                                 }
                                 primed = true;
                             }
-                            const baseStep = 44100.0 / ac.sampleRate;
-                            // Smooth PLL rate nudge keeps buffer centered without ever dropping chunks or underrunning
-                            let step = baseStep;
-                            if (avail > 6400) step = baseStep * 1.035;
-                            else if (avail > 4600) step = baseStep * 1.015;
-                            else if (avail < 1200) step = baseStep * 0.965;
-                            else if (avail < 2200) step = baseStep * 0.985;
+                            // Quartz-locked constant playback rate (zero wow & flutter!)
+                            const step = 44100.0 / ac.sampleRate;
 
                             for (let i = 0; i < n; i++) {
                                 if (writePos - readPos >= 2) {
@@ -1786,8 +1781,8 @@ export class WasmRunner {
                                     lastSample = s;
                                     readPos += step;
                                 } else {
-                                    // Soft fade on extreme CPU stall so it never clicks
-                                    lastSample *= 0.96;
+                                    // Smooth fade to silence on underrun (never loops stale audio!)
+                                    lastSample *= 0.94;
                                     out[i] = lastSample;
                                 }
                             }
