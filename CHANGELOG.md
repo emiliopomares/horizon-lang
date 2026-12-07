@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **"Invaders Hurdle!" HSM Arcade Showcase & Web-Tailored Playground Demos (`website/demos/`)**:
+  - Built `website/demos/invaders_hurdle.hz`: full HSM + `inherit` + `InputMapper` arcade game with 3-layer twinkling parallax starfield, banking starfighter (`ship_left.png` / `ship_center.png` / `ship_right.png`), 10 autonomous HSM enemy actors (`formation` → `evading` laser dodge / `diving` sinusoidal attack → `exploding` → `dead`), title screen, lives/score/wave HUD, game over, and hierarchical `inherit pause()` / `inherit resume()` cascade across all 13 actors.
+  - Generated 8 transparent RGBA sprites in `website/assets/invaders/` with automatic `/assets/*` loading in `website/playground.js` and `src/runtime/wasm/browser_host.js`.
+  - Added web-specific editions `website/demos/yoi_web.hz` (full 8-voice FM YOI Dubstep Graph Synth with **real Web Audio API synthesis** + live oscilloscope in `website/playground.js`), `website/demos/mandelbrot_web.hz` (320×240 C64 explorer), and `website/demos/piping_web.hz` (reactive `->` logic circuit) — all adapted for browser play without desktop `Esc` quit boilerplate.
+  - Added native WASM `inherit` field injection, `inherit` method cascade (`pause()`/`resume()`), fluent `Label` return-type inference, and HSM internal `pcCounter` collision fix in `src/targets/wasm/WasmEmitter.js`.
 - **Official Horizon Vector Logo & White/Clear Editorial Landing Page (`website/`)**:
   - Created `website/logo.svg`: symbolic 180°-symmetric horizon mark (blue horizontal taper from the left forming the upper sun outline; symmetric red-magenta lower sun outline tapering out to the right), wired as favicon and brand mark in `index.html` and `playground.html`.
   - Redesigned `website/index.html` with a dedicated light editorial stylesheet (`website/landing.css`) and subtle live architectural canvas diagram, showcasing Horizon's 4 core pillars: Event/Stream dataflow (`inlet`/`outlet`, `->`, network events), Native RPC (`+`), Composable Parallel/Distributed compute (`@parallel`, `@gpu`, `@distributed`), and HSM + `inherit` hierarchy patterns (explaining how `inherit` eliminates prop-drilling, avoids hidden singletons, and enables subtree virtualization).

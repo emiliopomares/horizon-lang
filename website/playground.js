@@ -380,16 +380,16 @@ class Playground {
     }
 
     async loadExample(name) {
-        if (name && name.startsWith('repo:')) {
+        if (name && (name.startsWith('repo:') || name.startsWith('web:'))) {
             try {
                 const res = await fetch('/api/examples/' + encodeURIComponent(name));
                 const data = await res.json();
                 if (data.code) {
                     this.codeEditor.value = data.code;
-                    this.log(`[system] Loaded ${data.file}`, 'info');
+                    this.log(`[system] Loaded ${data.label || data.file}`, 'info');
                 }
             } catch (err) {
-                this.log(`[system] Failed to load repo example: ${err.message}`, 'error');
+                this.log(`[system] Failed to load demo: ${err.message}`, 'error');
             }
             return;
         }
@@ -1062,20 +1062,33 @@ export class WasmRunner {
 
             horizon_image: {
                 load: (ptr, len) => {
-                    const bytes = new Uint8Array(self.memory.buffer, ptr, len);
-                    const path = new TextDecoder().decode(bytes);
-                    
-                    // Match uploaded assets
+                    const imgPath = readStr(ptr, len).trim();
+                    if (!imgPath) return 0;
+
+                    // Match already loaded or uploaded assets
                     for (const [handleId, name] of self.playground.imageHandles.entries()) {
-                        if (name === path) return handleId;
+                        if (name === imgPath) return handleId;
                     }
 
-                    // Implicit handle if it's our default tennis ball
-                    if (path === 'tennis-ball.png') {
+                    // Implicit handle for default tennis ball
+                    if (imgPath === 'tennis-ball.png') {
                         return 1;
                     }
-                    
-                    return 0; // Unknown image
+
+                    // Auto-load web demo sprites from /assets/...
+                    if (typeof Image !== 'undefined') {
+                        const handleId = self.playground.nextImgId ? self.playground.nextImgId++ : (200 + self.playground.imageHandles.size);
+                        const img = new Image();
+                        const url = imgPath.startsWith('/') || imgPath.startsWith('http')
+                            ? imgPath
+                            : '/' + imgPath.replace(/^\.?\//, '');
+                        img.src = url;
+                        self.playground.uploadedImages.set(imgPath, img);
+                        self.playground.imageHandles.set(handleId, imgPath);
+                        return handleId;
+                    }
+
+                    return 0;
                 }
             },
 
@@ -1532,27 +1545,163 @@ export class WasmRunner {
                 };
             })(),
 
-            horizon_sound: {
-                audio_out_create: () => self.nextUiId++,
-                audio_out_create_virtual: () => self.nextUiId++,
-                audio_out_is_open: () => 0,
-                audio_out_write: () => 1,
-                audio_out_close: () => {},
-                node_create: () => self.nextUiId++,
-                node_trigger: () => {},
-                node_set_param: () => {},
-                node_set_voice: () => {},
-                node_render: () => {
-                    const id = self.nextCollectionId++;
-                    self.collections.set(id, []);
-                    return id;
-                },
-                node_get_scope: () => {
-                    const id = self.nextCollectionId++;
-                    self.collections.set(id, []);
-                    return id;
-                },
-            },
+            // Real Web Audio API synthesis backend for Horizon.Sound (Yoi Dubstep Synth, FM, Kick/Snare, Scope!)
+            horizon_sound: (() => {
+                let audioCtx = null;
+                let nextPlayTime = 0;
+                const nodes = new Map();
+                const scopeBuf = new Float32Array(256);
+
+                const ensureAudio = () => {
+                    if (!audioCtx && typeof window !== 'undefined') {
+                        const AC = window.AudioContext || window.webkitAudioContext;
+                        if (AC) audioCtx = new AC();
+                    }
+                    if (audioCtx && audioCtx.state === 'suspended') {
+                        audioCtx.resume().catch(() => {});
+                    }
+                    return audioCtx;
+                };
+
+                // Simple stateful synth engine shared across the graph
+                const engine = {
+                    voices: Array.from({ length: 6 }, () => ({ freq: 55, gate: 0, phase: 0, modPhase: 0 })),
+                    modIndex: 4.5,
+                    modRatio: 2.0,
+                    cutoff: 900,
+                    formant: 650,
+                    drive: 2.2,
+                    kickEnv: 0,
+                    kickPhase: 0,
+                    snareEnv: 0,
+                    lpState: 0,
+                    bpState1: 0,
+                    bpState2: 0,
+                };
+
+                const renderChunk = (frames) => {
+                    const n = Math.min(Math.max(frames | 0, 64), 2048);
+                    const sr = audioCtx ? audioCtx.sampleRate : 44100;
+                    const out = new Array(n);
+                    const lpAlpha = Math.min(0.95, Math.max(0.02, (2 * Math.PI * engine.cutoff) / sr));
+                    const fAlpha  = Math.min(0.95, Math.max(0.02, (2 * Math.PI * engine.formant) / sr));
+
+                    for (let i = 0; i < n; i++) {
+                        let s = 0.0;
+                        // Poly FM voices
+                        for (let v = 0; v < engine.voices.length; v++) {
+                            const vc = engine.voices[v];
+                            if (vc.gate > 0) {
+                                vc.phase += (2 * Math.PI * vc.freq) / sr;
+                                vc.modPhase += (2 * Math.PI * vc.freq * engine.modRatio) / sr;
+                                const fm = Math.sin(vc.phase + Math.sin(vc.modPhase) * engine.modIndex);
+                                s += fm * 0.28;
+                            }
+                        }
+                        // Vowel formant + lowpass + soft clip ("YOI" growl)
+                        engine.bpState1 += fAlpha * (s - engine.bpState1);
+                        engine.bpState2 += fAlpha * (engine.bpState1 - engine.bpState2);
+                        const yoi = (engine.bpState1 - engine.bpState2) * 2.4 + s * 0.45;
+                        engine.lpState += lpAlpha * (yoi - engine.lpState);
+                        let sig = Math.tanh(engine.lpState * engine.drive);
+
+                        // Kick drum (pitch-swept sine)
+                        if (engine.kickEnv > 0.001) {
+                            const kFreq = 42 + engine.kickEnv * 130;
+                            engine.kickPhase += (2 * Math.PI * kFreq) / sr;
+                            sig += Math.sin(engine.kickPhase) * engine.kickEnv * 0.7;
+                            engine.kickEnv *= 0.9985;
+                        }
+                        // Snare drum (filtered noise burst)
+                        if (engine.snareEnv > 0.001) {
+                            sig += (Math.random() * 2 - 1) * engine.snareEnv * 0.45;
+                            engine.snareEnv *= 0.9975;
+                        }
+
+                        sig = Math.max(-0.95, Math.min(0.95, sig));
+                        out[i] = sig;
+                        if (i < scopeBuf.length) scopeBuf[i] = sig;
+                    }
+                    return out;
+                };
+
+                const floatToI32Bits = (f) => {
+                    const dv = new DataView(new ArrayBuffer(4));
+                    dv.setFloat32(0, f, true);
+                    return dv.getInt32(0, true);
+                };
+                const i32BitsToFloat = (b) => {
+                    const dv = new DataView(new ArrayBuffer(4));
+                    dv.setInt32(0, b, true);
+                    return dv.getFloat32(0, true);
+                };
+
+                return {
+                    audio_out_create: () => {
+                        ensureAudio();
+                        nextPlayTime = audioCtx ? audioCtx.currentTime + 0.04 : 0;
+                        return self.nextUiId++;
+                    },
+                    audio_out_create_virtual: () => self.nextUiId++,
+                    audio_out_is_open: () => (audioCtx ? 1 : 0),
+                    audio_out_write: (_id, listId) => {
+                        const ac = ensureAudio();
+                        const list = self.collections.get(listId);
+                        if (!ac || !list || !list.data || list.data.length === 0) return 1;
+                        const len = list.data.length;
+                        const buf = ac.createBuffer(1, len, ac.sampleRate);
+                        const ch = buf.getChannelData(0);
+                        for (let i = 0; i < len; i++) {
+                            ch[i] = i32BitsToFloat(list.data[i]);
+                        }
+                        const src = ac.createBufferSource();
+                        src.buffer = buf;
+                        src.connect(ac.destination);
+                        const now = ac.currentTime;
+                        if (nextPlayTime < now) nextPlayTime = now + 0.015;
+                        src.start(nextPlayTime);
+                        nextPlayTime += buf.duration;
+                        return 1;
+                    },
+                    audio_out_close: () => {
+                        if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+                    },
+                    node_create: (kind) => {
+                        const id = self.nextUiId++;
+                        nodes.set(id, { kind });
+                        return id;
+                    },
+                    node_trigger: (id) => {
+                        const n = nodes.get(id);
+                        if (!n) return;
+                        if (n.kind === 6) { engine.kickEnv = 1.0; engine.kickPhase = 0; }
+                        if (n.kind === 7) { engine.snareEnv = 1.0; }
+                    },
+                    node_set_param: (_id, namePtr, nameLen, val) => {
+                        const p = readStr(namePtr, nameLen).toLowerCase();
+                        if (p.includes('cutoff') || p.includes('freq')) engine.cutoff = Math.max(80, Math.min(8000, val));
+                        else if (p.includes('formant') || p.includes('vowel')) engine.formant = Math.max(180, Math.min(2800, val));
+                        else if (p.includes('index') || p.includes('mod')) engine.modIndex = Math.max(0, Math.min(18, val));
+                        else if (p.includes('ratio')) engine.modRatio = Math.max(0.5, Math.min(8, val));
+                        else if (p.includes('drive') || p.includes('gain')) engine.drive = Math.max(0.5, Math.min(8, val));
+                    },
+                    node_set_voice: (_id, vIdx, freq, gate) => {
+                        const vc = engine.voices[vIdx % engine.voices.length];
+                        if (vc) { vc.freq = freq > 20 ? freq : vc.freq; vc.gate = gate; }
+                    },
+                    node_render: (_id, frames) => {
+                        const samples = renderChunk(frames);
+                        const id = self.nextCollectionId++;
+                        self.collections.set(id, { type: 'list', data: samples.map(floatToI32Bits) });
+                        return id;
+                    },
+                    node_get_scope: () => {
+                        const id = self.nextCollectionId++;
+                        self.collections.set(id, { type: 'list', data: Array.from(scopeBuf, floatToI32Bits) });
+                        return id;
+                    },
+                };
+            })(),
 
             horizon_sys: {
                 info_cores: () => (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
@@ -1884,6 +2033,8 @@ export class WasmRunner {
     }
 
     drawSpriteAtOrigin(ctx, sprite) {
+        if (sprite.x < -120 || sprite.y < -120 || sprite.x > 1000 || sprite.y > 800) return;
+
         let imgElement = null;
         if (sprite.image) {
             const name = this.playground.imageHandles.get(sprite.image);
@@ -1893,8 +2044,10 @@ export class WasmRunner {
         }
 
         if (imgElement) {
-            ctx.drawImage(imgElement, -imgElement.width / 2, -imgElement.height / 2);
-        } else {
+            if (imgElement.complete && imgElement.naturalWidth > 0) {
+                ctx.drawImage(imgElement, -imgElement.naturalWidth / 2, -imgElement.naturalHeight / 2);
+            }
+        } else if (sprite.image === 1) {
             // Draw a gorgeous tennis ball or fallback
             ctx.shadowBlur = 10;
             ctx.shadowColor = '#ccff00';

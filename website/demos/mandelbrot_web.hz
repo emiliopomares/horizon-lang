@@ -1,0 +1,110 @@
+// Mandelbrot C64 (Web Edition) — Smooth 320x240 C64 Fractal Explorer in WASM
+// Controls: WASD / Arrows (or Gamepad L-Stick) to Pan | Q/E (or Triggers/R-Stick) to Zoom | Space to cycle MaxIter
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas, Palettes
+from Horizon.UI2D.Palettes import Palette, ColorRGB
+from Horizon.System.IO import Console
+from Horizon.System import Async
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Input.Mapper import InputMapper
+
+mandelIter(cr: float64, ci: float64, limit: int32): int32 {
+    zr: float64 = 0.0
+    zi: float64 = 0.0
+    iter: int32 = 0
+    while (zr * zr + zi * zi <= 4.0 && iter < limit) {
+        nr: float64 = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = nr
+        iter = iter + 1
+    }
+    return iter
+}
+
+unit MandelbrotWeb {
+    win: Window = new Window("Horizon Mandelbrot C64 (Web)")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(320, 240)
+    hud: Label = new Label("Mandelbrot C64 Web — Click canvas to pan/zoom")
+    help: Label = new Label("WASD / Arrows: Pan  |  E/Q or Triggers: Zoom  |  Space: MaxIter")
+    gp: Gamepad
+    input: InputMapper
+    pal: Palette
+    black: ColorRGB
+
+    centerX: float64 = -0.5
+    centerY: float64 = 0.0
+    scale: float64 = 3.2
+    maxIter: int32 = 64
+
+    constructor() {
+        this.gp = new Gamepad(0)
+        this.input = new InputMapper(this.win, this.gp)
+        this.input.bindAxis("pan_x", "a", "d", "leftX")
+        this.input.bindAxis("pan_x", "Left", "Right", "dpadX")
+        this.input.bindAxis("pan_y", "w", "s", "leftY")
+        this.input.bindAxis("pan_y", "Up", "Down", "dpadY")
+        this.input.bindAxis("zoom", "e", "q", "rightY")
+        this.input.bindAction("iter", "Space", "start")
+
+        this.pal = Palettes.c64()
+        this.black = this.pal[0]
+        this.hud.setPosition(14, 18).setColor(251, 191, 36)
+        this.help.setPosition(14, 574).setColor(186, 204, 235)
+        this.root.add(this.canvas)
+        this.root.add(this.hud)
+        this.root.add(this.help)
+        this.win.root = this.root
+        Console.log("Mandelbrot C64 (Web) ready — 320x240 real-time in WASM!")
+    }
+
+    loop {
+        this.input.poll()
+
+        px: float64 = this.input.axis("pan_x")
+        py: float64 = this.input.axis("pan_y")
+        zy: float64 = this.input.axis("zoom")
+        panSpeed: float64 = this.scale * 0.04
+        this.centerX = this.centerX + px * panSpeed
+        this.centerY = this.centerY + py * panSpeed
+        if (zy < -0.08 || zy > 0.08) {
+            this.scale = this.scale * (1.0 + zy * 0.06)
+            if (this.scale < 0.00001) { this.scale = 0.00001 }
+            if (this.scale > 6.0) { this.scale = 6.0 }
+        }
+        if (this.input.justPressed("iter")) {
+            this.maxIter = this.maxIter * 2
+            if (this.maxIter > 256) { this.maxIter = 32 }
+        }
+
+        w: int32 = 320
+        h: int32 = 240
+        step: float64 = this.scale / 320.0
+        halfW: float64 = 160.0
+        halfH: float64 = 120.0
+        cx0: float64 = this.centerX
+        cy0: float64 = this.centerY
+        lim: int32 = this.maxIter
+        pal: Palette = this.pal
+        blk: ColorRGB = this.black
+
+        for y: int32 in 0..240 {
+            ci: float64 = cy0 + (y - halfH) * step
+            for x: int32 in 0..320 {
+                cr: float64 = cx0 + (x - halfW) * step
+                iter: int32 = mandelIter(cr, ci, lim)
+                if (iter >= lim) {
+                    this.canvas.setPixel(x, y, blk)
+                } else {
+                    this.canvas.setPixel(x, y, pal[(iter % 15) + 1])
+                }
+            }
+        }
+
+        zoomX: int32 = 3.2 / this.scale
+        this.hud.setText($"Mandelbrot C64 (Web)  |  maxIter={this.maxIter}  |  zoom={zoomX}x")
+        .= Async.delay(0.016)
+    }
+}
+
+app: MandelbrotWeb = new MandelbrotWeb()

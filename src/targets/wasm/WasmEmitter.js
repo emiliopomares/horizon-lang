@@ -448,6 +448,75 @@ export class WasmEmitter {
             if (expr !== null) bodyExprs.push(expr);
         }
 
+        // Cascade `inherit` methods down to owned child units and [ChildUnit] lists
+        if (method.isInherited) {
+            const parentLayout = this.memory.getUnitLayout(unitName);
+            if (parentLayout && parentLayout.fields) {
+                const forwardedArgs = (method.parameters || []).map((p, idx) =>
+                    this.module.local.get(idx + 1, this._horizonTypeToBinaryen(p.varType || p.type))
+                );
+                for (const field of Object.values(parentLayout.fields)) {
+                    const ft = field.horizonType || '';
+                    if (this.unitNames.has(ft)) {
+                        const childMethod = this._getUnitMethodNode(ft, method.name);
+                        if (childMethod && childMethod.isInherited) {
+                            const childPtrTmp = this._addLocal(`$inh_c_${this._tempCounter++}`, binaryen.i32);
+                            bodyExprs.push(
+                                this.module.local.set(childPtrTmp, this.module.i32.load(field.offset, 4, this.module.local.get(thisIdx, binaryen.i32)))
+                            );
+                            bodyExprs.push(
+                                this.module.if(
+                                    this.module.i32.ne(this.module.local.get(childPtrTmp, binaryen.i32), this.module.i32.const(0)),
+                                    this.module.call(
+                                        this._resolveUnitMethod(ft, method.name),
+                                        [this.module.local.get(childPtrTmp, binaryen.i32), ...forwardedArgs],
+                                        binaryen.none
+                                    )
+                                )
+                            );
+                        }
+                    } else if (ft.startsWith('[') && ft.endsWith(']')) {
+                        const elemType = ft.slice(1, -1);
+                        if (this.unitNames.has(elemType)) {
+                            const childMethod = this._getUnitMethodNode(elemType, method.name);
+                            if (childMethod && childMethod.isInherited) {
+                                const listTmp = this._addLocal(`$inh_l_${this._tempCounter++}`, binaryen.i32);
+                                const lenTmp = this._addLocal(`$inh_n_${this._tempCounter++}`, binaryen.i32);
+                                const idxTmp = this._addLocal(`$inh_i_${this._tempCounter++}`, binaryen.i32);
+                                const elemTmp = this._addLocal(`$inh_e_${this._tempCounter++}`, binaryen.i32);
+                                const brkLbl = `inh_brk_${this._tempCounter}`;
+                                const cntLbl = `inh_cnt_${this._tempCounter++}`;
+                                bodyExprs.push(
+                                    this.module.local.set(listTmp, this.module.i32.load(field.offset, 4, this.module.local.get(thisIdx, binaryen.i32)))
+                                );
+                                bodyExprs.push(
+                                    this.module.if(
+                                        this.module.i32.ne(this.module.local.get(listTmp, binaryen.i32), this.module.i32.const(0)),
+                                        this.module.block(null, [
+                                            this.module.local.set(lenTmp, this.module.call('horizon_collections.list_len', [this.module.local.get(listTmp, binaryen.i32)], binaryen.i32)),
+                                            this.module.local.set(idxTmp, this.module.i32.const(0)),
+                                            this.module.block(brkLbl, [
+                                                this.module.loop(cntLbl, this.module.block(null, [
+                                                    this.module.br(brkLbl, this.module.i32.ge_s(this.module.local.get(idxTmp, binaryen.i32), this.module.local.get(lenTmp, binaryen.i32))),
+                                                    this.module.local.set(elemTmp, this.module.call('horizon_collections.list_get', [this.module.local.get(listTmp, binaryen.i32), this.module.local.get(idxTmp, binaryen.i32)], binaryen.i32)),
+                                                    this.module.if(
+                                                        this.module.i32.ne(this.module.local.get(elemTmp, binaryen.i32), this.module.i32.const(0)),
+                                                        this.module.call(this._resolveUnitMethod(elemType, method.name), [this.module.local.get(elemTmp, binaryen.i32), ...forwardedArgs], binaryen.none)
+                                                    ),
+                                                    this.module.local.set(idxTmp, this.module.i32.add(this.module.local.get(idxTmp, binaryen.i32), this.module.i32.const(1))),
+                                                    this.module.br(cntLbl),
+                                                ]))
+                                            ])
+                                        ])
+                                    )
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Add default return if needed
         if (returnType === binaryen.none && bodyExprs.length === 0) {
             bodyExprs.push(this.module.nop());
@@ -1547,7 +1616,43 @@ export class WasmEmitter {
 
             // 3. Call constructor if it exists
             const constructorNode = this._findConstructorNode(unitName);
-            if (constructorNode) {
+        // 2.5. Inject `inherit` fields from enclosing parent unit before running child constructor
+        const childUnitNode = this._findUnitNode(unitName);
+        if (childUnitNode && this.currentUnitName && this._getLocal('this') !== undefined) {
+            const parentLayout = this.memory.getUnitLayout(this.currentUnitName);
+            const childLayout = this.memory.getUnitLayout(unitName);
+            if (parentLayout && parentLayout.fields && childLayout && childLayout.fields) {
+                const thisLocal = this._getLocal('this');
+                for (const prop of (childUnitNode.body || [])) {
+                    if ((prop.type === 'PropertyDeclaration' || prop.type === 'VariableDeclaration') && prop.isInherited) {
+                        const childField = childLayout.fields[prop.name];
+                        if (!childField) continue;
+                        let parentField = parentLayout.fields[prop.name];
+                        if (!parentField) {
+                            parentField = Object.values(parentLayout.fields).find(
+                                f => f.horizonType === childField.horizonType
+                            );
+                        }
+                        if (parentField) {
+                            const valExpr = this._loadField(
+                                parentField.offset, 4,
+                                this.module.local.get(thisLocal, binaryen.i32),
+                                parentField.wasmType
+                            );
+                            instExprs.push(
+                                this._storeField(
+                                    childField.offset, 4,
+                                    this.module.local.get(tempIdx, binaryen.i32),
+                                    valExpr
+                                )
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if (constructorNode) {
                 const callArgs = [this.module.local.get(tempIdx, binaryen.i32)];
                 for (const arg of (node.args || [])) {
                     const val = arg.value || arg;
@@ -1846,6 +1951,11 @@ export class WasmEmitter {
             if (expr.callee.type === 'MemberAccess') {
                 const objType = this._inferType(expr.callee.object);
                 const methodName = expr.callee.member;
+                if (objType === 'Label' || objType === 'UI.Label' || objType === 'Horizon.UI.Label') {
+                    if (methodName === 'setText' || methodName === 'setPosition' || methodName === 'setColor' || methodName === 'setBackground') {
+                        return 'Label';
+                    }
+                }
                 if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
                     if (methodName === 'length' || methodName === 'size') {
                         return 'int32';
@@ -3582,6 +3692,8 @@ export class WasmEmitter {
             this.statePcs.set(entry.dotPath, pcVal);
             if (b.fullStateName) this.statePcs.set(b.fullStateName, pcVal);
         });
+        // Start internal segment PCs strictly above all state PCs so they never collide!
+        this.pcCounter = (allStateEntries.length + 1) * 100;
 
         // Initialize pc mutable local: pc = pc_param
         const preambleExprs = [

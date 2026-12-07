@@ -225,6 +225,15 @@ export function launchBrowserWasmHost(wasmBytes, { title = 'Horizon WASM', impor
                 res.end(Buffer.from(wasmBytes));
                 return;
             }
+            if (req.method === 'GET' && url.startsWith('/assets/')) {
+                const assetPath = path.join(projectRoot, 'website', url);
+                const rel = path.relative(path.join(projectRoot, 'website', 'assets'), assetPath);
+                if (!rel.startsWith('..') && fs.existsSync(assetPath)) {
+                    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+                    res.end(fs.readFileSync(assetPath));
+                    return;
+                }
+            }
             if (req.method === 'POST' && url === '/api/log') {
                 let body = '';
                 req.on('data', c => { body += c; });

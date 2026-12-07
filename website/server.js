@@ -79,9 +79,18 @@ function loadAstWithStdlib(rawCode, virtualPath, fileToSource, loadedFiles = new
             }
             stmt.resolvedModuleName = modNameStr;
 
+            // 0. Check relative to importing file's directory (e.g. stdlib intra-folder imports)
+            let importPath = path.join(baseDir, modNameStr);
+            let found = fs.existsSync(importPath) || fs.existsSync(importPath + '.hz');
+
             // 1. Check installed project packages (.horizon/packages/)
-            let importPath = resolvePackageModulePath(baseDir, modNameStr);
-            let found = Boolean(importPath);
+            if (!found) {
+                const pkgPath = resolvePackageModulePath(baseDir, modNameStr);
+                if (pkgPath) {
+                    importPath = pkgPath;
+                    found = true;
+                }
+            }
 
             // 2. Fallback to stdlib (lib/)
             if (!found) {
@@ -164,11 +173,10 @@ function compileHorizonToWasm(rawCode) {
 }
 
 const CURATED_REPO_EXAMPLES = [
-    { id: 'repo:hello', label: 'Repo: Hello World (examples/hello.hz)', file: 'examples/hello.hz' },
-    { id: 'repo:modules', label: 'Repo: Modules & Math (examples/modules.hz)', file: 'examples/modules.hz' },
-    { id: 'repo:gamepad_visualizer', label: 'Repo: Gamepad Visualizer (examples/gamepad_visualizer.hz)', file: 'examples/gamepad_visualizer.hz' },
-    { id: 'repo:mandelbrot_c64', label: 'Repo: Mandelbrot C64 (examples/mandelbrot_c64.hz)', file: 'examples/mandelbrot_c64.hz' },
-    { id: 'repo:piping_circuit_demo', label: 'Repo: Dataflow Piping Circuit (examples/piping_circuit_demo.hz)', file: 'examples/piping_circuit_demo.hz' },
+    { id: 'web:invaders_hurdle', label: 'Invaders Hurdle! (HSM + inherit + InputMapper)', file: 'website/demos/invaders_hurdle.hz' },
+    { id: 'web:yoi_synth',       label: 'YOI! Dubstep Synth (Web Audio API + Oscilloscope)', file: 'website/demos/yoi_web.hz' },
+    { id: 'web:mandelbrot',      label: 'Mandelbrot C64 (Web 320x240 Explorer)', file: 'website/demos/mandelbrot_web.hz' },
+    { id: 'web:piping_circuit',  label: 'Dataflow Piping Circuit (-> Reactive Gates)', file: 'website/demos/piping_web.hz' },
 ];
 
 const MIME_TYPES = {

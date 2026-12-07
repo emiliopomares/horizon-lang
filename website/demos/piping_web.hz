@@ -1,0 +1,157 @@
+// Interactive Dataflow Piping Circuit (Web Edition)
+// Toggle Inputs A / B / C with keys 1, 2, 3 (or Gamepad A / B / X) to watch live -> signal propagation!
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.IO import Console
+from Horizon.System import Async
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Input.Mapper import InputMapper
+
+unit SwitchNode {
+    output: outlet bool
+    isOn: bool = false
+
+    toggle() {
+        this.isOn = !this.isOn
+        this.output = this.isOn
+    }
+}
+
+unit AndGate {
+    inA: inlet bool
+    inB: inlet bool
+    output: outlet bool
+    a: bool = false
+    b: bool = false
+    val: bool = false
+
+    constructor() {
+        this.inA.onUpdate = (v: bool) {
+            this.a = v
+            this.val = this.a && this.b
+            this.output = this.val
+        }
+        this.inB.onUpdate = (v: bool) {
+            this.b = v
+            this.val = this.a && this.b
+            this.output = this.val
+        }
+    }
+}
+
+unit XorGate {
+    inA: inlet bool
+    inB: inlet bool
+    output: outlet bool
+    a: bool = false
+    b: bool = false
+    val: bool = false
+
+    constructor() {
+        this.inA.onUpdate = (v: bool) {
+            this.a = v
+            this.val = (this.a && !this.b) || (!this.a && this.b)
+            this.output = this.val
+        }
+        this.inB.onUpdate = (v: bool) {
+            this.b = v
+            this.val = (this.a && !this.b) || (!this.a && this.b)
+            this.output = this.val
+        }
+    }
+}
+
+unit LedLamp {
+    input: inlet bool
+    lit: bool = false
+
+    constructor() {
+        this.input.onUpdate = (v: bool) {
+            this.lit = v
+        }
+    }
+}
+
+unit PipingWebDemo {
+    win: Window = new Window("Horizon Dataflow Piping Circuit (Web)")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    hud: Label = new Label("Dataflow Piping Circuit (->)  |  Press 1 / 2 / 3 (or Gamepad A/B/X) to toggle switches")
+    gp: Gamepad
+    input: InputMapper
+
+    swA: SwitchNode = new SwitchNode()
+    swB: SwitchNode = new SwitchNode()
+    swC: SwitchNode = new SwitchNode()
+    gateAnd: AndGate = new AndGate()
+    gateXor: XorGate = new XorGate()
+    lamp: LedLamp = new LedLamp()
+
+    constructor() {
+        this.gp = new Gamepad(0)
+        this.input = new InputMapper(this.win, this.gp)
+        this.input.bindAction("swA", "1", "south")
+        this.input.bindAction("swB", "2", "east")
+        this.input.bindAction("swC", "3", "west")
+
+        // Declarative reactive piping: (A AND B) XOR C -> Lamp
+        this.swA.output -> this.gateAnd.inA
+        this.swB.output -> this.gateAnd.inB
+        this.gateAnd.output -> this.gateXor.inA
+        this.swC.output -> this.gateXor.inB
+        this.gateXor.output -> this.lamp.input
+
+        this.hud.setPosition(18, 18).setColor(226, 232, 240)
+        this.root.add(this.canvas)
+        this.root.add(this.hud)
+        this.win.root = this.root
+        Console.log("Piping Circuit ready! Click canvas and press 1, 2, or 3 to toggle inputs A, B, C.")
+    }
+
+    drawWire(x1: float32, y1: float32, x2: float32, y2: float32, active: bool) {
+        if (active) {
+            this.canvas.drawLine(x1, y1, x2, y2, "#38bdf8", 4.0)
+        } else {
+            this.canvas.drawLine(x1, y1, x2, y2, "#334155", 2.0)
+        }
+    }
+
+    drawNode(x: float32, y: float32, active: bool) {
+        if (active) {
+            this.canvas.drawCircle(x, y, 26.0, "#10b981", true)
+        } else {
+            this.canvas.drawCircle(x, y, 26.0, "#1e293b", true)
+        }
+        this.canvas.drawCircle(x, y, 26.0, "#94a3b8", false)
+    }
+
+    loop {
+        this.input.poll()
+        if (this.input.justPressed("swA")) { this.swA.toggle() }
+        if (this.input.justPressed("swB")) { this.swB.toggle() }
+        if (this.input.justPressed("swC")) { this.swC.toggle() }
+
+        this.canvas.clear("#090e1a")
+
+        // Wires
+        this.drawWire(150.0, 170.0, 360.0, 220.0, this.swA.isOn)
+        this.drawWire(150.0, 290.0, 360.0, 240.0, this.swB.isOn)
+        this.drawWire(360.0, 230.0, 540.0, 310.0, this.gateAnd.val)
+        this.drawWire(150.0, 420.0, 540.0, 330.0, this.swC.isOn)
+        this.drawWire(540.0, 320.0, 690.0, 320.0, this.lamp.lit)
+
+        // Switches A, B, C
+        this.drawNode(150.0, 170.0, this.swA.isOn)
+        this.drawNode(150.0, 290.0, this.swB.isOn)
+        this.drawNode(150.0, 420.0, this.swC.isOn)
+
+        // Gates AND, XOR & Output Lamp
+        this.drawNode(360.0, 230.0, this.gateAnd.val)
+        this.drawNode(540.0, 320.0, this.gateXor.val)
+        this.drawNode(690.0, 320.0, this.lamp.lit)
+
+        .= Async.delay(0.016)
+    }
+}
+
+app: PipingWebDemo = new PipingWebDemo()
