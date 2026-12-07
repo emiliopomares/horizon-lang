@@ -1731,7 +1731,7 @@ export class WasmRunner {
                 return {
                     audio_out_create: () => {
                         ensureAudio();
-                        nextPlayTime = audioCtx ? audioCtx.currentTime + 0.04 : 0;
+                        nextPlayTime = audioCtx ? audioCtx.currentTime + 0.065 : 0;
                         return self.nextUiId++;
                     },
                     audio_out_create_virtual: () => self.nextUiId++,
@@ -1741,8 +1741,8 @@ export class WasmRunner {
                         const list = self.collections.get(listId);
                         if (!ac || !list || !list.data || list.data.length === 0) return 1;
                         const now = ac.currentTime;
-                        // Avoid runaway scheduling if tab was backgrounded
-                        if (nextPlayTime > now + 0.25) return 1;
+                        // Keep queue bounded (~45-160ms jitter buffer) without dropping audio on normal 60Hz jitter
+                        if (nextPlayTime > now + 0.18) return 1;
                         const len = list.data.length;
                         const buf = ac.createBuffer(1, len, 44100);
                         const ch = buf.getChannelData(0);
@@ -1752,7 +1752,7 @@ export class WasmRunner {
                         const src = ac.createBufferSource();
                         src.buffer = buf;
                         src.connect(ac.destination);
-                        if (nextPlayTime < now) nextPlayTime = now + 0.02;
+                        if (nextPlayTime < now + 0.005) nextPlayTime = now + 0.055;
                         src.start(nextPlayTime);
                         nextPlayTime += buf.duration;
 

@@ -33,7 +33,7 @@ unit YoiSynthApp {
     voiceMidi: [int32] = [36, 38, 40, 41, 43, 45, 47, 48] // C2..C3 (DO..DO+)
     voiceGate: [bool] = [false, false, false, false, false, false, false, false]
     sampleRate: float32 = 44100.0
-    blockSize: int32 = 512
+    blockSize: int32 = 768
     octaveShift: int32 = 0
     droneMode: bool = true
     kickFlash: float32 = 0.0
@@ -83,7 +83,7 @@ unit YoiSynthApp {
         this.snareNode   = new SnareNode(44100.0)
         this.mixer       = new AudioMixer(1.0, 0.75, 0.70)
         this.scopeTap    = new ScopeTapNode()
-        this.audioOut    = new AudioOut(44100, 1, 512)
+        this.audioOut    = new AudioOut(44100, 1, 768)
 
         // ── Audio Signal Graph ──────────────────────────────────────────────
         // Synth chain: FM voices -> YOI crunch -> vowel formants -> lowpass -> clipper -> mixer ch0
