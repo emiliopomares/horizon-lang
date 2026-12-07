@@ -1212,12 +1212,37 @@ export class WasmEmitter {
                 return this.module.block(null, exprs, binaryen.i32);
             }
 
-            case 'InterpolatedStringLiteral':
-                // For MVP: compile first text part as a string literal
-                if (node.parts.length > 0 && node.parts[0].type === 'text') {
-                    return this._compileStringLiteral(node.parts[0].value);
+            case 'InterpolatedStringLiteral': {
+                if (!node.parts || node.parts.length === 0) {
+                    return this._compileStringLiteral('');
                 }
-                return this.module.i32.const(0);
+                let acc = null;
+                for (const part of node.parts) {
+                    let partPtr = null;
+                    if (part.type === 'text') {
+                        partPtr = this._compileStringLiteral(part.value);
+                    } else if (part.type === 'expression') {
+                        const valExpr = this._compileExpression(part.value);
+                        const hType = this._inferType(part.value);
+                        const bType = binaryen.getExpressionType(valExpr);
+                        if (hType === 'string' || hType === 'String') {
+                            partPtr = this._autoCast(valExpr, binaryen.i32);
+                        } else if (hType === 'bool') {
+                            partPtr = this.module.call('horizon_rt.bool_to_str', [this._autoCast(valExpr, binaryen.i32)], binaryen.i32);
+                        } else if (bType === binaryen.f32 || bType === binaryen.f64 || hType === 'float32' || hType === 'float64' || hType === 'float') {
+                            partPtr = this.module.call('horizon_rt.float_to_str', [this._autoCast(valExpr, binaryen.f32)], binaryen.i32);
+                        } else {
+                            partPtr = this.module.call('horizon_rt.int_to_str', [this._autoCast(valExpr, binaryen.i32)], binaryen.i32);
+                        }
+                    }
+                    if (partPtr !== null) {
+                        acc = acc === null
+                            ? partPtr
+                            : this.module.call('horizon_rt.str_concat', [acc, partPtr], binaryen.i32);
+                    }
+                }
+                return acc !== null ? acc : this._compileStringLiteral('');
+            }
 
             case 'Identifier':
                 return this._compileIdentifier(node);

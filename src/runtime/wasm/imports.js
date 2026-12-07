@@ -40,6 +40,11 @@ export const WASM_IMPORTS = {
         parallel_for:   { params: ['i32', 'i32', 'i32', 'i32'], result: null, desc: 'Parallel for loop (start, end, funcIdx, contextPtr)' },
         // Throw a runtime/validation error with a UTF-8 message from linear memory
         throw_error:    { params: ['i32', 'i32'], result: null, desc: 'Throw error (msgPtr, msgLen)' },
+        // String interpolation helpers (null-terminated UTF-8 pointers in linear memory)
+        str_concat:     { params: ['i32', 'i32'], result: ['i32'], desc: 'Concatenate two C-strings → new ptr' },
+        int_to_str:     { params: ['i32'],        result: ['i32'], desc: 'Format i32 as decimal C-string → ptr' },
+        float_to_str:   { params: ['f32'],        result: ['i32'], desc: 'Format f32 as C-string → ptr' },
+        bool_to_str:    { params: ['i32'],        result: ['i32'], desc: 'Format bool (0/1) as C-string → ptr' },
     },
 
     // ── IO Module (Horizon.System.IO) ────────────────────────────

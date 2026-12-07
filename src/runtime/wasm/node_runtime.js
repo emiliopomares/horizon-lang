@@ -98,6 +98,10 @@ export class NodeWasmRuntime {
                     if (!task) return 1;
                     return (Date.now() - task.start >= task.durationMs) ? 1 : 0;
                 },
+                str_concat: (aPtr, bPtr) => self._allocString(self._readString(aPtr, -1) + self._readString(bPtr, -1)),
+                int_to_str: (v) => self._allocString(String(v | 0)),
+                float_to_str: (v) => self._allocString(Number.isFinite(v) ? (Math.abs(v - Math.round(v)) < 1e-4 ? String(Math.round(v)) : v.toFixed(2)) : '0'),
+                bool_to_str: (v) => self._allocString(v ? 'true' : 'false'),
                 await_task: (taskId) => {
                     // Re-register an existing task id as the current delay gate so the
                     // scheduler parks this behavior until the original delay expires.

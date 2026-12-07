@@ -603,6 +603,13 @@ export class WasmRunner {
         const allImports = {
             horizon_rt: {
                 yield: () => {},
+                str_concat: (aPtr, bPtr) => allocStr(readStr(aPtr, -1) + readStr(bPtr, -1)),
+                int_to_str: (v) => allocStr(String(v | 0)),
+                float_to_str: (v) => {
+                    const s = Number.isFinite(v) ? (Math.abs(v - Math.round(v)) < 1e-4 ? String(Math.round(v)) : v.toFixed(2)) : '0';
+                    return allocStr(s);
+                },
+                bool_to_str: (v) => allocStr(v ? 'true' : 'false'),
                 schedule_delay: (seconds) => {
                     const id = self.nextTaskId++;
                     const endTime = performance.now() + (seconds * 1000);
@@ -1759,10 +1766,12 @@ export class WasmRunner {
                                 primed = true;
                             }
                             const baseStep = 44100.0 / ac.sampleRate;
-                            // Subtle PLL rate nudge (±1.5%) keeps buffer centered without ever dropping chunks
+                            // Smooth PLL rate nudge keeps buffer centered without ever dropping chunks or underrunning
                             let step = baseStep;
-                            if (avail > 5200) step = baseStep * 1.015;
-                            else if (avail < 1400) step = baseStep * 0.985;
+                            if (avail > 6400) step = baseStep * 1.035;
+                            else if (avail > 4600) step = baseStep * 1.015;
+                            else if (avail < 1200) step = baseStep * 0.965;
+                            else if (avail < 2200) step = baseStep * 0.985;
 
                             for (let i = 0; i < n; i++) {
                                 if (writePos - readPos >= 2) {
@@ -2004,8 +2013,14 @@ export class WasmRunner {
             return;
         }
 
-        // Tick again on next frame
-        setTimeout(() => this.tick(), 16);
+        // Drift-compensated exact 60Hz scheduler tick (prevents workTime + 16ms = 43Hz audio underruns!)
+        if (!this._nextTickAt || now - this._nextTickAt > 100) {
+            this._nextTickAt = now + 16.6667;
+        } else {
+            this._nextTickAt += 16.6667;
+        }
+        const waitMs = Math.max(1, this._nextTickAt - performance.now());
+        setTimeout(() => this.tick(), waitMs);
     }
 
     // High fidelity HTML5 canvas graphics drawing engine
