@@ -62,9 +62,13 @@ unit MusicNode {
         this.snare = new SnareDrum(44100.0)
 
         this.timeScaleIn.onUpdate = (ts: float32) {
-            this.timeScale = ts
-            // Smooth pitch scaling: 1.0x at normal speed -> ~0.415x (~1.25 octaves down) at 0.1x slow-mo!
-            this.pitchMult = 0.35 + 0.65 * ts
+            // Map enemy timeScale [0.1, 1.0] -> musical half-speed [0.5, 1.0] (1/2 tempo & 1 octave down!)
+            norm: float32 = (ts - 0.1) / 0.9
+            if (norm < 0.0) { norm = 0.0 }
+            if (norm > 1.0) { norm = 1.0 }
+            ms: float32 = 0.5 + 0.5 * norm
+            this.timeScale = ms
+            this.pitchMult = ms
             this.bass.setFrequency(this.bassBaseFreq * this.pitchMult)
             this.lead.setFrequency(this.leadBaseFreq * this.pitchMult)
         }
@@ -385,9 +389,8 @@ unit AudioEngine {
 
         this.musicFilter.setCutoff(7200.0, 0.85, 44100.0)
 
-        // 1) Time-scale control routing (->): affects Music + Enemy SFX, NEVER Ship SFX!
+        // 1) Time-scale control routing (->): affects ONLY Music (all SFX stay 1:1!)
         this.timeScaleOut -> this.musicNode.timeScaleIn
-        this.timeScaleOut -> this.enemySfx.timeScaleIn
 
         // 2) Audio block routing (->): 3 independent buses into AudioMixer -> AudioOut
         this.musicNode -> this.musicFilter -> this.mixer.in0
@@ -400,7 +403,10 @@ unit AudioEngine {
 
     setTimeScale(ts: float32) {
         this.timeScaleOut = ts
-        this.musicFilter.setCutoff(950.0 + 6250.0 * ts, 0.85, 44100.0)
+        norm: float32 = (ts - 0.1) / 0.9
+        if (norm < 0.0) { norm = 0.0 }
+        if (norm > 1.0) { norm = 1.0 }
+        this.musicFilter.setCutoff(1800.0 + 5400.0 * norm, 0.85, 44100.0)
     }
 
     setMusicMode(m: int32) {
