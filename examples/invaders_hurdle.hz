@@ -28,6 +28,7 @@ class SessionContext {
     enemyPhase: float32 = 0.0   // scaled by enemy timeScale!
     enemyTimeScale: float32 = 1.0
     rng: int32 = 1337
+    dropRng: int32 = 987654321
 
     // Stage transition handshake: 0=combat, 1=warp_out, 2=exited_top(fade), 3=warp_in
     stagePhase: int32 = 0
@@ -58,15 +59,48 @@ class SessionContext {
     dropY: float32 = -200.0
     slowTrigger: bool = false
 
+    seed(s: int32) {
+        v: int32 = s % 2147483646
+        if (v < 0) { v = -v }
+        if (v == 0) { v = 1337 }
+        this.rng = v
+        hi: int32 = v / 44488
+        lo: int32 = v % 44488
+        d: int32 = 48271 * lo - 3399 * hi
+        if (d <= 0) { d = d + 2147483647 }
+        this.dropRng = d
+    }
+
+    // Park-Miller MINSTD (Schrage's method): zero signed int32 overflow / zero UB in C++ -O3 & WASM
     nextRand(): int32 {
-        this.rng = (this.rng * 1103515245 + 12345) % 2147483647
-        if (this.rng < 0) { this.rng = -this.rng }
-        return this.rng
+        hi: int32 = this.rng / 127773
+        lo: int32 = this.rng % 127773
+        t: int32 = 16807 * lo - 2836 * hi
+        if (t <= 0) { t = t + 2147483647 }
+        this.rng = t
+        return t
+    }
+
+    // Dedicated PRNG for drops (avoids data race with 10 AlienInvader AI threads + mixes kill-frame entropy)
+    nextDropRand(): int32 {
+        // Advance twice with Schrage Park-Miller, mixing in player kill-frame tick
+        hi: int32 = this.dropRng / 127773
+        lo: int32 = this.dropRng % 127773
+        t: int32 = 16807 * lo - 2836 * hi
+        if (t <= 0) { t = t + 2147483647 }
+        t = t + (this.tick % 997)
+        if (t >= 2147483647) { t = t - 2147483646 }
+        hi2: int32 = t / 127773
+        lo2: int32 = t % 127773
+        t2: int32 = 16807 * lo2 - 2836 * hi2
+        if (t2 <= 0) { t2 = t2 + 2147483647 }
+        this.dropRng = t2
+        return t2
     }
 
     trySpawnDrop(x: float32, y: float32) {
         if (this.dropKind != 0) { return }
-        roll: int32 = this.nextRand() % 1000
+        roll: int32 = this.nextDropRand() % 1000
         if (roll == 0) {
             // 1 / 1000 -> Extra Life
             this.dropKind = 1
@@ -125,8 +159,11 @@ unit StarField {
     }
 
     nextStarX(): float32 {
-        this.rng = (this.rng * 1103515245 + 12345) % 2147483647
-        if (this.rng < 0) { this.rng = -this.rng }
+        hi: int32 = this.rng / 127773
+        lo: int32 = this.rng % 127773
+        t: int32 = 16807 * lo - 2836 * hi
+        if (t <= 0) { t = t + 2147483647 }
+        this.rng = t
         return ((this.rng % 792) + 4) * 1.0
     }
 
@@ -974,6 +1011,7 @@ unit MasterController {
 
     lastScore: int32 = 0
     pauseBlink: int32 = 0
+    seedClock: int32 = 1337
     wantStart: bool = false
     wantPauseToggle: bool = false
 
@@ -1016,6 +1054,8 @@ unit MasterController {
                 this.kill()
                 return
             }
+            this.seedClock = this.seedClock + 17
+            if (this.seedClock > 2000000000) { this.seedClock = 1337 }
             if (this.input.justPressed("start")) {
                 this.wantStart = true
             }
@@ -1031,6 +1071,7 @@ unit MasterController {
         title.onExit() {
             this.wantStart = false
             this.session = new GameSession()
+            this.session.ctx.seed(this.seedClock)
         }
 
         playing: [ this.wantPauseToggle -> paused, this.session.ctx.lives <= 0 -> gameover ] {
