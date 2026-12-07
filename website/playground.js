@@ -1534,8 +1534,23 @@ export class WasmRunner {
                     get_axis: (id, idx) => axis(id, idx),
                     get_button: (id, idx) => btn(id, idx),
                     is_button_down: (id, idx) => btn(id, idx),
-                    get_role_axis: (id, roleId) => axis(id, roleId),
-                    get_role_button: (id, roleId) => btn(id, roleId),
+                    get_role_axis: (id, roleId) => {
+                        // Horizon axisRoles: 0=leftX, 1=leftY, 2=rightX, 3=rightY, 4=leftTrigger, 5=rightTrigger, 6=dpadX, 7=dpadY
+                        if (roleId >= 0 && roleId <= 3) return axis(id, roleId);
+                        if (roleId === 4) { const { pad } = getPad(id); return (pad && pad.buttons[6]) ? pad.buttons[6].value : 0.0; }
+                        if (roleId === 5) { const { pad } = getPad(id); return (pad && pad.buttons[7]) ? pad.buttons[7].value : 0.0; }
+                        if (roleId === 6) return (btn(id, 15) ? 1.0 : 0.0) - (btn(id, 14) ? 1.0 : 0.0);
+                        if (roleId === 7) return (btn(id, 13) ? 1.0 : 0.0) - (btn(id, 12) ? 1.0 : 0.0);
+                        return 0.0;
+                    },
+                    get_role_button: (id, roleId) => {
+                        // Map Horizon btnRoles (0..17) -> W3C Standard Gamepad button indices
+                        // Horizon: 0=south,1=east,2=west,3=north, 4=l1,5=r1,6=l2,7=r2, 8=l3,9=r3, 10=select,11=start,12=home,13=capture, 14=dpadUp,15=dpadDown,16=dpadLeft,17=dpadRight
+                        // W3C:     0=A,1=B,2=X,3=Y, 4=LB,5=RB,6=LT,7=RT, 8=Back/Select,9=Start, 10=L3,11=R3, 12=Up,13=Down,14=Left,15=Right, 16=Home
+                        const w3cMap = [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 8, 9, 16, 17, 12, 13, 14, 15];
+                        const w3cIdx = (roleId >= 0 && roleId < w3cMap.length) ? w3cMap[roleId] : roleId;
+                        return btn(id, w3cIdx);
+                    },
                     left_x: (id) => axis(id, 0),
                     left_y: (id) => axis(id, 1),
                     right_x: (id) => axis(id, 2),

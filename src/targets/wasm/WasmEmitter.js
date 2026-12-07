@@ -1963,6 +1963,10 @@ export class WasmEmitter {
                         return 'Label';
                     }
                 }
+                if (objType && this.unitNames && this.unitNames.has(objType)) {
+                    const mNode = this._getUnitMethodNode(objType, methodName);
+                    if (mNode && mNode.returnType) return mNode.returnType;
+                }
                 if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
                     if (methodName === 'length' || methodName === 'size') {
                         return 'int32';
