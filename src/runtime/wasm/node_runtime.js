@@ -1002,11 +1002,25 @@ export class NodeWasmRuntime {
      * Load and execute a .hzc (WASM) file.
      * Returns the captured output.
      */
-    async run(wasmBytes) {
+    async run(wasmBytes, options = {}) {
         this.wasmBytes = wasmBytes;
         const wasmModule = await WebAssembly.compile(wasmBytes);
         this.wasmModule = wasmModule;
         const neededNamespaces = new Set(WebAssembly.Module.imports(wasmModule).map(i => i.module));
+
+        // Pay-for-what-you-use portable GUI host: only load browser_host.js when
+        // the .hzc binary actually imports horizon_ui or horizon_ui2d.
+        const needsGui = neededNamespaces.has('horizon_ui') || neededNamespaces.has('horizon_ui2d');
+        const headless = Boolean(options.headless || process.env.HORIZON_HEADLESS === '1' || process.argv.includes('--headless'));
+        if (needsGui && !headless) {
+            const { launchBrowserWasmHost } = await import('./browser_host.js');
+            await launchBrowserWasmHost(wasmBytes, {
+                title: options.title || 'Horizon WASM',
+                imports: [...neededNamespaces],
+            });
+            return this.output;
+        }
+
         const importObject = this.getImportObject(neededNamespaces);
         const instance = await WebAssembly.instantiate(wasmModule, importObject);
 

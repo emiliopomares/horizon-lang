@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Portable Auto-Launching Browser Canvas Host for GUI `.hzc` Binaries (`src/runtime/wasm/browser_host.js`)**:
+  - `hzc run <file.hzc>` now inspects `WebAssembly.Module.imports(mod)`: non-GUI `.hzc` binaries (`hello.hzc`, `modules.hzc`, compute benchmarks) execute directly in the terminal with zero GUI overhead, while GUI `.hzc` binaries importing `horizon_ui` or `horizon_ui2d` automatically start an ephemeral local host (`127.0.0.1:<port>`) and open the OS browser (`xdg-open` / `open` / `start`) with live canvas, keyboard, mouse, wheel, Gamepad API, and terminal log forwarding (use `--headless` to force terminal mode).
 - **Modernized Web Playground & Browser WASM Sandbox (`website/`)**:
   - Upgraded `website/server.js` with full stdlib (`lib/Horizon/**`) & package module resolution, `GET /api/examples` endpoints to load curated demos directly from `examples/`, and WASM size + import introspection metadata in `POST /api/compile`.
   - Upgraded `website/playground.js` & `website/playground.html` to true **pay-for-what-you-use lazy WASM instantiation** (`WebAssembly.Module.imports(mod)`), live keyboard/mouse/wheel input bindings on the `<canvas>`, real **Browser Gamepad API** (`navigator.getGamepads()`) for `horizon_gamepad`, `FrameBufferCanvas` pixel-buffer rendering (`beginFrame`/`setPixel`/`drawRect`/`present`), `Label` HUD rendering, `StackLayout`, `horizon_sound`, and `horizon_sys`.

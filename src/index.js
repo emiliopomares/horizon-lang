@@ -670,7 +670,7 @@ async function runWasm(filePath) {
     const wasmBytes = fs.readFileSync(filePath);
     const runtime = new NodeWasmRuntime();
     try {
-        await runtime.run(wasmBytes);
+        await runtime.run(wasmBytes, { title: path.basename(filePath) });
     } catch (e) {
         console.error(`Runtime error:`, e.stack || e);
         process.exit(1);

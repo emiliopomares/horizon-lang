@@ -532,7 +532,7 @@ class Playground {
 }
 
 // ─── Browser-Based WASM Co-routine scheduler ────────────────────────
-class WasmRunner {
+export class WasmRunner {
     constructor(wasmBytes, playground) {
         this.wasmBytes = wasmBytes;
         this.playground = playground;
@@ -1921,5 +1921,7 @@ class WasmRunner {
 
 // ─── Launch ─────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
-    window.playground = new Playground();
+    if (document.getElementById('code-editor')) {
+        window.playground = new Playground();
+    }
 });
