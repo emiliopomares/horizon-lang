@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Horizon — Logo Preview</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<style>
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, sans-serif;
+    background: #f8fafc;
+    color: #0f172a;
+    padding: 40px 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 28px;
+  }
+  .card {
+    width: 100%;
+    max-width: 760px;
+    border-radius: 14px;
+    border: 1px solid #e2e8f0;
+    padding: 40px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+    background: #ffffff;
+  }
+  .card.dark {
+    background: #0b0f17;
+    border-color: #1e293b;
+    color: #e2e8f0;
+  }
+  .label {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 12px;
+    opacity: 0.65;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 36px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="label">Light background · 560×280</div>
+    <img src="/logo.svg" alt="Horizon Logo" style="width: 560px; max-width: 100%; height: auto;">
+    <div class="row">
+      <img src="/logo.svg" alt="160px" style="width: 160px; height: auto;">
+      <img src="/logo.svg" alt="64px" style="width: 64px; height: auto;">
+      <img src="/logo.svg" alt="32px" style="width: 32px; height: auto;">
+    </div>
+  </div>
+  <div class="card dark">
+    <div class="label">Dark background · 420×210</div>
+    <img src="/logo.svg" alt="Horizon Logo Dark" style="width: 420px; max-width: 100%; height: auto;">
+  </div>
+</body>
+</html>
