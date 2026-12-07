@@ -1506,8 +1506,15 @@ export class WasmRunner {
                 const pads = new Map();
                 const getPad = (id) => {
                     const meta = pads.get(id) || { index: 0, deadzone: 0.12 };
+                    if (meta.index < 0) return { pad: null, deadzone: meta.deadzone };
                     const list = (typeof navigator !== 'undefined' && navigator.getGamepads) ? navigator.getGamepads() : [];
-                    return { pad: list[meta.index] || null, deadzone: meta.deadzone };
+                    let pad = list[meta.index] || null;
+                    if (!pad && meta.index === 0) {
+                        for (let i = 0; i < list.length; i++) {
+                            if (list[i] && list[i].connected) { pad = list[i]; break; }
+                        }
+                    }
+                    return { pad, deadzone: meta.deadzone };
                 };
                 const applyDz = (v, dz) => Math.abs(v) < dz ? 0.0 : v;
                 const btn = (id, idx) => {

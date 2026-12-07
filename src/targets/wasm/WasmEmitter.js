@@ -456,7 +456,7 @@ export class WasmEmitter {
         }
 
         // Cascade `inherit` methods down to owned child units and [ChildUnit] lists
-        if (method.isInherited) {
+        if (method.isInherit || method.isInherited) {
             const parentLayout = this.memory.getUnitLayout(unitName);
             if (parentLayout && parentLayout.fields) {
                 const forwardedArgs = (method.parameters || []).map((p, idx) =>
@@ -466,7 +466,7 @@ export class WasmEmitter {
                     const ft = field.horizonType || '';
                     if (this.unitNames.has(ft)) {
                         const childMethod = this._getUnitMethodNode(ft, method.name);
-                        if (childMethod && childMethod.isInherited) {
+                        if (childMethod && (childMethod.isInherit || childMethod.isInherited)) {
                             const childPtrTmp = this._addLocal(`$inh_c_${this._tempCounter++}`, binaryen.i32);
                             bodyExprs.push(
                                 this.module.local.set(childPtrTmp, this.module.i32.load(field.offset, 4, this.module.local.get(thisIdx, binaryen.i32)))
@@ -486,7 +486,7 @@ export class WasmEmitter {
                         const elemType = ft.slice(1, -1);
                         if (this.unitNames.has(elemType)) {
                             const childMethod = this._getUnitMethodNode(elemType, method.name);
-                            if (childMethod && childMethod.isInherited) {
+                            if (childMethod && (childMethod.isInherit || childMethod.isInherited)) {
                                 const listTmp = this._addLocal(`$inh_l_${this._tempCounter++}`, binaryen.i32);
                                 const lenTmp = this._addLocal(`$inh_n_${this._tempCounter++}`, binaryen.i32);
                                 const idxTmp = this._addLocal(`$inh_i_${this._tempCounter++}`, binaryen.i32);
@@ -1661,7 +1661,7 @@ export class WasmEmitter {
             if (parentLayout && parentLayout.fields && childLayout && childLayout.fields) {
                 const thisLocal = this._getLocal('this');
                 for (const prop of (childUnitNode.body || [])) {
-                    if ((prop.type === 'PropertyDeclaration' || prop.type === 'VariableDeclaration') && prop.isInherited) {
+                    if ((prop.type === 'PropertyDeclaration' || prop.type === 'VariableDeclaration') && (prop.isInherit || prop.isInherited)) {
                         const childField = childLayout.fields[prop.name];
                         if (!childField) continue;
                         let parentField = parentLayout.fields[prop.name];
