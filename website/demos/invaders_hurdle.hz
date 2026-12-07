@@ -14,6 +14,9 @@ from Horizon.Sound.Synth.FM import FMSynth, midiToFreq
 from Horizon.Sound.Synth.Drums import KickDrum, SnareDrum
 from Horizon.Sound.Nodes import LowPassNode, AudioMixer
 
+// Slow-Time Clock duration (seconds of real time)
+const SLOW_DURATION: float32 = 6.0
+
 // ── Global Visual Bridge (connects GameSession fade/hyperwarp to persistent StarField) ──
 class ScreenFX {
     fadeLevel: int32 = 0     // 0 = clear starfield, 10 = solid black
@@ -1282,10 +1285,10 @@ unit EnemySquadron {
 
         slowed: [ this.slowTimer <= 0.0 -> ramp_up ] {
             if (!this.paused) {
-                // Re-picking up another clock refreshes the 6s real-time window!
+                // Re-picking up another clock refreshes the real-time window!
                 if (this.ctx.slowTrigger) {
                     this.ctx.slowTrigger = false
-                    this.slowTimer = 6.0
+                    this.slowTimer = SLOW_DURATION
                 }
                 this.slowTimer = this.slowTimer - 0.032
             }
@@ -1293,7 +1296,7 @@ unit EnemySquadron {
         }
         slowed.onEnter() {
             this.setTimeScale(0.1)
-            this.slowTimer = 6.0
+            this.slowTimer = SLOW_DURATION
         }
 
         ramp_up: [ this.timeScale >= 0.995 -> normal ] {
