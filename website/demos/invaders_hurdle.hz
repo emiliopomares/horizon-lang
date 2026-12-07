@@ -9,12 +9,426 @@ from Horizon.Image import Image
 from Horizon.System.Devices.Gamepad import Gamepad
 from Horizon.Input.Mapper import InputMapper
 from Horizon.Math import sin, cos
+from Horizon.Sound.AudioOut import AudioOut
+from Horizon.Sound.Synth.FM import FMSynth, midiToFreq
+from Horizon.Sound.Synth.Drums import KickDrum, SnareDrum
+from Horizon.Sound.Nodes import LowPassNode, AudioMixer
 
 // ── Global Visual Bridge (connects GameSession fade/hyperwarp to persistent StarField) ──
 class ScreenFX {
     fadeLevel: int32 = 0     // 0 = clear starfield, 10 = solid black
     hyperWarp: bool = false  // true while ship blasts off vertically
     bannerText: string = ""
+}
+
+// ── FM Audio Bus 0: Time-Scaled Arcade Music Sequencer ──────────────────────
+// Receives `timeScale` via `->`: slows down BOTH tempo and note frequencies smoothly!
+unit MusicNode {
+    timeScaleIn: inlet float32
+    output: outlet [float32]
+
+    bass: FMSynth
+    lead: FMSynth
+    kick: KickDrum
+    snare: SnareDrum
+
+    bassSeq: [int32] = [45, 45, 48, 52, 43, 43, 47, 50, 41, 41, 45, 48, 40, 40, 44, 47]
+    leadSeq: [int32] = [69, 72, 76, 72, 67, 71, 74, 71, 65, 69, 72, 69, 64, 68, 71, 76]
+
+    timeScale: float32 = 1.0
+    pitchMult: float32 = 1.0
+    stepPhase: float32 = 0.0
+    stepIdx: int32 = 0
+    bassBaseFreq: float32 = 110.0
+    leadBaseFreq: float32 = 440.0
+    bassGate: float32 = 0.0
+    leadGate: float32 = 0.0
+
+    // 0 = title (chill arp), 1 = combat (full groove), 2 = paused (muted), 3 = gameover
+    mode: int32 = 0
+
+    constructor() {
+        this.bass = new FMSynth(44100.0, 1.0, 2.4)
+        this.bass.setFeedback(0.28)
+        this.bass.setSubMix(0.50)
+        this.bass.setEnvelope(0.025, 0.0018)
+
+        this.lead = new FMSynth(44100.0, 2.0, 1.6)
+        this.lead.setFeedback(0.18)
+        this.lead.setSubMix(0.20)
+        this.lead.setEnvelope(0.030, 0.0022)
+
+        this.kick = new KickDrum(44100.0)
+        this.snare = new SnareDrum(44100.0)
+
+        this.timeScaleIn.onUpdate = (ts: float32) {
+            this.timeScale = ts
+            // Smooth pitch scaling: 1.0x at normal speed -> ~0.415x (~1.25 octaves down) at 0.1x slow-mo!
+            this.pitchMult = 0.35 + 0.65 * ts
+            this.bass.setFrequency(this.bassBaseFreq * this.pitchMult)
+            this.lead.setFrequency(this.leadBaseFreq * this.pitchMult)
+        }
+    }
+
+    setMode(m: int32) {
+        this.mode = m
+        if (m == 2 || m == 3) {
+            this.bass.noteOff()
+            this.lead.noteOff()
+            this.bassGate = 0.0
+            this.leadGate = 0.0
+        }
+    }
+
+    renderBlock(numSamples: int32) {
+        if (this.mode == 2 || this.mode == 3) {
+            // Muted in pause / gameover (still pumps silence to keep AudioMixer synced)
+            silent: [float32] = []
+            for i: int32 in 0..numSamples {
+                silent.append(0.0)
+            }
+            this.output = silent
+            return
+        }
+
+        // Advance musical rhythm scaled by timeScale!
+        ts: float32 = this.timeScale
+        if (ts < 0.05) { ts = 0.05 }
+        stepRate: float32 = 0.135 * ts
+        if (this.mode == 0) { stepRate = 0.085 }
+
+        this.stepPhase = this.stepPhase + stepRate
+        if (this.stepPhase >= 1.0) {
+            this.stepPhase = this.stepPhase - 1.0
+            s: int32 = this.stepIdx % 16
+            this.stepIdx = (this.stepIdx + 1) % 16
+
+            bMidi: int32 = this.bassSeq[s]
+            lMidi: int32 = this.leadSeq[s]
+            this.bassBaseFreq = midiToFreq(bMidi)
+            this.leadBaseFreq = midiToFreq(lMidi)
+
+            if (this.mode == 1) {
+                // Full combat groove: FM bass + arpeggio lead + kick/snare
+                this.bass.noteOn(this.bassBaseFreq * this.pitchMult)
+                this.bassGate = 0.72
+                if ((s % 2) == 0 || s == 15) {
+                    this.lead.noteOn(this.leadBaseFreq * this.pitchMult)
+                    this.leadGate = 0.55
+                }
+                if ((s % 4) == 0) {
+                    this.kick.trigger()
+                }
+                if (s == 4 || s == 12) {
+                    this.snare.trigger()
+                }
+            } else {
+                // Title screen: softer atmospheric FM arpeggio
+                this.lead.noteOn(this.leadBaseFreq)
+                this.leadGate = 0.50
+                if ((s % 4) == 0) {
+                    this.bass.noteOn(this.bassBaseFreq)
+                    this.bassGate = 0.65
+                }
+            }
+        }
+
+        // Gate decay scaled by timeScale so notes stretch naturally in slow-mo!
+        if (this.bassGate > 0.0) {
+            this.bassGate = this.bassGate - stepRate
+            if (this.bassGate <= 0.0) { this.bass.noteOff() }
+        }
+        if (this.leadGate > 0.0) {
+            this.leadGate = this.leadGate - stepRate
+            if (this.leadGate <= 0.0) { this.lead.noteOff() }
+        }
+
+        buf: [float32] = []
+        vol: float32 = 0.42
+        if (this.mode == 0) { vol = 0.24 }
+        for i: int32 in 0..numSamples {
+            b: float32 = this.bass.nextSample() * 0.48
+            l: float32 = this.lead.nextSample() * 0.28
+            d: float32 = 0.0
+            if (this.mode == 1) {
+                d = this.kick.nextSample() * 0.46 + this.snare.nextSample() * 0.24
+            }
+            buf.append((b + l + d) * vol)
+        }
+        this.output = buf
+    }
+}
+
+// ── FM Audio Bus 1: Player Ship SFX (100% IMMUNE to timeScale via routing!) ──
+unit ShipSfxNode {
+    output: outlet [float32]
+
+    laserVoice: FMSynth
+    fxVoice: FMSynth
+
+    laserFrames: int32 = 0
+    laserFreq: float32 = 900.0
+    laserDrop: float32 = 85.0
+
+    fxFrames: int32 = 0
+    fxFreq: float32 = 440.0
+    fxDelta: float32 = 0.0
+    fxSeqStep: int32 = 0
+    fxSeqKind: int32 = 0
+
+    constructor() {
+        this.laserVoice = new FMSynth(44100.0, 1.5, 2.8)
+        this.laserVoice.setSubMix(0.20)
+        this.laserVoice.setEnvelope(0.18, 0.008)
+
+        this.fxVoice = new FMSynth(44100.0, 2.0, 3.2)
+        this.fxVoice.setSubMix(0.25)
+        this.fxVoice.setEnvelope(0.12, 0.005)
+    }
+
+    playLaser() {
+        this.laserVoice.setRatio(1.5)
+        this.laserVoice.setModIndex(2.6)
+        this.laserFreq = 960.0
+        this.laserDrop = 95.0
+        this.laserFrames = 6
+        this.laserVoice.noteOn(this.laserFreq)
+    }
+
+    playDoubleLaser() {
+        this.laserVoice.setRatio(2.5)
+        this.laserVoice.setModIndex(3.6)
+        this.laserFreq = 1220.0
+        this.laserDrop = 115.0
+        this.laserFrames = 7
+        this.laserVoice.noteOn(this.laserFreq)
+    }
+
+    playHit() {
+        this.fxSeqKind = 0
+        this.fxVoice.setRatio(1.41)
+        this.fxVoice.setModIndex(9.5)
+        this.fxVoice.setFeedback(0.75)
+        this.fxFreq = 155.0
+        this.fxDelta = -8.0
+        this.fxFrames = 14
+        this.fxVoice.noteOn(this.fxFreq)
+    }
+
+    playWarp() {
+        this.fxSeqKind = 0
+        this.fxVoice.setRatio(2.0)
+        this.fxVoice.setModIndex(4.5)
+        this.fxVoice.setFeedback(0.35)
+        this.fxFreq = 180.0
+        this.fxDelta = 36.0
+        this.fxFrames = 26
+        this.fxVoice.noteOn(this.fxFreq)
+    }
+
+    playPickup(kind: int32) {
+        this.fxVoice.setRatio(2.0)
+        this.fxVoice.setModIndex(2.2)
+        this.fxVoice.setFeedback(0.15)
+        this.fxSeqKind = kind
+        this.fxSeqStep = 0
+        this.fxDelta = 0.0
+        if (kind == 1) {
+            // Extra Life 1-UP fanfare
+            this.fxFreq = 523.25
+            this.fxFrames = 20
+        } else if (kind == 2) {
+            // Slow-Time Clock crystal chime
+            this.fxFreq = 1318.5
+            this.fxFrames = 18
+        } else {
+            // Double Shot power-up chime
+            this.fxFreq = 587.33
+            this.fxFrames = 12
+        }
+        this.fxVoice.noteOn(this.fxFreq)
+    }
+
+    renderBlock(numSamples: int32) {
+        if (this.laserFrames > 0) {
+            this.laserFrames = this.laserFrames - 1
+            this.laserFreq = this.laserFreq - this.laserDrop
+            if (this.laserFreq < 160.0) { this.laserFreq = 160.0 }
+            this.laserVoice.setFrequency(this.laserFreq)
+            if (this.laserFrames == 0) { this.laserVoice.noteOff() }
+        }
+
+        if (this.fxFrames > 0) {
+            this.fxFrames = this.fxFrames - 1
+            this.fxSeqStep = this.fxSeqStep + 1
+            if (this.fxSeqKind == 1) {
+                if (this.fxSeqStep == 5)  { this.fxVoice.setFrequency(659.25) }
+                if (this.fxSeqStep == 10) { this.fxVoice.setFrequency(783.99) }
+                if (this.fxSeqStep == 15) { this.fxVoice.setFrequency(1046.5) }
+            } else if (this.fxSeqKind == 2) {
+                if (this.fxSeqStep == 6)  { this.fxVoice.setFrequency(987.77) }
+                if (this.fxSeqStep == 12) { this.fxVoice.setFrequency(659.25) }
+            } else if (this.fxSeqKind == 3) {
+                if (this.fxSeqStep == 6)  { this.fxVoice.setFrequency(880.0) }
+            } else {
+                this.fxFreq = this.fxFreq + this.fxDelta
+                if (this.fxFreq < 45.0) { this.fxFreq = 45.0 }
+                this.fxVoice.setFrequency(this.fxFreq)
+            }
+            if (this.fxFrames == 0) {
+                this.fxVoice.noteOff()
+                this.fxSeqKind = 0
+            }
+        }
+
+        buf: [float32] = []
+        for i: int32 in 0..numSamples {
+            s: float32 = this.laserVoice.nextSample() * 0.42 + this.fxVoice.nextSample() * 0.48
+            buf.append(s)
+        }
+        this.output = buf
+    }
+}
+
+// ── FM Audio Bus 2: Enemy SFX (AFFECTED by timeScale via `->`!) ─────────────
+unit EnemySfxNode {
+    timeScaleIn: inlet float32
+    output: outlet [float32]
+
+    boomVoice: FMSynth
+    shotVoice: FMSynth
+
+    timeScale: float32 = 1.0
+    pitchMult: float32 = 1.0
+    boomTimer: float32 = 0.0
+    boomBaseFreq: float32 = 120.0
+    shotTimer: float32 = 0.0
+    shotBaseFreq: float32 = 420.0
+
+    constructor() {
+        this.boomVoice = new FMSynth(44100.0, 1.37, 11.0)
+        this.boomVoice.setFeedback(0.85)
+        this.boomVoice.setSubMix(0.30)
+        this.boomVoice.setEnvelope(0.15, 0.0035)
+
+        this.shotVoice = new FMSynth(44100.0, 2.3, 4.0)
+        this.shotVoice.setSubMix(0.15)
+        this.shotVoice.setEnvelope(0.14, 0.007)
+
+        this.timeScaleIn.onUpdate = (ts: float32) {
+            this.timeScale = ts
+            this.pitchMult = 0.35 + 0.65 * ts
+            this.boomVoice.setFrequency(this.boomBaseFreq * this.pitchMult)
+            this.shotVoice.setFrequency(this.shotBaseFreq * this.pitchMult)
+        }
+    }
+
+    playExplosion() {
+        this.boomBaseFreq = 135.0
+        this.boomTimer = 11.0
+        this.boomVoice.noteOn(this.boomBaseFreq * this.pitchMult)
+    }
+
+    playEnemyShot() {
+        this.shotBaseFreq = 460.0
+        this.shotTimer = 7.0
+        this.shotVoice.noteOn(this.shotBaseFreq * this.pitchMult)
+    }
+
+    renderBlock(numSamples: int32) {
+        ts: float32 = this.timeScale
+        if (ts < 0.08) { ts = 0.08 }
+
+        if (this.boomTimer > 0.0) {
+            this.boomTimer = this.boomTimer - ts
+            this.boomBaseFreq = this.boomBaseFreq - 6.0 * ts
+            if (this.boomBaseFreq < 38.0) { this.boomBaseFreq = 38.0 }
+            this.boomVoice.setFrequency(this.boomBaseFreq * this.pitchMult)
+            if (this.boomTimer <= 0.0) { this.boomVoice.noteOff() }
+        }
+
+        if (this.shotTimer > 0.0) {
+            this.shotTimer = this.shotTimer - ts
+            this.shotBaseFreq = this.shotBaseFreq - 32.0 * ts
+            if (this.shotBaseFreq < 120.0) { this.shotBaseFreq = 120.0 }
+            this.shotVoice.setFrequency(this.shotBaseFreq * this.pitchMult)
+            if (this.shotTimer <= 0.0) { this.shotVoice.noteOff() }
+        }
+
+        buf: [float32] = []
+        for i: int32 in 0..numSamples {
+            s: float32 = this.boomVoice.nextSample() * 0.52 + this.shotVoice.nextSample() * 0.28
+            buf.append(s)
+        }
+        this.output = buf
+    }
+}
+
+// ── Persistent AudioEngine (FM Graph with `->` Signal + Audio Bus Routing) ──
+unit AudioEngine {
+    timeScaleOut: outlet float32
+
+    musicNode: MusicNode
+    musicFilter: LowPassNode
+    shipSfx: ShipSfxNode
+    enemySfx: EnemySfxNode
+    mixer: AudioMixer
+    audioOut: AudioOut
+
+    constructor() {
+        this.musicNode   = new MusicNode()
+        this.musicFilter = new LowPassNode()
+        this.shipSfx     = new ShipSfxNode()
+        this.enemySfx    = new EnemySfxNode()
+        this.mixer       = new AudioMixer(0.62, 0.78, 0.62)
+        this.audioOut    = new AudioOut(44100, 1, 735)
+
+        this.musicFilter.setCutoff(7200.0, 0.85, 44100.0)
+
+        // 1) Time-scale control routing (->): affects Music + Enemy SFX, NEVER Ship SFX!
+        this.timeScaleOut -> this.musicNode.timeScaleIn
+        this.timeScaleOut -> this.enemySfx.timeScaleIn
+
+        // 2) Audio block routing (->): 3 independent buses into AudioMixer -> AudioOut
+        this.musicNode -> this.musicFilter -> this.mixer.in0
+        this.shipSfx   -> this.mixer.in1
+        this.enemySfx  -> this.mixer.in2
+        this.mixer     -> this.audioOut
+
+        this.timeScaleOut = 1.0
+    }
+
+    setTimeScale(ts: float32) {
+        this.timeScaleOut = ts
+        this.musicFilter.setCutoff(950.0 + 6250.0 * ts, 0.85, 44100.0)
+    }
+
+    setMusicMode(m: int32) {
+        this.musicNode.setMode(m)
+    }
+
+    playLaser() { this.shipSfx.playLaser() }
+    playDoubleLaser() { this.shipSfx.playDoubleLaser() }
+    playHit() { this.shipSfx.playHit() }
+    playWarp() { this.shipSfx.playWarp() }
+    playPickup(kind: int32) { this.shipSfx.playPickup(kind) }
+    playExplosion() { this.enemySfx.playExplosion() }
+    playEnemyShot() { this.enemySfx.playEnemyShot() }
+
+    shutdown() {
+        this.audioOut.close()
+        this.audioOut.kill()
+    }
+
+    loop {
+        // Latch Ship & Enemy SFX buses first, then Music bus triggers AudioMixer -> AudioOut!
+        this.shipSfx.renderBlock(735)
+        this.enemySfx.renderBlock(735)
+        this.musicNode.renderBlock(735)
+        if (!this.audioOut.isOpen()) {
+            .= Async.delay(0.016)
+        }
+    }
 }
 
 // ── Per-Match Shared Context (created fresh with each GameSession, injected via `inherit`) ──
@@ -230,6 +644,7 @@ unit StarField {
 unit PowerUpDrop {
     inherit canvas: FrameBufferCanvas
     inherit ctx: SessionContext
+    inherit audio: AudioEngine
 
     sprite: Sprite = new Sprite()
     imgLife: Image
@@ -280,6 +695,7 @@ unit PowerUpDrop {
             if (dx < 28.0 && dy < 28.0) {
                 k: int32 = this.ctx.dropKind
                 this.ctx.dropKind = 0
+                this.audio.playPickup(k)
                 if (k == 1) {
                     this.ctx.lives = this.ctx.lives + 1
                     Console.log($"[Pickup] EXTRA LIFE! Lives = {this.ctx.lives}")
@@ -313,6 +729,7 @@ unit PlayerShip {
     inherit ctx: SessionContext
     inherit input: InputMapper
     inherit fx: ScreenFX
+    inherit audio: AudioEngine
 
     shipSprite: Sprite = new Sprite()
     laserSprite: Sprite = new Sprite()
@@ -390,6 +807,7 @@ unit PlayerShip {
                     this.ctx.laser2X = this.ctx.playerX + 15.0
                     this.ctx.laser2Y = this.ctx.playerY - 24.0
                     this.cooldown = 10
+                    this.audio.playDoubleLaser()
                 }
             } else if (!this.ctx.laserActive) {
                 this.ctx.laserId = this.ctx.laserId + 1
@@ -397,6 +815,7 @@ unit PlayerShip {
                 this.ctx.laserX = this.ctx.playerX
                 this.ctx.laserY = this.ctx.playerY - 28.0
                 this.cooldown = 10
+                this.audio.playLaser()
             }
         }
 
@@ -499,6 +918,7 @@ unit PlayerShip {
 
                 this.shipSprite.setImage(this.imgBoost)
                 this.fx.hyperWarp = true
+                this.audio.playWarp()
                 this.warpVy = 1.6
                 while (this.ctx.playerY > -70.0) {
                     this.warpVy = this.warpVy * 1.09 + 0.35
@@ -568,6 +988,7 @@ unit PlayerShip {
 unit AlienInvader {
     inherit canvas: FrameBufferCanvas
     inherit ctx: SessionContext
+    inherit audio: AudioEngine
 
     sprite: Sprite = new Sprite()
     imgScout: Image
@@ -701,6 +1122,7 @@ unit AlienInvader {
                             this.ctx.enemyLaserActive = true
                             this.ctx.enemyLaserX = this.x
                             this.ctx.enemyLaserY = this.y + 22.0
+                            this.audio.playEnemyShot()
                         }
                     }
                 }
@@ -738,6 +1160,7 @@ unit AlienInvader {
                     if (pdx < 0.0) { pdx = -pdx }
                     if (pdy < 0.0) { pdy = -pdy }
                     if (pdx < 22.0 && pdy < 22.0) {
+                        if (this.ctx.playerInvuln <= 0.0) { this.audio.playHit() }
                         this.ctx.damagePlayer()
                         this.ctx.aliveAliens = this.ctx.aliveAliens - 1
                         if (this.ctx.activeDivers > 0) { this.ctx.activeDivers = this.ctx.activeDivers - 1 }
@@ -768,6 +1191,7 @@ unit AlienInvader {
             this.wantEvade = false
             this.wantDive = false
             this.sprite.setImage(this.imgBoom)
+            this.audio.playExplosion()
             // Roll power-up drop at enemy death position!
             this.ctx.trySpawnDrop(this.x, this.y)
         }
@@ -793,6 +1217,7 @@ unit AlienInvader {
 unit EnemySquadron {
     inherit canvas: FrameBufferCanvas
     inherit ctx: SessionContext
+    inherit audio: AudioEngine
 
     aliens: [AlienInvader] = []
     timeScale: float32 = 1.0
@@ -820,6 +1245,7 @@ unit EnemySquadron {
     inherit setTimeScale(ts: float32) {
         this.timeScale = ts
         this.ctx.enemyTimeScale = ts
+        this.audio.setTimeScale(ts)
     }
 
     inherit teardown() {
@@ -880,6 +1306,7 @@ unit GameSession {
     inherit canvas: FrameBufferCanvas
     inherit input: InputMapper
     inherit fx: ScreenFX
+    inherit audio: AudioEngine
 
     ctx: SessionContext = new SessionContext()
     enemyLaserSprite: Sprite = new Sprite()
@@ -937,6 +1364,7 @@ unit GameSession {
                     if (dx < 18.0 && dy < 18.0) {
                         this.ctx.enemyLaserActive = false
                         this.enemyLaserSprite.setPosition(-200.0, -200.0)
+                        if (this.ctx.playerInvuln <= 0.0) { this.audio.playHit() }
                         this.ctx.damagePlayer()
                     }
                 }
@@ -1001,6 +1429,7 @@ unit MasterController {
     gp: Gamepad
     input: InputMapper
     fx: ScreenFX = new ScreenFX()
+    audio: AudioEngine
     stars: StarField
     session: GameSession
 
@@ -1039,8 +1468,9 @@ unit MasterController {
         this.root.add(this.hudControls)
         this.win.root = this.root
 
+        this.audio = new AudioEngine()
         this.stars = new StarField()
-        Console.log("INVADERS HURDLE! Harel Statecharts + Drops + Time Dilation ready!")
+        Console.log("INVADERS HURDLE! Harel Statecharts + FM Audio Graph + Time Dilation ready!")
     }
 
     behavior {
@@ -1058,7 +1488,9 @@ unit MasterController {
             this.wantStart = false
             this.fx.fadeLevel = 0
             this.fx.hyperWarp = false
-            this.hudTop.setText("INVADERS HURDLE!  //  Harel Statecharts + Orthogonal HSM")
+            this.audio.setTimeScale(1.0)
+            this.audio.setMusicMode(0)
+            this.hudTop.setText("INVADERS HURDLE!  //  Harel Statecharts + FM Audio Graph")
             this.hudCenter.setText("     I N V A D E R S   H U R D L E !").setColor(56, 189, 248)
             this.hudSub.setText("Click Canvas & Press SPACE / ENTER / START to Launch")
         }
@@ -1082,6 +1514,7 @@ unit MasterController {
         }
         playing.onEnter() {
             this.wantPauseToggle = false
+            this.audio.setMusicMode(1)
             this.hudCenter.setText("")
             this.hudSub.setText("")
         }
@@ -1102,6 +1535,7 @@ unit MasterController {
             this.wantPauseToggle = false
             this.pauseBlink = 0
             this.session.pause()
+            this.audio.setMusicMode(2)
             this.hudSub.setText("Press P or START to Resume  (selective inherit pause)")
         }
         paused.onExit() {
@@ -1121,6 +1555,8 @@ unit MasterController {
         }
         gameover.onEnter() {
             this.lastScore = this.session.ctx.score
+            this.audio.setTimeScale(1.0)
+            this.audio.setMusicMode(3)
             this.session.teardown()
             this.session.kill()
             Console.log($"[MasterController] GameSession destroyed! Final score: {this.lastScore}")
