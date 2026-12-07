@@ -1906,6 +1906,7 @@ namespace Horizon {
 
                 BaseUnit(std::string name) : unitName(name) { uuid = UUID::generate(); }
                 virtual ~BaseUnit() { kill(); }
+                virtual void _attachCanvas(void*) {}
                 virtual Type getType() const { return Type(unitName); }
 
                 static BaseUnit* current() { return current_unit; }
@@ -4797,6 +4798,13 @@ namespace Horizon {
 
             FrameBufferCanvas(int w, int h) : BaseUnit("FrameBufferCanvas"), width(w), height(h), pixels(static_cast<size_t>(std::max(1, w)) * static_cast<size_t>(std::max(1, h)), 0x0f141cu) {}
             ~FrameBufferCanvas() override {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    for (auto* s : sprites) {
+                        if (s) s->_attachCanvas(nullptr);
+                    }
+                    sprites.clear();
+                }
 #ifdef HORIZON_HAS_X11
                 if (ximage) { ximage->data = nullptr; XDestroyImage(ximage); ximage = nullptr; }
 #endif
@@ -4902,11 +4910,14 @@ namespace Horizon {
             }
             void add(System::Distributed::BaseUnit* sprite) {
                 std::lock_guard<std::mutex> lock(mtx);
+                if (!sprite) return;
                 sprites.push_back(sprite);
+                sprite->_attachCanvas(this);
             }
             void remove(System::Distributed::BaseUnit* sprite) {
                 std::lock_guard<std::mutex> lock(mtx);
                 sprites.erase(std::remove(sprites.begin(), sprites.end(), sprite), sprites.end());
+                if (sprite) sprite->_attachCanvas(nullptr);
             }
 
             void draw(Display* d, ::Window win, GC gc) override {}
@@ -5276,17 +5287,19 @@ namespace Horizon {
             int maskW = 0, maskH = 0;
 #endif
             bool sprite_dirty = true;
+            FrameBufferCanvas* attachedCanvas = nullptr;
+
+            void _attachCanvas(void* c) override {
+                attachedCanvas = static_cast<FrameBufferCanvas*>(c);
+            }
 
             Sprite() : BaseUnit("Sprite"), position(0.0f, 0.0f), scale(1.0f, 1.0f), rotation(0.0f) {}
             ~Sprite() {
-#ifdef HORIZON_HAS_X11
-                if (mask_display) {
-                    if (temp_mask_gc) XFreeGC(mask_display, temp_mask_gc);
-                    if (mask_pixmap) XFreePixmap(mask_display, mask_pixmap);
-                    if (sprite_gc) XFreeGC(mask_display, sprite_gc);
-                    if (sprite_pixmap) XFreePixmap(mask_display, sprite_pixmap);
+                if (attachedCanvas) {
+                    auto* c = attachedCanvas;
+                    attachedCanvas = nullptr;
+                    c->remove(this);
                 }
-#endif
             }
 
             void setVisible(bool v) {

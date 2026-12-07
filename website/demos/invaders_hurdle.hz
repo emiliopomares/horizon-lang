@@ -171,7 +171,6 @@ unit PlayerShip {
         this.stopped = true
         this.shipSprite.setPosition(-200.0, -200.0)
         this.laserSprite.setPosition(-200.0, -200.0)
-        this.kill()
     }
 
     applyBankSprite() {
@@ -326,7 +325,6 @@ unit AlienInvader {
     inherit teardown() {
         this.stopped = true
         this.sprite.setPosition(-200.0, -200.0)
-        this.kill()
     }
 
     hitByPlayerLaser(): bool {
