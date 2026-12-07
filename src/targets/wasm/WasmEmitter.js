@@ -4053,13 +4053,36 @@ export class WasmEmitter {
                 leafBehaviors.push('main');
             }
         }
+        const otherStmts = unitNode.body.filter(e =>
+            e.type !== 'PropertyDeclaration' &&
+            e.type !== 'ConstructorDeclaration' &&
+            e.type !== 'MethodDeclaration' &&
+            e.type !== 'BehaviorDeclaration' &&
+            e.type !== 'VariableDeclaration' &&
+            e.type !== 'InletDeclaration' &&
+            e.type !== 'OutletDeclaration'
+        );
+        if (otherStmts.length > 0 && this._hasAsyncOrLoop(otherStmts)) {
+            leafBehaviors.push('_body');
+        }
         return leafBehaviors;
+    }
+
+    _hasAsyncOrLoop(stmts) {
+        for (const s of (stmts || [])) {
+            if (!s || typeof s !== 'object') continue;
+            if (s.type === 'LoopStatement' || s.type === 'AwaitExpression') return true;
+            if (Array.isArray(s.body) && this._hasAsyncOrLoop(s.body)) return true;
+            if (Array.isArray(s.consequent) && this._hasAsyncOrLoop(s.consequent)) return true;
+            if (Array.isArray(s.alternate) && this._hasAsyncOrLoop(s.alternate)) return true;
+        }
+        return false;
     }
 
     _compileStartBehaviors(unitNode) {
         const unitName = unitNode.name;
-        const leafBehaviors = this._getUnitBehaviors(unitNode);
-        const otherStmts = unitNode.body.filter(e => 
+        const leafBehaviors = [...this._getUnitBehaviors(unitNode)];
+        const otherStmts = unitNode.body.filter(e =>
             e.type !== 'PropertyDeclaration' &&
             e.type !== 'ConstructorDeclaration' &&
             e.type !== 'MethodDeclaration' &&
@@ -4071,8 +4094,16 @@ export class WasmEmitter {
 
         if (leafBehaviors.length === 0 && otherStmts.length === 0) return;
 
+        // If unit-level statements contain a loop or async (.=) outside any explicit `behavior {}`,
+        // compile them as a cooperative coroutine (already pre-registered in _getUnitBehaviors).
+        let syncInitStmts = otherStmts;
+        if (otherStmts.length > 0 && this._hasAsyncOrLoop(otherStmts)) {
+            this._compileBehavior(unitName, { body: otherStmts }, '_body');
+            syncInitStmts = [];
+        }
+
         const funcName = `${unitName}._start_behaviors`;
-        
+
         this.currentLocals = new Map();
         this.localCounter = 0;
         this.localsList = [];
@@ -4083,8 +4114,8 @@ export class WasmEmitter {
 
         const exprs = [];
 
-        // 1. Compile unit-level initialization statements
-        for (const stmt of otherStmts) {
+        // 1. Compile synchronous unit-level initialization statements (if any)
+        for (const stmt of syncInitStmts) {
             const expr = this._compileStatement(stmt);
             if (expr !== null) exprs.push(expr);
         }

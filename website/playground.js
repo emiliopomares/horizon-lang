@@ -40,23 +40,21 @@ unit TennisBall {
         this.canvas.add(this.sprite)
     }
 
-    behavior {
-        loop {
-            this.posX = this.posX + this.velX
-            this.posY = this.posY + this.velY
-            this.rot = this.rot + 0.06
-            this.sprite.setPosition(this.posX, this.posY)
-            this.sprite.setRotation(this.rot)
+    loop {
+        this.posX = this.posX + this.velX
+        this.posY = this.posY + this.velY
+        this.rot = this.rot + 0.06
+        this.sprite.setPosition(this.posX, this.posY)
+        this.sprite.setRotation(this.rot)
 
-            if (this.posX > 760.0 || this.posX < 40.0) {
-                this.velX = -this.velX
-            }
-            if (this.posY > 560.0 || this.posY < 40.0) {
-                this.velY = -this.velY
-            }
-
-            .= Async.delay(0.016)
+        if (this.posX > 760.0 || this.posX < 40.0) {
+            this.velX = -this.velX
         }
+        if (this.posY > 560.0 || this.posY < 40.0) {
+            this.velY = -this.velY
+        }
+
+        .= Async.delay(0.016)
     }
 }
 
@@ -102,24 +100,22 @@ unit PlasmaDemo {
         Console.log("Rendering real-time plasma in WASM...")
     }
 
-    behavior {
-        loop {
-            this.canvas.beginFrame()
-            for y: int32 in 0..120 {
-                fy: float32 = y * 0.06
-                for x: int32 in 0..160 {
-                    fx: float32 = x * 0.05
-                    v: float32 = sin(fx + this.t) + cos(fy - this.t * 0.8) + sin((fx + fy) * 0.5 + this.t)
-                    r: int32 = 128 + sin(v * 1.5) * 127
-                    g: int32 = 128 + sin(v * 1.5 + 2.1) * 127
-                    b: int32 = 128 + sin(v * 1.5 + 4.2) * 127
-                    this.canvas.setPixel(x, y, r, g, b)
-                }
+    loop {
+        this.canvas.beginFrame()
+        for y: int32 in 0..120 {
+            fy: float32 = y * 0.06
+            for x: int32 in 0..160 {
+                fx: float32 = x * 0.05
+                v: float32 = sin(fx + this.t) + cos(fy - this.t * 0.8) + sin((fx + fy) * 0.5 + this.t)
+                r: int32 = 128 + sin(v * 1.5) * 127
+                g: int32 = 128 + sin(v * 1.5 + 2.1) * 127
+                b: int32 = 128 + sin(v * 1.5 + 4.2) * 127
+                this.canvas.setPixel(x, y, r, g, b)
             }
-            this.canvas.present()
-            this.t = this.t + 0.12
-            .= Async.delay(0.033)
         }
+        this.canvas.present()
+        this.t = this.t + 0.12
+        .= Async.delay(0.033)
     }
 }
 
