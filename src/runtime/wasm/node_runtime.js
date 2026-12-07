@@ -64,7 +64,7 @@ export class NodeWasmRuntime {
     allocString(str) {
         if (!this.memory) return 0;
         const bytes = new TextEncoder().encode(String(str) + '\0');
-        const ptr = this.globalHp || 1024;
+        const ptr = this.globalHp || 196608;
         this.globalHp = ptr + bytes.length;
         new Uint8Array(this.memory.buffer).set(bytes, ptr);
         return ptr;

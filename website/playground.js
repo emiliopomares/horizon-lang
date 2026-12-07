@@ -545,7 +545,7 @@ export class WasmRunner {
         this.nextTaskId = 1;
         this.activeDelays = new Map(); // id -> { endTime, resolved }
         this.currentDelayTaskId = null;
-        this.globalHp = 1024; // Simple linear heap pointer starts above static data
+        this.globalHp = 196608; // Host scratch string heap (192 KB), well above static data & WASM __hp
         
         this.windows = new Map();
         this.sprites = new Map();
