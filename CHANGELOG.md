@@ -9,6 +9,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Reactive Signal Piping & Easing Curves (`->`) Showcase Demo (`website/demos/easing_piping_web.hz`, `examples/easing_piping_demo.hz`)**:
+  - Demonstrates Horizon's reactive `inlet`/`outlet` `->` piping operator visually in both Web Playground (WASM) and Native C++20: a binary 0/1 button (`Space`/`Enter`/Gamepad `A`) drives a configurable `LinearRamp` (speed adjustable with `Up`/`Down`/Stick Y), which fans out via `->` to `EaseInNode` (cubic), `EaseOutNode` (cubic), and `EaseBounceNode` (overshoot `<0` / `>1`), feeding 5 `ReactiveSprite`s on the right whose scale `[minScale, maxScale]` responds in real time (Row 1 direct 0/1 step, Row 2 linear, Row 3 ease-in, Row 4 ease-out, Row 5 bounce/overshoot) with live signal meters and wiring diagram.
+  - Registered in `website/server.js` (`web:easing_piping`) alongside `web:gamepad`.
+- **"Invaders Hurdle!" v3 — Common `EnemySquadron` Parent, Power-Up Drops, Double-Shot & Time-Dilation Ramp HSM (`website/demos/invaders_hurdle.hz`, `examples/invaders_hurdle.hz`)**:
+  - Wrapped all 10 `AlienInvader` actors in a common parent unit `EnemySquadron` propagating `inherit pause()`, `inherit resume()`, `inherit teardown()`, and `inherit setTimeScale(ts)`.
+  - Implemented `EnemySquadron`'s Time-Dilation Ramp HSM (`normal` → `ramp_down` to `0.1` → `slowed` for 6.0s real time → `ramp_up` back to `1.0`).
+  - Added `PowerUpDrop` HSM and 3 transparent RGBA drop sprites (`website/assets/invaders/drop_life.png`, `drop_clock.png`, `drop_double.png`): enemies roll drops on death (`1/1000` Extra Life, `1/200` Slow-Time Clock triggering `EnemySquadron`'s time ramp, `1/20` Double Shot twin wing lasers lost on losing a life).
+  - Refactored `PlayerShip` to orthogonal `behavior: parallel` (`flight` || `shield`), declarative `[ cond -> Target ]` transitions, `onEnter`/`onExit` hooks, 5-pose banking, cinematic wave warp-out/fade/warp-in, and RAII `Sprite <-> FrameBufferCanvas` auto-detach in `src/runtime/cpp/horizon_runtime.hpp`.
 - **"Invaders Hurdle!" HSM Arcade Showcase & Web-Tailored Playground Demos (`website/demos/`)**:
   - Built `website/demos/invaders_hurdle.hz`: full HSM + `inherit` + `InputMapper` arcade game with 3-layer twinkling parallax starfield, banking starfighter (`ship_left.png` / `ship_center.png` / `ship_right.png`), 10 autonomous HSM enemy actors (`formation` → `evading` laser dodge / `diving` sinusoidal attack → `exploding` → `dead`), title screen, lives/score/wave HUD, game over, and hierarchical `inherit pause()` / `inherit resume()` cascade across all 13 actors.
   - Generated 8 transparent RGBA sprites in `website/assets/invaders/` with automatic `/assets/*` loading in `website/playground.js` and `src/runtime/wasm/browser_host.js`.

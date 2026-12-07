@@ -1,0 +1,312 @@
+#meta = {appid = "com.axioma.easing_piping_demo"}
+// Horizon Dataflow Signal & Easing Piping Showcase (->)
+// Hold SPACE / ENTER (or Gamepad A) to trigger the binary 0/1 button and watch
+// how -> pipes the signal through Linear Ramp, Ease-In, Ease-Out & Overshoot/Bounce
+// directly into 5 Sprite scales in real time!
+// Up/Down arrows (or Stick Y) adjust the Linear Ramp speed.
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas, Sprite
+from Horizon.Image import Image
+from Horizon.System.IO import Console
+from Horizon.System import Async
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Input.Mapper import InputMapper
+
+// ── 1. Binary Button Source (0.0 or 1.0) ────────────────────────────────────
+unit BinaryButton {
+    output: outlet float32
+    val: float32 = 0.0
+
+    setPressed(pressed: bool) {
+        next: float32 = 0.0
+        if (pressed) { next = 1.0 }
+        if (next != this.val) {
+            this.val = next
+            this.output = next
+        }
+    }
+}
+
+// ── 2. Configurable Linear Ramp (0.0 <-> 1.0) ───────────────────────────────
+unit LinearRamp {
+    input: inlet float32
+    output: outlet float32
+    target: float32 = 0.0
+    value: float32 = 0.0
+    speed: float32 = 1.4   // units per second (adjustable!)
+
+    constructor() {
+        this.input.onUpdate = (v: float32) {
+            this.target = v
+        }
+    }
+
+    step(dt: float32) {
+        if (this.value < this.target) {
+            this.value = this.value + this.speed * dt
+            if (this.value > this.target) { this.value = this.target }
+            this.output = this.value
+        } else if (this.value > this.target) {
+            this.value = this.value - this.speed * dt
+            if (this.value < this.target) { this.value = this.target }
+            this.output = this.value
+        }
+    }
+}
+
+// ── 3. Easing Shaper Nodes (pure reactive inlet -> outlet transforms!) ──────
+unit EaseInNode {
+    input: inlet float32
+    output: outlet float32
+    val: float32 = 0.0
+
+    constructor() {
+        this.input.onUpdate = (t: float32) {
+            // Cubic ease-in: t^3
+            this.val = t * t * t
+            this.output = this.val
+        }
+    }
+}
+
+unit EaseOutNode {
+    input: inlet float32
+    output: outlet float32
+    val: float32 = 0.0
+
+    constructor() {
+        this.input.onUpdate = (t: float32) {
+            // Cubic ease-out: 1 - (1 - t)^3
+            u: float32 = 1.0 - t
+            this.val = 1.0 - (u * u * u)
+            this.output = this.val
+        }
+    }
+}
+
+unit EaseBounceNode {
+    input: inlet float32
+    output: outlet float32
+    val: float32 = 0.0
+
+    constructor() {
+        this.input.onUpdate = (t: float32) {
+            // Elastic Back-InOut overshoot: dips slightly below 0 and overshoots above 1!
+            c1: float32 = 2.6
+            c3: float32 = c1 + 1.0
+            u: float32 = t - 1.0
+            if (t <= 0.001) {
+                this.val = 0.0
+            } else if (t >= 0.999) {
+                this.val = 1.0
+            } else if (t < 0.5) {
+                p: float32 = 2.0 * t
+                this.val = 0.5 * (p * p * ((c3 * p) - c1))
+            } else {
+                p: float32 = 2.0 * u
+                this.val = 0.5 * (p * p * ((c3 * p) + c1) + 2.0)
+            }
+            this.output = this.val
+        }
+    }
+}
+
+// ── 4. Reactive Scaled Sprite Sink (maps 0..1 signal to [minScale, maxScale]) ──
+unit ReactiveSprite {
+    inherit canvas: FrameBufferCanvas
+
+    scaleIn: inlet float32
+    sprite: Sprite = new Sprite()
+    minScale: float32 = 0.45
+    maxScale: float32 = 1.35
+    currentVal: float32 = 0.0
+    posX: float32 = 690.0
+    posY: float32 = 120.0
+
+    constructor(y: float32) {
+        this.posY = y
+        img: Image = Image.load("website/assets/invaders/ship_center.png")
+        this.sprite.setImage(img)
+        this.sprite.setPosition(this.posX, this.posY)
+        this.sprite.setScale(this.minScale, this.minScale)
+        this.canvas.add(this.sprite)
+
+        this.scaleIn.onUpdate = (v: float32) {
+            this.currentVal = v
+            s: float32 = this.minScale + v * (this.maxScale - this.minScale)
+            if (s < 0.15) { s = 0.15 }
+            this.sprite.setScale(s, s)
+        }
+    }
+}
+
+// ── 5. Main Visual Piping Demo ──────────────────────────────────────────────
+unit EasingPipingDemo {
+    win: Window = new Window("Horizon Signal & Easing Piping (->) Showcase")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    gp: Gamepad
+    input: InputMapper
+
+    hudTitle: Label = new Label("SIGNAL & EASING PIPING (->)  //  Hold SPACE or Gamepad A")
+    hudSpeed: Label = new Label("Ramp Speed: 1.40 /s  (Up/Down arrows to adjust)")
+    lblRow1: Label  = new Label("1. DIRECT (Step 0/1)")
+    lblRow2: Label  = new Label("2. LINEAR RAMP")
+    lblRow3: Label  = new Label("3. EASE-IN (t^3)")
+    lblRow4: Label  = new Label("4. EASE-OUT (1-(1-t)^3)")
+    lblRow5: Label  = new Label("5. BOUNCE / OVERSHOOT (<0 / >1)")
+
+    btn: BinaryButton = new BinaryButton()
+    ramp: LinearRamp = new LinearRamp()
+    easeIn: EaseInNode = new EaseInNode()
+    easeOut: EaseOutNode = new EaseOutNode()
+    easeBounce: EaseBounceNode = new EaseBounceNode()
+
+    spDirect: ReactiveSprite
+    spLinear: ReactiveSprite
+    spEaseIn: ReactiveSprite
+    spEaseOut: ReactiveSprite
+    spBounce: ReactiveSprite
+
+    constructor() {
+        this.gp = new Gamepad(0)
+        this.input = new InputMapper(this.win, this.gp)
+        this.input.bindAction("trigger", "Space", "south")
+        this.input.bindKey("trigger", "Enter")
+        this.input.bindAxis("speed", "Down", "Up", "leftY")
+        this.input.bindAction("quit", "Escape", "select")
+
+        this.spDirect = new ReactiveSprite(125.0)
+        this.spLinear = new ReactiveSprite(220.0)
+        this.spEaseIn = new ReactiveSprite(315.0)
+        this.spEaseOut = new ReactiveSprite(410.0)
+        this.spBounce = new ReactiveSprite(505.0)
+
+        // ── Declarative Dataflow Piping Graph (->) ──────────────────────────
+        // Row 1: Direct abrupt 0/1 step
+        this.btn.output -> this.spDirect.scaleIn
+
+        // Shared Linear Ramp fed by the binary button
+        this.btn.output -> this.ramp.input
+
+        // Row 2: Direct linear ramp
+        this.ramp.output -> this.spLinear.scaleIn
+
+        // Rows 3, 4, 5: Shaped through EaseIn, EaseOut, and Bounce nodes
+        this.ramp.output -> this.easeIn.input
+        this.easeIn.output -> this.spEaseIn.scaleIn
+
+        this.ramp.output -> this.easeOut.input
+        this.easeOut.output -> this.spEaseOut.scaleIn
+
+        this.ramp.output -> this.easeBounce.input
+        this.easeBounce.output -> this.spBounce.scaleIn
+
+        this.hudTitle.setPosition(18, 14).setColor(56, 189, 248)
+        this.hudSpeed.setPosition(18, 40).setColor(251, 191, 36)
+        this.lblRow1.setPosition(365, 92).setColor(226, 232, 240)
+        this.lblRow2.setPosition(365, 187).setColor(226, 232, 240)
+        this.lblRow3.setPosition(365, 282).setColor(226, 232, 240)
+        this.lblRow4.setPosition(365, 377).setColor(226, 232, 240)
+        this.lblRow5.setPosition(365, 472).setColor(244, 63, 94)
+
+        this.root.add(this.canvas)
+        this.root.add(this.hudTitle)
+        this.root.add(this.hudSpeed)
+        this.root.add(this.lblRow1)
+        this.root.add(this.lblRow2)
+        this.root.add(this.lblRow3)
+        this.root.add(this.lblRow4)
+        this.root.add(this.lblRow5)
+        this.win.root = this.root
+
+        Console.log("Easing Piping (->) Showcase ready! Click canvas and hold SPACE / ENTER / Gamepad A.")
+    }
+
+    drawMeter(y: float32, val: float32, barCol: string) {
+        // Track (0.0 .. 1.0 with extra overshoot headroom!)
+        this.canvas.drawRect(365.0, y - 8.0, 210.0, 16.0, "#1e293b", 1)
+        // 0.0 and 1.0 reference ticks
+        this.canvas.drawLine(390.0, y - 13.0, 390.0, y + 13.0, "#475569", 1.0)
+        this.canvas.drawLine(550.0, y - 13.0, 550.0, y + 13.0, "#475569", 1.0)
+        // Signal bar
+        x0: float32 = 390.0
+        x1: float32 = 390.0 + val * 160.0
+        if (x1 >= x0) {
+            this.canvas.drawRect(x0, y - 6.0, x1 - x0, 12.0, barCol, 1)
+        } else {
+            this.canvas.drawRect(x1, y - 6.0, x0 - x1, 12.0, "#f43f5e", 1)
+        }
+        // Wire to sprite
+        this.canvas.drawLine(575.0, y, 645.0, y, barCol, 2.0)
+    }
+
+    loop {
+        this.input.poll()
+        if (this.input.justPressed("quit")) { this.gp.kill()
+ this.kill()
+ return }
+
+        spDelta: float32 = this.input.axis("speed")
+        if (spDelta > 0.2 || spDelta < -0.2) {
+            this.ramp.speed = this.ramp.speed + spDelta * 0.04
+            if (this.ramp.speed < 0.3) { this.ramp.speed = 0.3 }
+            if (this.ramp.speed > 5.0) { this.ramp.speed = 5.0 }
+        }
+
+        pressed: bool = this.input.isDown("trigger")
+        this.btn.setPressed(pressed)
+        this.ramp.step(0.016)
+
+        this.canvas.beginFrame()
+        this.canvas.clear("#070b14")
+
+        // Left: Binary Button Node (0/1)
+        btnCol: string = "#1e293b"
+        if (pressed) { btnCol = "#38bdf8" }
+        this.canvas.drawCircle(72.0, 315.0, 34.0, btnCol, 1)
+        this.canvas.drawCircle(72.0, 315.0, 34.0, "#94a3b8", 0)
+
+        // Direct wire from button to Row 1
+        w1Col: string = "#334155"
+        if (pressed) { w1Col = "#38bdf8" }
+        this.canvas.drawLine(106.0, 315.0, 150.0, 125.0, w1Col, 2.5)
+        this.canvas.drawLine(150.0, 125.0, 365.0, 125.0, w1Col, 2.5)
+
+        // Wire from button to LinearRamp node
+        this.canvas.drawLine(106.0, 315.0, 185.0, 315.0, w1Col, 2.5)
+
+        // LinearRamp Node box
+        this.canvas.drawRect(185.0, 278.0, 96.0, 74.0, "#0f172a", 1)
+        this.canvas.drawRect(189.0, 342.0 - this.ramp.value * 58.0, 88.0, this.ramp.value * 58.0, "#1d4ed8", 1)
+        this.canvas.drawRect(185.0, 278.0, 96.0, 74.0, "#64748b", 0)
+
+        // Fan-out wires from LinearRamp to Rows 2, 3, 4, 5
+        fanCol: string = "#334155"
+        if (this.ramp.value > 0.02) { fanCol = "#60a5fa" }
+        this.canvas.drawLine(281.0, 315.0, 365.0, 220.0, fanCol, 2.0)
+        this.canvas.drawLine(281.0, 315.0, 365.0, 315.0, fanCol, 2.0)
+        this.canvas.drawLine(281.0, 315.0, 365.0, 410.0, fanCol, 2.0)
+        this.canvas.drawLine(281.0, 315.0, 365.0, 505.0, fanCol, 2.0)
+
+        // 5 Live Signal Meters
+        this.drawMeter(125.0, this.spDirect.currentVal, "#38bdf8")
+        this.drawMeter(220.0, this.spLinear.currentVal, "#60a5fa")
+        this.drawMeter(315.0, this.spEaseIn.currentVal, "#22c55e")
+        this.drawMeter(410.0, this.spEaseOut.currentVal, "#a855f7")
+        this.drawMeter(505.0, this.spBounce.currentVal, "#f43f5e")
+
+        this.canvas.present()
+        this.hudSpeed.setText($"Ramp Speed: {this.ramp.speed} /s  (Up/Down to adjust)  |  Button: {this.btn.val}")
+
+        .= Async.delay(0.016)
+    }
+}
+
+demo: EasingPipingDemo = new EasingPipingDemo()
+.= demo.waitUntilKilled()
+
+catch (KilledException) {
+    demo.gp.kill()
+    demo.kill()
+}

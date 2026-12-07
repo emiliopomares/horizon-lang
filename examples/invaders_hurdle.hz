@@ -1,6 +1,6 @@
-#meta = {appid = "com.axioma.invaders_hurdle"}
-// INVADERS HURDLE! — Harel Statecharts Showcase (Orthogonal Regions, Nested HSM, Declarative Transitions, onEnter/onExit, inherit, InputMapper)
+// INVADERS HURDLE! — Harel Statecharts + Orthogonal HSM + inherit + Drops & Time Dilation Showcase
 // Controls: Keyboard (Arrows/WASD + Space/Z + P/Enter) or Gamepad (Stick/D-Pad + A + Start)
+// Drops: 1/1000 Extra Life | 1/200 Slow-Time Clock (ramp down -> 0.1x for 6s -> ramp up) | 1/20 Double Shot (lost on hit)
 from Horizon.System.IO import Console
 from Horizon.System import Async
 from Horizon.UI import Window, StackLayout, Label
@@ -25,6 +25,8 @@ class SessionContext {
     aliveAliens: int32 = 10
     activeDivers: int32 = 0
     tick: int32 = 0
+    enemyPhase: float32 = 0.0   // scaled by enemy timeScale!
+    enemyTimeScale: float32 = 1.0
     rng: int32 = 1337
 
     // Stage transition handshake: 0=combat, 1=warp_out, 2=exited_top(fade), 3=warp_in
@@ -32,16 +34,29 @@ class SessionContext {
 
     playerX: float32 = 400.0
     playerY: float32 = 528.0
-    playerInvuln: float32 = 1.0  // seconds remaining; drives orthogonal `shield` HSM!
+    playerInvuln: float32 = 1.0
+    doubleShot: bool = false
 
+    // Primary laser
     laserX: float32 = -200.0
     laserY: float32 = -200.0
     laserActive: bool = false
     laserId: int32 = 0
 
+    // Twin wing laser (active when doubleShot == true)
+    laser2X: float32 = -200.0
+    laser2Y: float32 = -200.0
+    laser2Active: bool = false
+
     enemyLaserX: float32 = -200.0
     enemyLaserY: float32 = -200.0
     enemyLaserActive: bool = false
+
+    // Active falling power-up drop: 0=none, 1=extra life (1/1000), 2=slow clock (1/200), 3=double shot (1/20)
+    dropKind: int32 = 0
+    dropX: float32 = -200.0
+    dropY: float32 = -200.0
+    slowTrigger: bool = false
 
     nextRand(): int32 {
         this.rng = (this.rng * 1103515245 + 12345) % 2147483647
@@ -49,11 +64,36 @@ class SessionContext {
         return this.rng
     }
 
+    trySpawnDrop(x: float32, y: float32) {
+        if (this.dropKind != 0) { return }
+        roll: int32 = this.nextRand() % 1000
+        if (roll == 0) {
+            // 1 / 1000 -> Extra Life
+            this.dropKind = 1
+            this.dropX = x
+            this.dropY = y
+            Console.log("[Drop] RARE 1/1000 EXTRA LIFE spawned!")
+        } else if (roll <= 5) {
+            // 5 / 1000 = 1 / 200 -> Slow-Time Clock
+            this.dropKind = 2
+            this.dropX = x
+            this.dropY = y
+            Console.log("[Drop] 1/200 TIME-SLOW CLOCK spawned!")
+        } else if (roll <= 55) {
+            // 50 / 1000 = 1 / 20 -> Double Shot
+            this.dropKind = 3
+            this.dropX = x
+            this.dropY = y
+            Console.log("[Drop] 1/20 DOUBLE SHOT spawned!")
+        }
+    }
+
     damagePlayer() {
         if (this.playerInvuln > 0.0) { return }
         this.lives = this.lives - 1
+        this.doubleShot = false   // Losing a life removes double shot!
         this.playerInvuln = 1.8
-        Console.log($"[Invaders Hurdle] Ship hit! Lives remaining: {this.lives}")
+        Console.log($"[Invaders Hurdle] Ship hit! Lives remaining: {this.lives} (Double Shot lost)")
     }
 }
 
@@ -149,10 +189,88 @@ unit StarField {
     }
 }
 
-// ── PlayerShip — Orthogonal Harel Statechart (`flight` || `shield`) ─────────
-// Region 1 (`flight`): Nested `active` state with inherited `[ paused -> paused, stagePhase==1 -> warp_out ]`
-//                      and 5 banking substates (0.35s enter / 0.25s release).
-// Region 2 (`shield`): Orthogonal sibling HSM handling invulnerability blinking independently!
+// ── PowerUpDrop — Autonomous HSM (idle / falling / paused) ──────────────────
+unit PowerUpDrop {
+    inherit canvas: FrameBufferCanvas
+    inherit ctx: SessionContext
+
+    sprite: Sprite = new Sprite()
+    imgLife: Image
+    imgClock: Image
+    imgDouble: Image
+    paused: bool = false
+
+    constructor() {
+        this.imgLife   = Image.load("website/assets/invaders/drop_life.png")
+        this.imgClock  = Image.load("website/assets/invaders/drop_clock.png")
+        this.imgDouble = Image.load("website/assets/invaders/drop_double.png")
+        this.sprite.setImage(this.imgDouble)
+        this.sprite.setPosition(-200.0, -200.0)
+        this.canvas.add(this.sprite)
+    }
+
+    inherit pause() {
+        this.paused = true
+    }
+
+    inherit resume() {
+        this.paused = false
+    }
+
+    inherit teardown() {
+        this.sprite.setPosition(-200.0, -200.0)
+    }
+
+    behavior {
+        goto idle
+
+        idle: [ this.ctx.dropKind != 0 -> falling ] {
+            .= Async.delay(0.032)
+        }
+        idle.onEnter() {
+            this.sprite.setPosition(-200.0, -200.0)
+        }
+
+        falling: [ this.paused -> paused, this.ctx.dropKind == 0 -> idle ] {
+            this.ctx.dropY = this.ctx.dropY + 2.4
+            this.sprite.setPosition(this.ctx.dropX, this.ctx.dropY)
+
+            // Check pickup by player ship
+            dx: float32 = this.ctx.playerX - this.ctx.dropX
+            dy: float32 = this.ctx.playerY - this.ctx.dropY
+            if (dx < 0.0) { dx = -dx }
+            if (dy < 0.0) { dy = -dy }
+            if (dx < 28.0 && dy < 28.0) {
+                k: int32 = this.ctx.dropKind
+                this.ctx.dropKind = 0
+                if (k == 1) {
+                    this.ctx.lives = this.ctx.lives + 1
+                    Console.log($"[Pickup] EXTRA LIFE! Lives = {this.ctx.lives}")
+                } else if (k == 2) {
+                    this.ctx.slowTrigger = true
+                    Console.log("[Pickup] TIME-SLOW CLOCK! Ramping enemies down to 0.1x for 6s!")
+                } else if (k == 3) {
+                    this.ctx.doubleShot = true
+                    Console.log("[Pickup] DOUBLE SHOT ACTIVATED!")
+                }
+            } else if (this.ctx.dropY > 620.0) {
+                this.ctx.dropKind = 0
+            }
+        }
+        falling.onEnter() {
+            if (this.ctx.dropKind == 1)      { this.sprite.setImage(this.imgLife) }
+            else if (this.ctx.dropKind == 2) { this.sprite.setImage(this.imgClock) }
+            else                             { this.sprite.setImage(this.imgDouble) }
+            this.sprite.setPosition(this.ctx.dropX, this.ctx.dropY)
+        }
+
+        paused: [ !this.paused -> falling ] {
+            .= Async.delay(0.032)
+        }
+    }
+}
+
+// ── PlayerShip — Orthogonal Harel Statechart (`flight` || `shield`) + Double Shot ──
 unit PlayerShip {
     inherit canvas: FrameBufferCanvas
     inherit ctx: SessionContext
@@ -161,6 +279,7 @@ unit PlayerShip {
 
     shipSprite: Sprite = new Sprite()
     laserSprite: Sprite = new Sprite()
+    laserSprite2: Sprite = new Sprite()
     imgCenter: Image
     imgLeftMid: Image
     imgLeftFull: Image
@@ -192,6 +311,10 @@ unit PlayerShip {
         this.laserSprite.setImage(this.imgLaser)
         this.laserSprite.setPosition(-200.0, -200.0)
         this.canvas.add(this.laserSprite)
+
+        this.laserSprite2.setImage(this.imgLaser)
+        this.laserSprite2.setPosition(-200.0, -200.0)
+        this.canvas.add(this.laserSprite2)
     }
 
     inherit pause() {
@@ -205,6 +328,7 @@ unit PlayerShip {
     inherit teardown() {
         this.shipSprite.setPosition(-200.0, -200.0)
         this.laserSprite.setPosition(-200.0, -200.0)
+        this.laserSprite2.setPosition(-200.0, -200.0)
     }
 
     stepFlight() {
@@ -218,12 +342,25 @@ unit PlayerShip {
         this.shipSprite.setPosition(this.ctx.playerX, this.ctx.playerY)
 
         if (this.cooldown > 0) { this.cooldown = this.cooldown - 1 }
-        if (this.inputSwitch && this.input.isDown("fire") && !this.ctx.laserActive && this.cooldown == 0) {
-            this.ctx.laserActive = true
-            this.ctx.laserId = this.ctx.laserId + 1
-            this.ctx.laserX = this.ctx.playerX
-            this.ctx.laserY = this.ctx.playerY - 28.0
-            this.cooldown = 10
+        if (this.inputSwitch && this.input.isDown("fire") && this.cooldown == 0) {
+            if (this.ctx.doubleShot) {
+                if (!this.ctx.laserActive && !this.ctx.laser2Active) {
+                    this.ctx.laserId = this.ctx.laserId + 1
+                    this.ctx.laserActive = true
+                    this.ctx.laserX = this.ctx.playerX - 15.0
+                    this.ctx.laserY = this.ctx.playerY - 24.0
+                    this.ctx.laser2Active = true
+                    this.ctx.laser2X = this.ctx.playerX + 15.0
+                    this.ctx.laser2Y = this.ctx.playerY - 24.0
+                    this.cooldown = 10
+                }
+            } else if (!this.ctx.laserActive) {
+                this.ctx.laserId = this.ctx.laserId + 1
+                this.ctx.laserActive = true
+                this.ctx.laserX = this.ctx.playerX
+                this.ctx.laserY = this.ctx.playerY - 28.0
+                this.cooldown = 10
+            }
         }
 
         if (this.ctx.laserActive) {
@@ -237,14 +374,24 @@ unit PlayerShip {
         } else {
             this.laserSprite.setPosition(-200.0, -200.0)
         }
+
+        if (this.ctx.laser2Active) {
+            this.ctx.laser2Y = this.ctx.laser2Y - 13.5
+            if (this.ctx.laser2Y < -20.0) {
+                this.ctx.laser2Active = false
+                this.laserSprite2.setPosition(-200.0, -200.0)
+            } else {
+                this.laserSprite2.setPosition(this.ctx.laser2X, this.ctx.laser2Y)
+            }
+        } else {
+            this.laserSprite2.setPosition(-200.0, -200.0)
+        }
     }
 
     behavior: parallel {
-        // ── Orthogonal Region 1: Flight, Banking & Stage Warp HSM ───────────
         flight: exclusive {
             goto active
 
-            // Parent state: all 5 banking substates inherit pause & warp_out transitions!
             active: [ this.paused -> paused, this.ctx.stagePhase == 1 -> warp_out ] {
                 center: [ this.mx < -0.15 -> bank_left_mid, this.mx > 0.15 -> bank_right_mid ] {
                     this.stepFlight()
@@ -292,11 +439,12 @@ unit PlayerShip {
                 .= Async.delay(0.032)
             }
 
-            // Stage Clear Cinematic: disconnect input switch -> center -> thruster vertical blastoff
             warp_out: {
                 this.inputSwitch = false
                 this.ctx.laserActive = false
+                this.ctx.laser2Active = false
                 this.laserSprite.setPosition(-200.0, -200.0)
+                this.laserSprite2.setPosition(-200.0, -200.0)
                 this.shipSprite.setImage(this.imgCenter)
 
                 centering: bool = true
@@ -332,7 +480,6 @@ unit PlayerShip {
                 .= Async.delay(0.025)
             }
 
-            // New Wave Entry: enter from bottom -> combat Y, triggers 3.0s invulnerability in `shield` HSM!
             warp_in: {
                 this.ctx.playerX = 400.0
                 this.ctx.playerY = 650.0
@@ -351,7 +498,7 @@ unit PlayerShip {
             }
         }
 
-        // ── Orthogonal Region 2: Shield / Invulnerability Blinking HSM ──────
+        // Orthogonal Region 2: Shield / Invulnerability Blinking HSM
         shield: exclusive {
             goto vulnerable
 
@@ -380,7 +527,7 @@ unit PlayerShip {
     }
 }
 
-// ── AlienInvader — Nested HSM with Inherited `[ paused -> paused ]` & Declarative Transitions ──
+// ── AlienInvader — Nested HSM child of EnemySquadron (inherits `setTimeScale`!) ──
 unit AlienInvader {
     inherit canvas: FrameBufferCanvas
     inherit ctx: SessionContext
@@ -401,6 +548,7 @@ unit AlienInvader {
     divePhase: float32 = 0.0
     boomTimer: int32 = 0
     myWave: int32 = 1
+    timeScale: float32 = 1.0
     paused: bool = false
     wantEvade: bool = false
     wantDive: bool = false
@@ -431,23 +579,42 @@ unit AlienInvader {
         this.paused = false
     }
 
+    inherit setTimeScale(ts: float32) {
+        this.timeScale = ts
+    }
+
     inherit teardown() {
         this.sprite.setPosition(-200.0, -200.0)
     }
 
     checkHit(pts: int32): bool {
-        if (!this.ctx.laserActive) { return false }
-        dx: float32 = this.ctx.laserX - this.x
-        dy: float32 = this.ctx.laserY - this.y
-        if (dx < 0.0) { dx = -dx }
-        if (dy < 0.0) { dy = -dy }
-        if (dx < 28.0 && dy < 28.0) {
-            this.ctx.laserActive = false
-            this.ctx.score = this.ctx.score + pts
-            this.ctx.aliveAliens = this.ctx.aliveAliens - 1
-            this.boomTimer = 14
-            this.gotHit = true
-            return true
+        if (this.ctx.laserActive) {
+            dx: float32 = this.ctx.laserX - this.x
+            dy: float32 = this.ctx.laserY - this.y
+            if (dx < 0.0) { dx = -dx }
+            if (dy < 0.0) { dy = -dy }
+            if (dx < 28.0 && dy < 28.0) {
+                this.ctx.laserActive = false
+                this.ctx.score = this.ctx.score + pts
+                this.ctx.aliveAliens = this.ctx.aliveAliens - 1
+                this.boomTimer = 14
+                this.gotHit = true
+                return true
+            }
+        }
+        if (this.ctx.laser2Active) {
+            dx2: float32 = this.ctx.laser2X - this.x
+            dy2: float32 = this.ctx.laser2Y - this.y
+            if (dx2 < 0.0) { dx2 = -dx2 }
+            if (dy2 < 0.0) { dy2 = -dy2 }
+            if (dx2 < 28.0 && dy2 < 28.0) {
+                this.ctx.laser2Active = false
+                this.ctx.score = this.ctx.score + pts
+                this.ctx.aliveAliens = this.ctx.aliveAliens - 1
+                this.boomTimer = 14
+                this.gotHit = true
+                return true
+            }
         }
         return false
     }
@@ -455,16 +622,16 @@ unit AlienInvader {
     behavior {
         goto combat
 
-        // Parent state: formation, evading, and diving all inherit `[ paused -> paused ]` & `[ gotHit -> exploding ]`!
         combat: [ this.paused -> paused, this.gotHit -> exploding ] {
             formation: [ this.wantEvade -> evading, this.wantDive -> diving ] {
+                ts: float32 = this.timeScale
                 speedBoost: float32 = 1.0 + (this.ctx.wave - 1) * 0.12
-                sway: float32 = sin(this.ctx.tick * 0.022 * speedBoost) * 78.0
-                bob: float32 = cos(this.ctx.tick * 0.045 + this.col * 0.9) * 6.0
+                sway: float32 = sin(this.ctx.enemyPhase * 0.022 * speedBoost) * 78.0
+                bob: float32 = cos(this.ctx.enemyPhase * 0.045 + this.col * 0.9) * 6.0
                 targetX: float32 = this.homeX + sway
                 targetY: float32 = this.homeY + bob
-                this.x = this.x + (targetX - this.x) * 0.12
-                this.y = this.y + (targetY - this.y) * 0.10
+                this.x = this.x + (targetX - this.x) * (0.12 * ts)
+                this.y = this.y + (targetY - this.y) * (0.10 * ts)
                 this.sprite.setPosition(this.x, this.y)
 
                 if (!this.checkHit(100)) {
@@ -482,8 +649,8 @@ unit AlienInvader {
                         }
                     }
 
-                    // Controlled dive attack
-                    if (!this.wantEvade && this.ctx.activeDivers < 2 && this.y > 70.0) {
+                    // Controlled dive attack (scales with timeScale!)
+                    if (!this.wantEvade && this.ctx.activeDivers < 2 && this.y > 70.0 && ts > 0.25) {
                         if ((this.ctx.nextRand() % 520) < (1 + this.ctx.wave)) {
                             this.ctx.activeDivers = this.ctx.activeDivers + 1
                             this.divePhase = 0.0
@@ -492,7 +659,7 @@ unit AlienInvader {
                     }
 
                     // Occasional enemy shot
-                    if (!this.ctx.enemyLaserActive && this.y > 70.0) {
+                    if (!this.ctx.enemyLaserActive && this.y > 70.0 && ts > 0.25) {
                         if ((this.ctx.nextRand() % 300) == 0) {
                             this.ctx.enemyLaserActive = true
                             this.ctx.enemyLaserX = this.x
@@ -509,7 +676,7 @@ unit AlienInvader {
 
             evading: [ !this.wantEvade -> formation ] {
                 diff: float32 = this.evadeTargetX - this.x
-                this.x = this.x + diff * 0.24
+                this.x = this.x + diff * (0.24 * this.timeScale)
                 this.sprite.setPosition(this.x, this.y)
                 this.checkHit(150)
                 if (diff < 0.0) { diff = -diff }
@@ -517,10 +684,11 @@ unit AlienInvader {
             }
 
             diving: [ !this.wantDive -> formation ] {
-                this.divePhase = this.divePhase + 0.095
-                this.y = this.y + (3.2 + this.ctx.wave * 0.35)
-                steer: float32 = (this.ctx.playerX - this.x) * 0.024
-                this.x = this.x + steer + sin(this.divePhase) * 3.0
+                ts: float32 = this.timeScale
+                this.divePhase = this.divePhase + 0.095 * ts
+                this.y = this.y + (3.2 + this.ctx.wave * 0.35) * ts
+                steer: float32 = (this.ctx.playerX - this.x) * (0.024 * ts)
+                this.x = this.x + steer + sin(this.divePhase) * (3.0 * ts)
                 if (this.x < 36.0)  { this.x = 36.0 }
                 if (this.x > 764.0) { this.x = 764.0 }
                 this.sprite.setPosition(this.x, this.y)
@@ -563,6 +731,8 @@ unit AlienInvader {
             this.wantEvade = false
             this.wantDive = false
             this.sprite.setImage(this.imgBoom)
+            // Roll power-up drop at enemy death position!
+            this.ctx.trySpawnDrop(this.x, this.y)
         }
         exploding.onExit() {
             this.sprite.setPosition(-200.0, -200.0)
@@ -582,7 +752,93 @@ unit AlienInvader {
     }
 }
 
-// ── Ephemeral GameSession HSM (Declarative Transitions for Combat / Pause / Stage Warp / Fade) ──
+// ── EnemySquadron — Common Parent wrapping all AlienInvaders + Time Dilation Ramp HSM! ──
+unit EnemySquadron {
+    inherit canvas: FrameBufferCanvas
+    inherit ctx: SessionContext
+
+    aliens: [AlienInvader] = []
+    timeScale: float32 = 1.0
+    slowTimer: float32 = 0.0
+    paused: bool = false
+
+    constructor() {
+        for r: int32 in 0..2 {
+            for c: int32 in 0..5 {
+                a: AlienInvader = new AlienInvader(c, r)
+                this.aliens.append(a)
+            }
+        }
+    }
+
+    // Hierarchical cascade to every AlienInvader in the squadron!
+    inherit pause() {
+        this.paused = true
+    }
+
+    inherit resume() {
+        this.paused = false
+    }
+
+    inherit setTimeScale(ts: float32) {
+        this.timeScale = ts
+        this.ctx.enemyTimeScale = ts
+    }
+
+    inherit teardown() {
+    }
+
+    // Time-Dilation HSM: normal -> ramp_down (1.0 -> 0.1) -> slowed (6.0s real time) -> ramp_up (0.1 -> 1.0) -> normal!
+    behavior {
+        goto normal
+
+        normal: [ this.ctx.slowTrigger -> ramp_down ] {
+            .= Async.delay(0.032)
+        }
+        normal.onEnter() {
+            this.setTimeScale(1.0)
+        }
+
+        ramp_down: [ this.timeScale <= 0.105 -> slowed ] {
+            if (!this.paused) {
+                nextTs: float32 = this.timeScale - 0.024
+                if (nextTs < 0.1) { nextTs = 0.1 }
+                this.setTimeScale(nextTs)
+            }
+            .= Async.delay(0.016)
+        }
+        ramp_down.onEnter() {
+            this.ctx.slowTrigger = false
+        }
+
+        slowed: [ this.slowTimer <= 0.0 -> ramp_up ] {
+            if (!this.paused) {
+                // Re-picking up another clock refreshes the 6s real-time window!
+                if (this.ctx.slowTrigger) {
+                    this.ctx.slowTrigger = false
+                    this.slowTimer = 6.0
+                }
+                this.slowTimer = this.slowTimer - 0.032
+            }
+            .= Async.delay(0.032)
+        }
+        slowed.onEnter() {
+            this.setTimeScale(0.1)
+            this.slowTimer = 6.0
+        }
+
+        ramp_up: [ this.timeScale >= 0.995 -> normal ] {
+            if (!this.paused) {
+                nextTs: float32 = this.timeScale + 0.020
+                if (nextTs > 1.0) { nextTs = 1.0 }
+                this.setTimeScale(nextTs)
+            }
+            .= Async.delay(0.016)
+        }
+    }
+}
+
+// ── Ephemeral GameSession HSM (owns PlayerShip, EnemySquadron & PowerUpDrop!) ──
 unit GameSession {
     inherit canvas: FrameBufferCanvas
     inherit input: InputMapper
@@ -591,24 +847,21 @@ unit GameSession {
     ctx: SessionContext = new SessionContext()
     enemyLaserSprite: Sprite = new Sprite()
     player: PlayerShip
-    aliens: [AlienInvader] = []
+    squadron: EnemySquadron
+    drop: PowerUpDrop
     paused: bool = false
 
     constructor() {
         this.player = new PlayerShip()
+        this.squadron = new EnemySquadron()
+        this.drop = new PowerUpDrop()
 
         eImg: Image = Image.load("website/assets/invaders/laser_enemy.png")
         this.enemyLaserSprite.setImage(eImg)
         this.enemyLaserSprite.setPosition(-200.0, -200.0)
         this.canvas.add(this.enemyLaserSprite)
 
-        for r: int32 in 0..2 {
-            for c: int32 in 0..5 {
-                a: AlienInvader = new AlienInvader(c, r)
-                this.aliens.append(a)
-            }
-        }
-        Console.log("[GameSession] New match instantiated (Orthogonal PlayerShip + 10 HSM AlienInvaders)")
+        Console.log("[GameSession] New match instantiated (PlayerShip + EnemySquadron[10] + PowerUpDrop)")
     }
 
     inherit pause() {
@@ -631,9 +884,10 @@ unit GameSession {
 
         combat: [ this.paused -> paused, this.ctx.aliveAliens <= 0 -> stage_warp_out ] {
             this.ctx.tick = this.ctx.tick + 1
+            this.ctx.enemyPhase = this.ctx.enemyPhase + this.ctx.enemyTimeScale
 
             if (this.ctx.enemyLaserActive) {
-                this.ctx.enemyLaserY = this.ctx.enemyLaserY + 5.0
+                this.ctx.enemyLaserY = this.ctx.enemyLaserY + 5.0 * this.ctx.enemyTimeScale
                 if (this.ctx.enemyLaserY > 620.0) {
                     this.ctx.enemyLaserActive = false
                     this.enemyLaserSprite.setPosition(-200.0, -200.0)
@@ -664,12 +918,12 @@ unit GameSession {
         stage_warp_out.onEnter() {
             this.ctx.score = this.ctx.score + 500
             this.ctx.enemyLaserActive = false
+            this.ctx.dropKind = 0
             this.enemyLaserSprite.setPosition(-200.0, -200.0)
             this.ctx.stagePhase = 1
         }
 
         stage_transition: {
-            // 1. Fade to black
             f: int32 = 0
             while (f <= 10) {
                 this.fx.fadeLevel = f
@@ -677,7 +931,6 @@ unit GameSession {
                 .= Async.delay(0.045)
             }
 
-            // 2. Announce next Wave
             this.ctx.wave = this.ctx.wave + 1
             this.ctx.aliveAliens = 10
             this.ctx.activeDivers = 0
@@ -686,7 +939,6 @@ unit GameSession {
             .= Async.delay(1.3)
             this.fx.bannerText = ""
 
-            // 3. Fade from black
             f2: int32 = 10
             while (f2 >= 0) {
                 this.fx.fadeLevel = f2
@@ -694,7 +946,6 @@ unit GameSession {
                 .= Async.delay(0.045)
             }
 
-            // 4. Signal PlayerShip warp_in from bottom + respawn squadron
             this.ctx.stagePhase = 3
             goto parent.stage_warp_in
         }
@@ -752,7 +1003,7 @@ unit MasterController {
         this.win.root = this.root
 
         this.stars = new StarField()
-        Console.log("INVADERS HURDLE! Harel Statecharts Showcase ready — Press Space / Enter / Start!")
+        Console.log("INVADERS HURDLE! Harel Statecharts + Drops + Time Dilation ready!")
     }
 
     behavior {
@@ -760,6 +1011,11 @@ unit MasterController {
 
         title: [ this.wantStart -> playing ] {
             this.input.poll()
+            if (this.input.justPressed("quit")) {
+                this.gp.kill()
+                this.kill()
+                return
+            }
             if (this.input.justPressed("start")) {
                 this.wantStart = true
             }
@@ -790,7 +1046,11 @@ unit MasterController {
                 this.wantPauseToggle = true
             }
             this.hudCenter.setText(this.fx.bannerText).setColor(56, 189, 248)
-            this.hudTop.setText($"SCORE: {this.session.ctx.score}   |   WAVE: {this.session.ctx.wave}   |   LIVES: {this.session.ctx.lives}   |   ENEMIES: {this.session.ctx.aliveAliens}")
+
+            buffs: string = ""
+            if (this.session.ctx.doubleShot) { buffs = "  [DOUBLE FIRE]" }
+            if (this.session.ctx.enemyTimeScale < 0.95) { buffs = $"{buffs}  [SLOW-MO]" }
+            this.hudTop.setText($"SCORE: {this.session.ctx.score}  |  WAVE: {this.session.ctx.wave}  |  LIVES: {this.session.ctx.lives}  |  ENEMIES: {this.session.ctx.aliveAliens}{buffs}")
         }
         playing.onEnter() {
             this.wantPauseToggle = false
