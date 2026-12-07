@@ -1135,6 +1135,11 @@ export class WasmEmitter {
                 const objType = this._inferType(node.object);
                 const objExpr = this._compileExpression(node.object);
                 const idxExpr = this._compileExpression(node.index);
+                if (objType && this.unitNames.has(objType) && this._getUnitMethodNode(objType, 'get')) {
+                    const getFunc = this._resolveUnitMethod(objType, 'get');
+                    const retType = this._getUnitMethodReturnType(objType, 'get');
+                    return this.module.call(getFunc, [objExpr, this._autoCast(idxExpr, binaryen.i32)], retType);
+                }
                 if (this._isDictType(objType)) {
                     // Dictionary index read: dict_get(id, keyPtr, keyLen=-1)
                     return this.module.call('horizon_collections.dict_get', [
@@ -2291,15 +2296,37 @@ export class WasmEmitter {
                 if (methodName === 'setPixel' || methodName === 'set_pixel' || methodName === 'setPixelColor') {
                     const xExpr = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
                     const yExpr = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
-                    let rExpr = this.module.i32.const(255);
-                    let gExpr = this.module.i32.const(255);
-                    let bExpr = this.module.i32.const(255);
                     if (node.args.length >= 5) {
-                        rExpr = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
-                        gExpr = this._autoCast(this._compileExpression(node.args[3].value || node.args[3]), binaryen.i32);
-                        bExpr = this._autoCast(this._compileExpression(node.args[4].value || node.args[4]), binaryen.i32);
+                        const rExpr = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                        const gExpr = this._autoCast(this._compileExpression(node.args[3].value || node.args[3]), binaryen.i32);
+                        const bExpr = this._autoCast(this._compileExpression(node.args[4].value || node.args[4]), binaryen.i32);
+                        return this.module.call('horizon_ui2d.fbc_set_pixel', [objExpr, xExpr, yExpr, rExpr, gExpr, bExpr], binaryen.none);
                     }
-                    return this.module.call('horizon_ui2d.fbc_set_pixel', [objExpr, xExpr, yExpr, rExpr, gExpr, bExpr], binaryen.none);
+                    if (node.args.length === 3) {
+                        // setPixel(x, y, ColorRGB) — unpack r, g, b fields from ColorRGB struct/class ptr
+                        const colArg = node.args[2].value || node.args[2];
+                        const colPtrExpr = this._compileExpression(colArg);
+                        const colTmp = this._addLocal(`$colrgb_${this._tempCounter++}`, binaryen.i32);
+                        const layout = this.memory.getUnitLayout('ColorRGB');
+                        const rOff = layout?.fields?.r?.offset ?? 0;
+                        const gOff = layout?.fields?.g?.offset ?? 4;
+                        const bOff = layout?.fields?.b?.offset ?? 8;
+                        return this.module.block(null, [
+                            this.module.local.set(colTmp, colPtrExpr),
+                            this.module.call('horizon_ui2d.fbc_set_pixel', [
+                                objExpr,
+                                xExpr,
+                                yExpr,
+                                this.module.i32.load(rOff, 4, this.module.local.get(colTmp, binaryen.i32)),
+                                this.module.i32.load(gOff, 4, this.module.local.get(colTmp, binaryen.i32)),
+                                this.module.i32.load(bOff, 4, this.module.local.get(colTmp, binaryen.i32)),
+                            ], binaryen.none)
+                        ]);
+                    }
+                    return this.module.call('horizon_ui2d.fbc_set_pixel', [
+                        objExpr, xExpr, yExpr,
+                        this.module.i32.const(255), this.module.i32.const(255), this.module.i32.const(255)
+                    ], binaryen.none);
                 }
                 if (methodName === 'drawRect' || methodName === 'draw_rect') {
                     const rx = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
@@ -3631,7 +3658,9 @@ export class WasmEmitter {
             );
 
             emitWasmTransitionChecks(entry, pcIdx);
+            this.currentStateAfterUpdateHooks = b.afterUpdateHooks || [];
             this._compileBehaviorStatementsList(regularBody, pcIdx, funcName);
+            this.currentStateAfterUpdateHooks = [];
 
             if (subStates.length > 0) {
                 const firstChildPc = this.statePcs.get(`${entry.dotPath}.${subStates[0].name}`);
@@ -3710,6 +3739,7 @@ export class WasmEmitter {
                 const delayExpr = stmt.expression; // e.g. Async.delay(time) or Beep(time, freq)
                 
                 let isDelay = false;
+                let isFrameWait = false;
                 if (delayExpr.type === 'FunctionCall') {
                     let calleeName = '';
                     if (delayExpr.callee.type === 'Identifier') {
@@ -3719,15 +3749,16 @@ export class WasmEmitter {
                     }
                     if (calleeName === 'delay' || calleeName.endsWith('.delay')) {
                         isDelay = true;
+                    } else if (calleeName === 'waitNextFrame' || calleeName.endsWith('.waitNextFrame')) {
+                        isFrameWait = true;
                     }
                 }
 
-                if (isDelay) {
-                    // Yield Point: compile Async.delay(...) which now maps to
-                    // horizon_rt.schedule_delay(...) returning the task id (i32).
-                    // The runtime's schedule_delay sets self.currentDelayTaskId so
-                    // the scheduler can park this task after we return the resume PC.
-                    const delayCall = this._compileExpression(delayExpr);
+                if (isDelay || isFrameWait) {
+                    // Yield Point: schedule_delay(...) parks this coroutine and returns resumePc
+                    const delayCall = isFrameWait
+                        ? this.module.call('horizon_rt.schedule_delay', [this.module.f32.const(0.016)], binaryen.i32)
+                        : this._compileExpression(delayExpr);
 
                     // Allocate next resume PC
                     const resumePc = ++this.pcCounter;
@@ -3819,14 +3850,34 @@ export class WasmEmitter {
                 this.activeSegmentStartPc = loopStartPc;
                 
                 this._compileBehaviorStatementsList(stmt.body, pcIdx, funcName);
-                
-                // Close loop body segment by looping back to loopStartPc
-                this.activeSegmentExprs.push(
-                    this.module.local.set(pcIdx, this.module.i32.const(loopStartPc))
-                );
-                this.activeSegmentExprs.push(
-                    this.module.br('machine_loop')
-                );
+
+                // Emit state afterUpdate hooks (e.g. running.afterUpdate() { .= win.frameManager.waitNextFrame() })
+                if (this.currentStateAfterUpdateHooks && this.currentStateAfterUpdateHooks.length > 0) {
+                    for (const hook of this.currentStateAfterUpdateHooks) {
+                        this._compileBehaviorStatementsList(hook.body || [], pcIdx, funcName);
+                    }
+                }
+
+                // If the loop body did not yield at all, yield cooperatively for 1 frame so
+                // single-threaded hosts (like browser WASM) never freeze the main event loop.
+                if (this.activeSegmentStartPc === loopStartPc) {
+                    this.activeSegmentExprs.push(
+                        this.module.drop(
+                            this.module.call('horizon_rt.schedule_delay', [this.module.f32.const(0.016)], binaryen.i32)
+                        )
+                    );
+                    this.activeSegmentExprs.push(
+                        this.module.return(this.module.i32.const(loopStartPc))
+                    );
+                } else {
+                    // Close loop body segment by looping back to loopStartPc
+                    this.activeSegmentExprs.push(
+                        this.module.local.set(pcIdx, this.module.i32.const(loopStartPc))
+                    );
+                    this.activeSegmentExprs.push(
+                        this.module.br('machine_loop')
+                    );
+                }
                 this.segments.push({
                     startPc: this.activeSegmentStartPc,
                     exprs: [...this.activeSegmentExprs]

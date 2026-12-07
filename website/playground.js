@@ -941,7 +941,8 @@ class WasmRunner {
                     const ctx = canvas.getContext('2d');
                     ctx.fillStyle = '#0f141c';
                     ctx.fillRect(0, 0, w, h);
-                    self.fbcs.set(id, { id, width: w, height: h, canvas, ctx, sprites: [] });
+                    const imgData = ctx.getImageData(0, 0, w, h);
+                    self.fbcs.set(id, { id, width: w, height: h, canvas, ctx, imgData, dirty: false, sprites: [] });
                     return id;
                 },
                 fbc_add: (fbcId, spriteId) => {
@@ -1024,30 +1025,29 @@ class WasmRunner {
                 },
                 fbc_begin_frame: (fbcId) => {
                     const fbc = self.fbcs.get(fbcId);
-                    if (fbc) {
-                        if (!fbc.imgData) fbc.imgData = fbc.ctx.getImageData(0, 0, fbc.width, fbc.height);
+                    if (fbc && !fbc.imgData) {
+                        fbc.imgData = fbc.ctx.getImageData(0, 0, fbc.width, fbc.height);
                     }
                 },
                 fbc_present: (fbcId) => {
                     const fbc = self.fbcs.get(fbcId);
-                    if (fbc && fbc.imgData) {
+                    if (fbc && fbc.imgData && fbc.dirty) {
                         fbc.ctx.putImageData(fbc.imgData, 0, 0);
-                        fbc.imgData = null;
+                        fbc.dirty = false;
                     }
                 },
                 fbc_set_pixel: (fbcId, x, y, r, g, b) => {
                     const fbc = self.fbcs.get(fbcId);
-                    if (!fbc || x < 0 || y < 0 || x >= fbc.width || y >= fbc.height) return;
-                    if (fbc.imgData) {
-                        const idx = ((y | 0) * fbc.width + (x | 0)) * 4;
-                        fbc.imgData.data[idx] = r & 255;
-                        fbc.imgData.data[idx + 1] = g & 255;
-                        fbc.imgData.data[idx + 2] = b & 255;
-                        fbc.imgData.data[idx + 3] = 255;
-                    } else {
-                        fbc.ctx.fillStyle = `rgb(${r & 255},${g & 255},${b & 255})`;
-                        fbc.ctx.fillRect(x | 0, y | 0, 1, 1);
-                    }
+                    if (!fbc) return;
+                    const ix = x | 0, iy = y | 0;
+                    if (ix < 0 || iy < 0 || ix >= fbc.width || iy >= fbc.height) return;
+                    const d = fbc.imgData.data;
+                    const idx = (iy * fbc.width + ix) * 4;
+                    d[idx] = r & 255;
+                    d[idx + 1] = g & 255;
+                    d[idx + 2] = b & 255;
+                    d[idx + 3] = 255;
+                    fbc.dirty = true;
                 },
                 fbc_draw_rect: (fbcId, rx, ry, rw, rh, colorPtr, colorLen, fill) => {
                     const fbc = self.fbcs.get(fbcId);
@@ -1772,6 +1772,10 @@ class WasmRunner {
         // 2. Is it a FrameBufferCanvas?
         if (this.fbcs.has(componentId)) {
             const fbc = this.fbcs.get(componentId);
+            if (fbc.dirty && fbc.imgData) {
+                fbc.ctx.putImageData(fbc.imgData, 0, 0);
+                fbc.dirty = false;
+            }
             // Stretched/fit offscreen canvas into layout slot
             ctx.drawImage(fbc.canvas, x, y, width, height);
 
