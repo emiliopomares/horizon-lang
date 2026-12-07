@@ -1,6 +1,6 @@
 // INVADERS HURDLE! — Harel Statecharts + Orthogonal HSM + inherit + Drops & Time Dilation Showcase
 // Controls: Keyboard (Arrows/WASD + Space/Z + P/Enter) or Gamepad (Stick/D-Pad + A + Start)
-// Drops: 1/1000 Extra Life | 1/200 Slow-Time Clock (ramp down -> 0.1x for 6s -> ramp up) | 1/20 Double Shot (lost on hit)
+// Drops: ~1/40 Extra Life | ~1/12 Slow-Time Clock (ramp down -> 0.1x for 6s -> ramp up) | ~1/7 Double Shot (lost on hit)
 from Horizon.System.IO import Console
 from Horizon.System import Async
 from Horizon.UI import Window, StackLayout, Label
@@ -515,24 +515,24 @@ class SessionContext {
     trySpawnDrop(x: float32, y: float32) {
         if (this.dropKind != 0) { return }
         roll: int32 = this.nextDropRand() % 1000
-        if (roll == 0) {
-            // 1 / 1000 -> Extra Life
+        if (roll < 25) {
+            // 2.5% (~1/40) -> Extra Life
             this.dropKind = 1
             this.dropX = x
             this.dropY = y
-            Console.log("[Drop] RARE 1/1000 EXTRA LIFE spawned!")
-        } else if (roll <= 5) {
-            // 5 / 1000 = 1 / 200 -> Slow-Time Clock
+            Console.log("[Drop] RARE EXTRA LIFE spawned!")
+        } else if (roll < 110) {
+            // 8.5% (~1/12) -> Slow-Time Clock
             this.dropKind = 2
             this.dropX = x
             this.dropY = y
-            Console.log("[Drop] 1/200 TIME-SLOW CLOCK spawned!")
-        } else if (roll <= 55) {
-            // 50 / 1000 = 1 / 20 -> Double Shot
+            Console.log("[Drop] TIME-SLOW CLOCK spawned!")
+        } else if (roll < 250) {
+            // 14.0% (~1/7) -> Double Shot
             this.dropKind = 3
             this.dropX = x
             this.dropY = y
-            Console.log("[Drop] 1/20 DOUBLE SHOT spawned!")
+            Console.log("[Drop] DOUBLE SHOT spawned!")
         }
     }
 
