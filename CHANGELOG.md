@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Full WASM Compatibility & Pay-For-What-You-Use Lazy Host Loading**:
+  - **21 / 21 example programs** (`examples/*.hz` + `examples/multigame/*.hz`, including `pathtracer_dfor.hz`, `ea_spin_glass_pt.hz`, `mandelbrot_c64.hz`, `yoi_dubstep_synth.hz`, `math_gpu_benchmark.hz`, and `super_arcade.hz`) now compile cleanly to validated `.hzc` WebAssembly bytecode via `hzc compile-wasm`.
+  - **Lazy Capability Loading in `NodeWasmRuntime`** (`src/runtime/wasm/node_runtime.js`): introspects `WebAssembly.Module.imports(mod)` before instantiation and only constructs host namespaces (and plugins) that the compiled `.hzc` actually imports (`Binaryen` tree-shakes unused imports automatically).
+  - **Expanded WASM Emitter & Host Imports** (`WasmEmitter.js`, `imports.js`, `node_runtime.js`): added full support for `horizon_ui` (`Window` keyboard/mouse/wheel/title/background, `Label`, `VirtualWindow`, `FrameManager`), `horizon_ui2d` (`beginFrame`, `present`, `setPixel`, `drawRect`), `horizon_gamepad`, `horizon_sound`, `horizon_sys` (`Info`, `GPU`, `Cluster`, `External`), `Console.log`, unit lifecycle methods (`waitUntilKilled`, `getChildren`), coroutine `behavior` return/break handling, unit method argument auto-casting & defaults, module-qualified top-level function calls, and `float64`/`int64` collection packing/unpacking (`list_append`, `list_set`, `list_get`, `list_len`).
+  - Migrated legacy Phase-1 examples (`hello.hz`, `modules.hz`, `async_mixed_race.hz`) and fixed `@parallel[...]` syntax typos in `mandelbrot_c64.hz`, `math_gpu_benchmark.hz`, `Dense.hz`, `Sparse.hz`, and `pfor_affinity_test.hz`.
 - **Composable Execution Decorators (`@parallel`, `@gpu`, `@distributed`)** (`5f8d8dc`):
   - Unified loop parallelism under composable decorators on standard `for` (stackable or single-line, e.g. `@distributed @gpu for ...`):
     - `@parallel`, `@parallel(cores = 0.5)` (fraction in `(0.0, 1.0]`), `@parallel(cores = 4)` / `@parallel(cores = -1)` (exact/reserved thread count without OS pinning), and explicit core affinity `@parallel[0:4]` / `@parallel[::2]`.

@@ -264,6 +264,7 @@ export class WasmEmitter {
         }
 
         const returnType = this._horizonTypeToBinaryen(fn.returnType);
+        this.currentReturnWasmType = returnType;
         const bodyExprs = [];
         const guardExpr = this._compileGuardCheck(fn, fn.name);
         if (guardExpr) bodyExprs.push(guardExpr);
@@ -273,9 +274,15 @@ export class WasmEmitter {
         }
         if (returnType === binaryen.none && bodyExprs.length === 0) {
             bodyExprs.push(this.module.nop());
+        } else if (returnType !== binaryen.none) {
+            const last = bodyExprs[bodyExprs.length - 1];
+            const lastT = last ? binaryen.getExpressionType(last) : binaryen.none;
+            if (lastT !== returnType && lastT !== binaryen.unreachable) {
+                bodyExprs.push(this._defaultValueForType(returnType));
+            }
         }
 
-        const body = this.module.block(null, bodyExprs);
+        const body = this.module.block(null, bodyExprs, returnType);
         const additionalLocals = this.localsList.slice(paramTypes.length);
         this.module.addFunction(
             funcName,
@@ -287,6 +294,7 @@ export class WasmEmitter {
 
         this.currentLocals = null;
         this.currentMethodName = null;
+        this.currentReturnWasmType = null;
     }
 
     // ─── Struct Compilation ──────────────────────────────────────
@@ -429,6 +437,7 @@ export class WasmEmitter {
         }
 
         const returnType = this._horizonTypeToBinaryen(method.returnType);
+        this.currentReturnWasmType = returnType;
 
         // Compile body
         const bodyExprs = [];
@@ -442,9 +451,15 @@ export class WasmEmitter {
         // Add default return if needed
         if (returnType === binaryen.none && bodyExprs.length === 0) {
             bodyExprs.push(this.module.nop());
+        } else if (returnType !== binaryen.none) {
+            const last = bodyExprs[bodyExprs.length - 1];
+            const lastT = last ? binaryen.getExpressionType(last) : binaryen.none;
+            if (lastT !== returnType && lastT !== binaryen.unreachable) {
+                bodyExprs.push(this._defaultValueForType(returnType));
+            }
         }
 
-        const body = this.module.block(null, bodyExprs);
+        const body = this.module.block(null, bodyExprs, returnType);
 
         // Collect additional locals (beyond params)
         const numParams = paramTypes.length;
@@ -460,6 +475,7 @@ export class WasmEmitter {
 
         this.currentLocals = null;
         this.currentMethodName = null;
+        this.currentReturnWasmType = null;
     }
 
     _findUnitNode(unitName) {
@@ -475,16 +491,21 @@ export class WasmEmitter {
         return null;
     }
 
-    _getUnitMethodReturnType(unitName, methodName) {
+    _getUnitMethodNode(unitName, methodName) {
         const resolved = this._resolveUnitMethod(unitName, methodName);
         const dotIdx = resolved.indexOf('.');
         const parentUnit = resolved.substring(0, dotIdx);
         const unitNode = this._findUnitNode(parentUnit);
         if (unitNode) {
-            const methodNode = unitNode.body.find(e => e.type === 'MethodDeclaration' && e.name === methodName);
-            if (methodNode) {
-                return this._horizonTypeToBinaryen(methodNode.returnType);
-            }
+            return unitNode.body.find(e => e.type === 'MethodDeclaration' && e.name === methodName) || null;
+        }
+        return null;
+    }
+
+    _getUnitMethodReturnType(unitName, methodName) {
+        const methodNode = this._getUnitMethodNode(unitName, methodName);
+        if (methodNode) {
+            return this._horizonTypeToBinaryen(methodNode.returnType);
         }
         return binaryen.i32;
     }
@@ -531,18 +552,24 @@ export class WasmEmitter {
 
     // ─── Statement Compilation ───────────────────────────────────
 
+    _asVoidStmt(expr) {
+        if (!expr) return null;
+        const t = binaryen.getExpressionType(expr);
+        return (t !== binaryen.none && t !== binaryen.unreachable) ? this.module.drop(expr) : expr;
+    }
+
     _compileStatement(node) {
         if (!node) return null;
 
         switch (node.type) {
             case 'ConnectionStatement':
-                return this._compileConnection(node);
+                return this._asVoidStmt(this._compileConnection(node));
             case 'VariableDeclaration':
-                return this._compileVarDecl(node);
+                return this._asVoidStmt(this._compileVarDecl(node));
             case 'Assignment':
-                return this._compileAssignment(node);
+                return this._asVoidStmt(this._compileAssignment(node));
             case 'FunctionCall':
-                return this._compileFunctionCall(node);
+                return this._asVoidStmt(this._compileFunctionCall(node));
             case 'IfStatement':
                 return this._compileIf(node);
             case 'WhileStatement':
@@ -571,8 +598,12 @@ export class WasmEmitter {
             }
             case 'SuperCallStatement':
                 return null;
-            case 'ExpressionStatement':
-                return this._compileExpression(node.expression);
+            case 'ExpressionStatement': {
+                const expr = this._compileExpression(node.expression);
+                if (!expr) return null;
+                const t = binaryen.getExpressionType(expr);
+                return (t !== binaryen.none && t !== binaryen.unreachable) ? this.module.drop(expr) : expr;
+            }
             case 'ReturnStatement':
                 return this._compileReturn(node);
             case 'LoopStatement':
@@ -581,6 +612,9 @@ export class WasmEmitter {
                 const activeLoop = this.loopStack && this.loopStack.length > 0
                     ? this.loopStack[this.loopStack.length - 1]
                     : null;
+                if (!activeLoop && this.currentReturnWasmType === binaryen.i32) {
+                    return this.module.return(this.module.i32.const(-1));
+                }
                 return this.module.br(activeLoop ? activeLoop.breakLabel : 'loop_break');
             }
             case 'ContinueStatement': {
@@ -594,9 +628,13 @@ export class WasmEmitter {
             case 'MetaDeclaration':
             case 'ModuleDeclaration':
                 return null;
-            default:
+            default: {
                 // Try as expression statement
-                return this._compileExpression(node);
+                const expr = this._compileExpression(node);
+                if (!expr) return null;
+                const t = binaryen.getExpressionType(expr);
+                return (t !== binaryen.none && t !== binaryen.unreachable) ? this.module.drop(expr) : expr;
+            }
         }
     }
 
@@ -974,15 +1012,17 @@ export class WasmEmitter {
                 } else {
                     // List index write: list_set(id, index, val)
                     let finalValExpr = valExpr;
-                    if (objType && objType.startsWith('[') && objType.endsWith(']')) {
-                        const elemType = objType.slice(1, -1);
-                        if (elemType === 'float32' || elemType === 'float') {
-                            finalValExpr = this.module.i32.reinterpret(valExpr);
-                        }
+                    const vt = binaryen.getExpressionType(finalValExpr);
+                    if (vt === binaryen.f32) {
+                        finalValExpr = this.module.i32.reinterpret(finalValExpr);
+                    } else if (vt === binaryen.f64) {
+                        finalValExpr = this.module.i32.reinterpret(this.module.f32.demote(finalValExpr));
+                    } else if (vt === binaryen.i64) {
+                        finalValExpr = this.module.i32.wrap(finalValExpr);
                     }
                     return this.module.call('horizon_collections.list_set', [
                         objExpr,
-                        idxExpr,
+                        this._autoCast(idxExpr, binaryen.i32),
                         finalValExpr
                     ], binaryen.none);
                 }
@@ -1023,10 +1063,14 @@ export class WasmEmitter {
                 ];
                 for (let i = 0; i < elements.length; i++) {
                     const elemExpr = this._compileExpression(elements[i]);
-                    const elemType = this._inferType(elements[i]);
                     let finalElemExpr = elemExpr;
-                    if (elemType === 'float32' || elemType === 'float') {
-                        finalElemExpr = this.module.i32.reinterpret(elemExpr);
+                    const et = binaryen.getExpressionType(finalElemExpr);
+                    if (et === binaryen.f32) {
+                        finalElemExpr = this.module.i32.reinterpret(finalElemExpr);
+                    } else if (et === binaryen.f64) {
+                        finalElemExpr = this.module.i32.reinterpret(this.module.f32.demote(finalElemExpr));
+                    } else if (et === binaryen.i64) {
+                        finalElemExpr = this.module.i32.wrap(finalElemExpr);
                     }
                     exprs.push(
                         this.module.call('horizon_collections.list_set', [
@@ -1102,12 +1146,16 @@ export class WasmEmitter {
                     // List index read: list_get(id, index)
                     let callExpr = this.module.call('horizon_collections.list_get', [
                         objExpr,
-                        idxExpr
+                        this._autoCast(idxExpr, binaryen.i32)
                     ], binaryen.i32);
                     if (objType && objType.startsWith('[') && objType.endsWith(']')) {
                         const elemType = objType.slice(1, -1);
                         if (elemType === 'float32' || elemType === 'float') {
                             callExpr = this.module.f32.reinterpret(callExpr);
+                        } else if (elemType === 'float64' || elemType === 'double') {
+                            callExpr = this.module.f64.promote(this.module.f32.reinterpret(callExpr));
+                        } else if (elemType === 'int64' || elemType === 'uint64') {
+                            callExpr = this.module.i64.extend_s(callExpr);
                         }
                     }
                     return callExpr;
@@ -1660,6 +1708,84 @@ export class WasmEmitter {
         if (unitName === 'Sprite' || unitName === 'UI2D.Sprite' || unitName === 'Horizon.UI2D.Sprite') {
             return this.module.call('horizon_ui2d.create_sprite', [], binaryen.i32);
         }
+        if (unitName === 'Label' || unitName === 'UI.Label' || unitName === 'Horizon.UI.Label') {
+            let ptr = this.module.i32.const(0);
+            let len = this.module.i32.const(0);
+            if (node.args && node.args.length > 0) {
+                const a0 = node.args[0].value || node.args[0];
+                if (a0.type === 'StringLiteral') {
+                    const { offset, length } = this.memory.addStringConstant(a0.value);
+                    ptr = this.module.i32.const(offset);
+                    len = this.module.i32.const(length);
+                } else {
+                    ptr = this._compileExpression(a0);
+                    len = this.module.i32.const(-1);
+                }
+            }
+            return this.module.call('horizon_ui.create_label', [ptr, len], binaryen.i32);
+        }
+        if (unitName === 'VirtualWindow' || unitName === 'UI.VirtualWindow' || unitName === 'Horizon.UI.VirtualWindow') {
+            let wExpr = this.module.i32.const(800);
+            let hExpr = this.module.i32.const(600);
+            if (node.args && node.args.length >= 2) {
+                wExpr = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                hExpr = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+            }
+            return this.module.call('horizon_ui.create_virtual_window', [wExpr, hExpr], binaryen.i32);
+        }
+        if (unitName === 'Gamepad' || unitName === 'Horizon.System.Devices.Gamepad.Gamepad') {
+            let idxExpr = this.module.i32.const(0);
+            if (node.args && node.args.length > 0) {
+                idxExpr = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+            }
+            return this.module.call('horizon_gamepad.create', [idxExpr], binaryen.i32);
+        }
+        if (unitName === 'VirtualGamepad' || unitName === 'Horizon.System.Devices.Gamepad.VirtualGamepad') {
+            let ptr = this.module.i32.const(0);
+            let len = this.module.i32.const(0);
+            if (node.args && node.args.length > 0) {
+                const a0 = node.args[0].value || node.args[0];
+                if (a0.type === 'StringLiteral') {
+                    const { offset, length } = this.memory.addStringConstant(a0.value);
+                    ptr = this.module.i32.const(offset);
+                    len = this.module.i32.const(length);
+                }
+            }
+            return this.module.call('horizon_gamepad.create_virtual', [ptr, len], binaryen.i32);
+        }
+        if (unitName === 'AudioOut' || unitName === 'Horizon.Sound.AudioOut.AudioOut') {
+            const rate = node.args && node.args[0] ? this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32) : this.module.i32.const(44100);
+            const ch = node.args && node.args[1] ? this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32) : this.module.i32.const(1);
+            const buf = node.args && node.args[2] ? this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32) : this.module.i32.const(512);
+            return this.module.call('horizon_sound.audio_out_create', [rate, ch, buf], binaryen.i32);
+        }
+        const soundNodeKinds = {
+            PolyFMNode: 1, ReducerNode: 2, FormantNode: 3, LowPassNode: 4,
+            ClipperNode: 5, KickNode: 6, SnareNode: 7, AudioMixer: 8,
+            ScopeTapNode: 9, VirtualAudioOut: 10,
+        };
+        if (soundNodeKinds[unitName] !== undefined) {
+            const a0 = node.args && node.args[0] ? this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32) : this.module.f32.const(0.0);
+            const a1 = node.args && node.args[1] ? this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32) : this.module.f32.const(0.0);
+            const a2 = node.args && node.args[2] ? this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.f32) : this.module.f32.const(0.0);
+            return this.module.call('horizon_sound.node_create', [this.module.i32.const(soundNodeKinds[unitName]), a0, a1, a2], binaryen.i32);
+        }
+        if (unitName === 'ExternalModule' || unitName === 'Horizon.System.External.ExternalModule') {
+            let ptr = this.module.i32.const(0);
+            let len = this.module.i32.const(0);
+            if (node.args && node.args.length > 0) {
+                const a0 = node.args[0].value || node.args[0];
+                if (a0.type === 'StringLiteral') {
+                    const { offset, length } = this.memory.addStringConstant(a0.value);
+                    ptr = this.module.i32.const(offset);
+                    len = this.module.i32.const(length);
+                } else {
+                    ptr = this._compileExpression(a0);
+                    len = this.module.i32.const(-1);
+                }
+            }
+            return this.module.call('horizon_sys.ext_mount', [ptr, len], binaryen.i32);
+        }
         return this.module.i32.const(0);
     }
 
@@ -1716,6 +1842,9 @@ export class WasmEmitter {
                 const objType = this._inferType(expr.callee.object);
                 const methodName = expr.callee.member;
                 if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
+                    if (methodName === 'length' || methodName === 'size') {
+                        return 'int32';
+                    }
                     if (methodName === 'slice') {
                         return objType;
                     }
@@ -1849,6 +1978,12 @@ export class WasmEmitter {
                 if (methodName === 'kill') {
                     return this.module.call('horizon_rt.kill_unit', [objExpr], binaryen.none);
                 }
+                if (methodName === 'waitUntilKilled') {
+                    return this.module.nop();
+                }
+                if (methodName === 'getChildren') {
+                    return this.module.call('horizon_collections.list_create', [this.module.i32.const(0)], binaryen.i32);
+                }
 
                 // Check Model.mapInput / Model.mapOutput special case
                 if ((objType === 'Model' || objType === 'Horizon.System.ML.Model' || objType === 'ML.Model') && 
@@ -1909,11 +2044,24 @@ export class WasmEmitter {
                 }
 
                 const funcName = this._resolveUnitMethod(objType, methodName);
+                const methodNode = this._getUnitMethodNode(objType, methodName);
+                const params = (methodNode && methodNode.parameters) ? methodNode.parameters : [];
                 const callArgs = [objExpr];
 
-                for (const arg of (node.args || [])) {
-                    const val = arg.value || arg;
-                    callArgs.push(this._compileExpression(val));
+                for (let i = 0; i < (node.args || []).length; i++) {
+                    const val = node.args[i].value || node.args[i];
+                    let compiled = this._compileExpression(val);
+                    if (compiled && i < params.length) {
+                        compiled = this._autoCast(compiled, this._horizonTypeToBinaryen(params[i].varType || params[i].type));
+                    }
+                    callArgs.push(compiled);
+                }
+                for (let i = (node.args || []).length; i < params.length; i++) {
+                    const p = params[i];
+                    const pType = this._horizonTypeToBinaryen(p.varType || p.type);
+                    let defExpr = p.defaultValue ? this._compileExpression(p.defaultValue) : this._defaultValueForType(pType);
+                    if (defExpr) defExpr = this._autoCast(defExpr, pType);
+                    callArgs.push(defExpr);
                 }
 
                 const returnType = this._getUnitMethodReturnType(objType, methodName);
@@ -2134,6 +2282,252 @@ export class WasmEmitter {
                         objExpr, xExpr, yExpr, colorPtr, colorLen
                     ], binaryen.none);
                 }
+                if (methodName === 'beginFrame' || methodName === 'begin_frame') {
+                    return this.module.call('horizon_ui2d.fbc_begin_frame', [objExpr], binaryen.none);
+                }
+                if (methodName === 'present') {
+                    return this.module.call('horizon_ui2d.fbc_present', [objExpr], binaryen.none);
+                }
+                if (methodName === 'setPixel' || methodName === 'set_pixel' || methodName === 'setPixelColor') {
+                    const xExpr = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const yExpr = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+                    let rExpr = this.module.i32.const(255);
+                    let gExpr = this.module.i32.const(255);
+                    let bExpr = this.module.i32.const(255);
+                    if (node.args.length >= 5) {
+                        rExpr = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                        gExpr = this._autoCast(this._compileExpression(node.args[3].value || node.args[3]), binaryen.i32);
+                        bExpr = this._autoCast(this._compileExpression(node.args[4].value || node.args[4]), binaryen.i32);
+                    }
+                    return this.module.call('horizon_ui2d.fbc_set_pixel', [objExpr, xExpr, yExpr, rExpr, gExpr, bExpr], binaryen.none);
+                }
+                if (methodName === 'drawRect' || methodName === 'draw_rect') {
+                    const rx = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
+                    const ry = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32);
+                    const rw = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.f32);
+                    const rh = this._autoCast(this._compileExpression(node.args[3].value || node.args[3]), binaryen.f32);
+                    const colorArg = node.args[4].value || node.args[4];
+                    let colorPtr = this.module.i32.const(0);
+                    let colorLen = this.module.i32.const(-1);
+                    if (colorArg.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(colorArg.value);
+                        colorPtr = this.module.i32.const(offset);
+                        colorLen = this.module.i32.const(length);
+                    } else {
+                        colorPtr = this._compileExpression(colorArg);
+                    }
+                    const fillExpr = node.args.length >= 6
+                        ? this._autoCast(this._compileExpression(node.args[5].value || node.args[5]), binaryen.i32)
+                        : this.module.i32.const(1);
+                    return this.module.call('horizon_ui2d.fbc_draw_rect', [objExpr, rx, ry, rw, rh, colorPtr, colorLen, fillExpr], binaryen.none);
+                }
+            }
+            if (objType === 'Window' || objType === 'UI.Window' || objType === 'Horizon.UI.Window') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                const emitStrPair = (argNode) => {
+                    if (argNode && argNode.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(argNode.value);
+                        return [this.module.i32.const(offset), this.module.i32.const(length)];
+                    }
+                    return [argNode ? this._compileExpression(argNode) : this.module.i32.const(0), this.module.i32.const(-1)];
+                };
+                if (methodName === 'isKeyDown') {
+                    const [p, l] = emitStrPair(node.args[0]?.value || node.args[0]);
+                    return this.module.call('horizon_ui.window_is_key_down', [objExpr, p, l], binaryen.i32);
+                }
+                if (methodName === 'setBackground') {
+                    const r = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const g = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+                    const b = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                    return this.module.call('horizon_ui.window_set_background', [objExpr, r, g, b], binaryen.none);
+                }
+                if (methodName === 'setTitle') {
+                    const [p, l] = emitStrPair(node.args[0]?.value || node.args[0]);
+                    return this.module.call('horizon_ui.window_set_title', [objExpr, p, l], binaryen.none);
+                }
+                if (methodName === 'mouseX') return this.module.call('horizon_ui.window_mouse_x', [objExpr], binaryen.i32);
+                if (methodName === 'mouseY') return this.module.call('horizon_ui.window_mouse_y', [objExpr], binaryen.i32);
+                if (methodName === 'isMouseDown') return this.module.call('horizon_ui.window_is_mouse_down', [objExpr], binaryen.i32);
+                if (methodName === 'consumeWheelDelta') return this.module.call('horizon_ui.window_consume_wheel', [objExpr], binaryen.i32);
+                if (methodName === 'kill') return this.module.nop();
+            }
+            if (objType === 'FrameManager' || objType === 'UI.FrameManager' || objType === 'Horizon.UI.FrameManager') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'waitNextFrame') return this.module.call('horizon_ui.window_wait_next_frame', [objExpr], binaryen.f32);
+                if (methodName === 'getDeltaTime') return this.module.f32.const(0.016);
+                if (methodName === 'getFrameCount') return this.module.i64.const(0, 0);
+            }
+            if (objType === 'Label' || objType === 'UI.Label' || objType === 'Horizon.UI.Label') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'setText') {
+                    const a0 = node.args[0]?.value || node.args[0];
+                    let p = this.module.i32.const(0), l = this.module.i32.const(-1);
+                    if (a0 && a0.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(a0.value);
+                        p = this.module.i32.const(offset); l = this.module.i32.const(length);
+                    } else if (a0) {
+                        p = this._compileExpression(a0);
+                    }
+                    return this.module.call('horizon_ui.label_set_text', [objExpr, p, l], binaryen.i32);
+                }
+                if (methodName === 'setPosition') {
+                    const x = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const y = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+                    return this.module.call('horizon_ui.label_set_position', [objExpr, x, y], binaryen.i32);
+                }
+                if (methodName === 'setColor') {
+                    const r = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const g = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+                    const b = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                    return this.module.call('horizon_ui.label_set_color', [objExpr, r, g, b], binaryen.i32);
+                }
+                if (methodName === 'setBackground') {
+                    const r = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const g = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+                    const b = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                    return this.module.call('horizon_ui.label_set_background', [objExpr, r, g, b], binaryen.i32);
+                }
+            }
+            if (objType === 'VirtualWindow' || objType === 'UI.VirtualWindow' || objType === 'Horizon.UI.VirtualWindow') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'setViewport') {
+                    const x = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const y = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+                    const w = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                    const h = this._autoCast(this._compileExpression(node.args[3].value || node.args[3]), binaryen.i32);
+                    return this.module.call('horizon_ui.vwin_set_viewport', [objExpr, x, y, w, h], binaryen.i32);
+                }
+                if (methodName === 'setBorder') {
+                    const r = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const g = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+                    const b = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                    const w = node.args[3] ? this._autoCast(this._compileExpression(node.args[3].value || node.args[3]), binaryen.i32) : this.module.i32.const(2);
+                    return this.module.call('horizon_ui.vwin_set_border', [objExpr, r, g, b, w], binaryen.i32);
+                }
+                if (methodName === 'kill' || methodName === 'setKey' || methodName === 'resetKeys') return this.module.nop();
+            }
+            if (objType === 'Gamepad' || objType === 'VirtualGamepad' || objType === 'Horizon.System.Devices.Gamepad.Gamepad') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'isConnected') return this.module.call('horizon_gamepad.is_connected', [objExpr], binaryen.i32);
+                if (methodName === 'getName') return this.module.call('horizon_gamepad.get_name', [objExpr], binaryen.i32);
+                if (methodName === 'getProfileName') return this.module.call('horizon_gamepad.get_profile_name', [objExpr], binaryen.i32);
+                if (methodName === 'axisCount') return this.module.call('horizon_gamepad.axis_count', [objExpr], binaryen.i32);
+                if (methodName === 'buttonCount') return this.module.call('horizon_gamepad.button_count', [objExpr], binaryen.i32);
+                if (methodName === 'setDeadzone') {
+                    const dz = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
+                    return this.module.call('horizon_gamepad.set_deadzone', [objExpr, dz], binaryen.i32);
+                }
+                if (methodName === 'setProfile') {
+                    const a0 = node.args[0]?.value || node.args[0];
+                    let p = this.module.i32.const(0), l = this.module.i32.const(-1);
+                    if (a0 && a0.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(a0.value);
+                        p = this.module.i32.const(offset); l = this.module.i32.const(length);
+                    } else if (a0) { p = this._compileExpression(a0); }
+                    return this.module.call('horizon_gamepad.set_profile', [objExpr, p, l], binaryen.i32);
+                }
+                if (methodName === 'getAxis') {
+                    const idx = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    return this.module.call('horizon_gamepad.get_axis', [objExpr, idx], binaryen.f32);
+                }
+                if (methodName === 'isButtonDown') {
+                    const idx = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    return this.module.call('horizon_gamepad.is_button_down', [objExpr, idx], binaryen.i32);
+                }
+                const axisRoles = { leftX: 0, leftY: 1, rightX: 2, rightY: 3, leftTrigger: 4, rightTrigger: 5, dpadX: 6, dpadY: 7 };
+                if (axisRoles[methodName] !== undefined) {
+                    return this.module.call('horizon_gamepad.get_role_axis', [objExpr, this.module.i32.const(axisRoles[methodName])], binaryen.f32);
+                }
+                const btnRoles = {
+                    buttonSouth: 0, buttonEast: 1, buttonWest: 2, buttonNorth: 3,
+                    l1: 4, r1: 5, l2: 6, r2: 7, l3: 8, r3: 9,
+                    select: 10, start: 11, home: 12, capture: 13,
+                    dpadUp: 14, dpadDown: 15, dpadLeft: 16, dpadRight: 17,
+                };
+                if (btnRoles[methodName] !== undefined) {
+                    return this.module.call('horizon_gamepad.get_role_button', [objExpr, this.module.i32.const(btnRoles[methodName])], binaryen.i32);
+                }
+                if (methodName === 'kill') return this.module.call('horizon_gamepad.kill', [objExpr], binaryen.none);
+            }
+            if (objType === 'AudioOut' || objType === 'VirtualAudioOut' ||
+                objType === 'PolyFMNode' || objType === 'ReducerNode' || objType === 'FormantNode' ||
+                objType === 'LowPassNode' || objType === 'ClipperNode' || objType === 'KickNode' ||
+                objType === 'SnareNode' || objType === 'AudioMixer' || objType === 'ScopeTapNode') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'isOpen') return this.module.call('horizon_sound.audio_out_is_open', [objExpr], binaryen.i32);
+                if (methodName === 'write') {
+                    const listH = this._compileExpression(node.args[0].value || node.args[0]);
+                    return this.module.call('horizon_sound.audio_out_write', [objExpr, listH], binaryen.i32);
+                }
+                if (methodName === 'close' || methodName === 'kill') return this.module.call('horizon_sound.audio_out_close', [objExpr], binaryen.none);
+                if (methodName === 'trigger') return this.module.call('horizon_sound.node_trigger', [objExpr], binaryen.none);
+                if (methodName === 'render') {
+                    const n = node.args[0] ? this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32) : this.module.i32.const(512);
+                    return this.module.call('horizon_sound.node_render', [objExpr, n], binaryen.i32);
+                }
+                if (methodName === 'getScope' || methodName === 'getSamples') {
+                    return this.module.call('horizon_sound.node_get_scope', [objExpr], binaryen.i32);
+                }
+                if (methodName === 'setVoice') {
+                    const idx = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const freq = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32);
+                    const gate = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                    return this.module.call('horizon_sound.node_set_voice', [objExpr, idx, freq, gate], binaryen.none);
+                }
+                if (methodName.startsWith('set') && node.args && node.args.length >= 1) {
+                    const { offset, length } = this.memory.addStringConstant(methodName);
+                    const val = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
+                    return this.module.call('horizon_sound.node_set_param', [objExpr, this.module.i32.const(offset), this.module.i32.const(length), val], binaryen.none);
+                }
+            }
+            if (objType === 'ExternalModule' || objType === 'Horizon.System.External.ExternalModule') {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'unmount' || methodName === 'kill') {
+                    return this.module.call('horizon_sys.ext_unmount', [objExpr], binaryen.none);
+                }
+                if (methodName === 'spawn') {
+                    const a0 = node.args[0]?.value || node.args[0];
+                    let p = this.module.i32.const(0), l = this.module.i32.const(-1);
+                    if (a0 && a0.type === 'StringLiteral') {
+                        const { offset, length } = this.memory.addStringConstant(a0.value);
+                        p = this.module.i32.const(offset); l = this.module.i32.const(length);
+                    } else if (a0) { p = this._compileExpression(a0); }
+                    const hc = node.args[1] ? this._compileExpression(node.args[1].value || node.args[1]) : this.module.i32.const(0);
+                    return this.module.call('horizon_sys.ext_spawn', [objExpr, p, l, hc], binaryen.i32);
+                }
+                if (methodName === 'getName' || methodName === 'getMountPoint' || methodName === 'getType') {
+                    const { offset } = this.memory.addStringConstant('external');
+                    return this.module.i32.const(offset);
+                }
+                if (methodName === 'resourceCount') {
+                    return this.module.i32.const(0);
+                }
+            }
+            if (objType === 'ExternalUnit' || objType === 'Horizon.System.External.ExternalUnit') {
+                if (node.callee.member === 'getType') {
+                    const { offset } = this.memory.addStringConstant('ExternalUnit');
+                    return this.module.i32.const(offset);
+                }
+                return this.module.nop();
+            }
+            if (node.callee.object.type === 'Identifier' && node.callee.object.name === 'External' && node.callee.member === 'mount') {
+                const a0 = node.args[0]?.value || node.args[0];
+                let p = this.module.i32.const(0), l = this.module.i32.const(-1);
+                if (a0 && a0.type === 'StringLiteral') {
+                    const { offset, length } = this.memory.addStringConstant(a0.value);
+                    p = this.module.i32.const(offset); l = this.module.i32.const(length);
+                } else if (a0) { p = this._compileExpression(a0); }
+                return this.module.call('horizon_sys.ext_mount', [p, l], binaryen.i32);
+            }
+            if (node.callee.member === 'getChildren') {
+                return this.module.call('horizon_collections.list_create', [this.module.i32.const(0)], binaryen.i32);
             }
             if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
                 // Method call on a collection!
@@ -2144,6 +2538,10 @@ export class WasmEmitter {
                 for (const arg of (node.args || [])) {
                     const val = arg.value || arg;
                     callArgs.push(this._compileExpression(val));
+                }
+
+                if (methodName === 'length' || methodName === 'size') {
+                    return this.module.call('horizon_collections.list_len', [objExpr], binaryen.i32);
                 }
 
                 if (methodName === 'slice') {
@@ -2161,11 +2559,13 @@ export class WasmEmitter {
                 
                 if (methodName === 'append') {
                     let finalVal = callArgs[1];
-                    if (objType && objType.startsWith('[') && objType.endsWith(']')) {
-                        const elemType = objType.slice(1, -1);
-                        if (elemType === 'float32' || elemType === 'float') {
-                            finalVal = this.module.i32.reinterpret(finalVal);
-                        }
+                    const ft = binaryen.getExpressionType(finalVal);
+                    if (ft === binaryen.f32) {
+                        finalVal = this.module.i32.reinterpret(finalVal);
+                    } else if (ft === binaryen.f64) {
+                        finalVal = this.module.i32.reinterpret(this.module.f32.demote(finalVal));
+                    } else if (ft === binaryen.i64) {
+                        finalVal = this.module.i32.wrap(finalVal);
                     }
                     return this.module.call('horizon_collections.list_append', [objExpr, finalVal], binaryen.none);
                 }
@@ -2310,6 +2710,28 @@ export class WasmEmitter {
             }).filter(a => a !== null);
 
             return this.module.call(importMapping, args, returnType);
+        }
+
+        if (node.callee.type === 'MemberAccess' && this.topLevelFunctions.has(node.callee.member)) {
+            const fnDecl = this.topLevelFunctions.get(node.callee.member);
+            const params = fnDecl.parameters || [];
+            const callArgs = (node.args || []).map((a, idx) => {
+                const val = a.value || a;
+                let compiled = this._compileExpression(val);
+                if (compiled && idx < params.length) {
+                    compiled = this._autoCast(compiled, this._horizonTypeToBinaryen(params[idx].varType || params[idx].type));
+                }
+                return compiled;
+            });
+            for (let i = (node.args || []).length; i < params.length; i++) {
+                const p = params[i];
+                const pType = this._horizonTypeToBinaryen(p.varType || p.type);
+                let defExpr = p.defaultValue ? this._compileExpression(p.defaultValue) : this._defaultValueForType(pType);
+                if (defExpr) defExpr = this._autoCast(defExpr, pType);
+                callArgs.push(defExpr);
+            }
+            const retType = this._horizonTypeToBinaryen(fnDecl.returnType);
+            return this.module.call(`fn.${node.callee.member}`, callArgs, retType);
         }
 
         return this.module.nop();
@@ -2462,9 +2884,12 @@ export class WasmEmitter {
         }
 
         const mapping = {
-            'IO.Console.Log':     'horizon_io.console_log_str',
-            'IO.Console.log':     'horizon_io.console_log_str',
-            'console.log':        'horizon_io.console_log_str',
+            'IO.Console.Log':               'horizon_io.console_log_str',
+            'IO.Console.log':               'horizon_io.console_log_str',
+            'Console.Log':                  'horizon_io.console_log_str',
+            'Console.log':                  'horizon_io.console_log_str',
+            'Horizon.System.IO.Console.log':'horizon_io.console_log_str',
+            'console.log':                  'horizon_io.console_log_str',
             'Log':                'horizon_io.console_log_str',
             'log':                'horizon_io.console_log_str',
             'IO.ReadKey':         'horizon_io.read_key',
@@ -2473,14 +2898,43 @@ export class WasmEmitter {
             'delay':              'horizon_rt.schedule_delay',
             'Time.GetTimestamp':   'horizon_time.get_timestamp',
             'Time.getTimestamp':   'horizon_time.get_timestamp',
+            'getTimestamp':        'horizon_time.get_timestamp',
             'Math.exp':           'horizon_math.exp',
             'Math.sqrt':          'horizon_math.sqrt',
             'Math.sin':           'horizon_math.sin',
             'Math.cos':           'horizon_math.cos',
+            'Math.abs':           'horizon_math.abs',
+            'Math.floor':         'horizon_math.floor',
+            'Math.ceil':          'horizon_math.ceil',
+            'Math.pow':           'horizon_math.pow',
             'exp':                'horizon_math.exp',
             'sqrt':               'horizon_math.sqrt',
             'sin':                'horizon_math.sin',
             'cos':                'horizon_math.cos',
+            'abs':                'horizon_math.abs',
+            'floor':              'horizon_math.floor',
+            'ceil':               'horizon_math.ceil',
+            'pow':                'horizon_math.pow',
+
+            'Info.cores':                    'horizon_sys.info_cores',
+            'Info.parallelWorkers':          'horizon_sys.info_parallel_workers',
+            'Info.summary':                  'horizon_sys.info_summary',
+            'GPU.isAvailable':               'horizon_sys.gpu_is_available',
+            'GPU.backend':                   'horizon_sys.gpu_backend',
+            'GPU.deviceName':                'horizon_sys.gpu_device_name',
+            'GPU.attachWindow':              'horizon_sys.gpu_attach_window',
+            'GPU.isZeroCopyActive':          'horizon_sys.gpu_is_zero_copy_active',
+            'GPU.setZeroCopy':               'horizon_sys.gpu_set_zero_copy',
+            'GPU.setZeroCopyEnabled':        'horizon_sys.gpu_set_zero_copy',
+            'Cluster.discover':              'horizon_sys.cluster_discover',
+            'Cluster.setDistributedEnabled': 'horizon_sys.cluster_set_enabled',
+            'Cluster.setChunkSize':          'horizon_sys.cluster_set_chunk_size',
+            'Cluster.bindRowOwners':         'horizon_sys.cluster_bind_owners',
+            'Cluster.nodeCount':             'horizon_sys.cluster_node_count',
+            'Cluster.totalCores':            'horizon_sys.cluster_total_cores',
+            'Cluster.totalGpus':             'horizon_sys.cluster_total_gpus',
+            'Cluster.summary':               'horizon_sys.cluster_summary',
+            'Cluster.lastStats':             'horizon_sys.cluster_last_stats',
             'Load':               'horizon_image.load',
             'load':               'horizon_image.load',
             'Image.Load':         'horizon_image.load',
@@ -2973,10 +3427,23 @@ export class WasmEmitter {
         ]);
     }
 
+    _defaultValueForType(t) {
+        if (t === binaryen.i64) return this.module.i64.const(0, 0);
+        if (t === binaryen.f32) return this.module.f32.const(0.0);
+        if (t === binaryen.f64) return this.module.f64.const(0.0);
+        return this.module.i32.const(0);
+    }
+
     _compileReturn(node) {
         if (node.argument) {
-            const val = this._compileExpression(node.argument);
+            let val = this._compileExpression(node.argument);
+            if (this.currentReturnWasmType && this.currentReturnWasmType !== binaryen.none) {
+                val = this._autoCast(val, this.currentReturnWasmType);
+            }
             return this.module.return(val);
+        }
+        if (this.currentReturnWasmType && this.currentReturnWasmType !== binaryen.none) {
+            return this.module.return(this._defaultValueForType(this.currentReturnWasmType));
         }
         return this.module.return();
     }
@@ -3052,6 +3519,7 @@ export class WasmEmitter {
         this.localsList = [];
         this.currentMethodName = `behavior_${leafName}`;
         this.currentUnitName = unitName;
+        this.currentReturnWasmType = binaryen.i32;
 
         // Add standard parameters: this, pc_param
         const thisIdx = this._addLocal('this', binaryen.i32);
@@ -3233,6 +3701,7 @@ export class WasmEmitter {
         this.currentLocals = null;
         this.currentMethodName = null;
         this.currentUnitName = null;
+        this.currentReturnWasmType = null;
     }
 
     _compileBehaviorStatementsList(statements, pcIdx, funcName) {

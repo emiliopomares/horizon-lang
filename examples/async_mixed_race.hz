@@ -1,4 +1,6 @@
 
+from Horizon.System.Time import getTimestamp
+
 unit Main {
     waitForKey() {
         Log("Press any key to finish the wait...")
@@ -12,10 +14,10 @@ unit Main {
         // delay(2.0) returns void. waitForKey() returns void.
         // So the race returns void.
         Log("Waiting for 2s delay OR key press...")
-        start:float64 = Time.now()
+        start: int64 = getTimestamp()
         .= Async.delay(2.0) || waitForKey()
-        end:float64 = Time.now()
-        Log($"Race finished in {end - start}s")
+        end: int64 = getTimestamp()
+        Log($"Race finished in {end - start}ms")
 
         // Another test: Race with value and void
         Log("=== Test: Async Race with value and void ===")

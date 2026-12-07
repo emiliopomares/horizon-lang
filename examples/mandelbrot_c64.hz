@@ -204,7 +204,7 @@ unit MandelbrotApp {
         blk: ColorRGB = this.black
         half: int32 = this.halfCores
 
-        @parallel for [0:half] y: int32 in 0..h {
+        @parallel[0:half] for y: int32 in 0..h {
             ci: float64 = cy0 + (y - halfH) * step
             for x: int32 in 0..w {
                 cr: float64 = cx0 + (x - halfW) * step
@@ -230,7 +230,7 @@ unit MandelbrotApp {
         pal: Palette = this.pal
         blk: ColorRGB = this.black
 
-        @parallel for [:] y: int32 in 0..h {
+        @parallel[:] for y: int32 in 0..h {
             ci: float64 = cy0 + (y - halfH) * step
             for x: int32 in 0..w {
                 cr: float64 = cx0 + (x - halfW) * step
@@ -272,7 +272,7 @@ unit MandelbrotApp {
         }
 
         // Readback path: copy RAM buffer into X11 FrameBufferCanvas
-        @parallel for [:] y: int32 in 0..h {
+        @parallel[:] for y: int32 in 0..h {
             rowOff: int32 = y * w
             for x: int32 in 0..w {
                 pxCol: uint32 = outPixels[rowOff + x]
@@ -317,7 +317,7 @@ unit MandelbrotApp {
         if (this.zeroCopy) {
             GPU.present()
         } else {
-            @parallel for [:] y: int32 in 0..h {
+            @parallel[:] for y: int32 in 0..h {
                 rowOff: int32 = y * w
                 for x: int32 in 0..w {
                     pxCol: uint32 = outPixels[rowOff + x]

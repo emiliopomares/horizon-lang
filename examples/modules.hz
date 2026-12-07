@@ -1,10 +1,7 @@
 // Modules and imports in Horizon
+from Horizon.System.IO import Console
+from Horizon.Math import sqrt, pow
 
-module mylib
-
-import math
-import { square, cube } from math
-import { distance as dist } from geometry
-
-let result: int = square(5)
-console.log("Square of 5: " + result)
+val: float64 = pow(5.0, 2.0)
+root: float64 = sqrt(val)
+Console.log($"Square of 5: {val}, sqrt: {root}")

@@ -65,7 +65,7 @@ export class NodeWasmRuntime {
      * Build the importObject for WebAssembly.instantiate().
      * Must be called before instantiation.
      */
-    getImportObject() {
+    getImportObject(neededNamespaces = null) {
         const self = this;
 
         const baseImports = {
@@ -331,6 +331,22 @@ export class NodeWasmRuntime {
                     const box = self.bboxes?.get(id);
                     if (box) box.visible = false;
                 },
+                window_is_key_down: () => 0,
+                window_set_background: () => {},
+                window_set_title: () => {},
+                window_mouse_x: () => 0,
+                window_mouse_y: () => 0,
+                window_is_mouse_down: () => 0,
+                window_consume_wheel: () => 0,
+                window_wait_next_frame: () => 0.016,
+                create_label: () => self.nextUiId++,
+                label_set_text: (id) => id,
+                label_set_position: (id) => id,
+                label_set_color: (id) => id,
+                label_set_background: (id) => id,
+                create_virtual_window: () => self.nextUiId++,
+                vwin_set_viewport: (id) => id,
+                vwin_set_border: (id) => id,
             },
 
             horizon_ui2d: {
@@ -364,6 +380,10 @@ export class NodeWasmRuntime {
                     const fbc = self.fbcs.get(fbcId);
                     if (fbc) fbc.sprites.push(spriteId);
                 },
+                fbc_begin_frame: () => {},
+                fbc_present: () => {},
+                fbc_set_pixel: () => {},
+                fbc_draw_rect: () => {},
                 fbc_clear: (fbcId, colorPtr, colorLen) => {
                     const fbc = self.fbcs.get(fbcId);
                     const colorBytes = new Uint8Array(self.memory.buffer, colorPtr, colorLen === -1 ? 10 : colorLen);
@@ -880,8 +900,90 @@ export class NodeWasmRuntime {
                         }
                     }
                 }
+            },
+            horizon_gamepad: {
+                create: () => self.nextUiId++,
+                create_virtual: () => self.nextUiId++,
+                is_connected: () => 0,
+                get_name: () => self.allocString('None'),
+                get_profile_name: () => self.allocString('none'),
+                set_deadzone: (id) => id,
+                set_profile: (id) => id,
+                axis_count: () => 0,
+                button_count: () => 0,
+                get_axis: () => 0.0,
+                is_button_down: () => 0,
+                get_role_axis: () => 0.0,
+                get_role_button: () => 0,
+                kill: () => {},
+            },
+
+            horizon_sound: {
+                audio_out_create: () => self.nextUiId++,
+                audio_out_is_open: () => 0,
+                audio_out_write: () => 0,
+                audio_out_close: () => {},
+                node_create: () => self.nextUiId++,
+                node_trigger: () => {},
+                node_set_param: () => {},
+                node_set_voice: () => {},
+                node_render: () => {
+                    const id = self.nextCollectionId++;
+                    self.collections.set(id, []);
+                    return id;
+                },
+                node_get_scope: () => {
+                    const id = self.nextCollectionId++;
+                    self.collections.set(id, []);
+                    return id;
+                },
+            },
+
+            horizon_sys: {
+                info_cores: () => 4,
+                info_parallel_workers: () => 4,
+                info_summary: () => self.allocString('wasm/node'),
+                gpu_is_available: () => 0,
+                gpu_backend: () => self.allocString('cpu'),
+                gpu_device_name: () => self.allocString('WASM CPU Fallback'),
+                gpu_attach_window: () => 0,
+                gpu_is_zero_copy_active: () => 0,
+                gpu_set_zero_copy: () => {},
+                cluster_discover: () => 0,
+                cluster_set_enabled: () => {},
+                cluster_set_chunk_size: () => {},
+                cluster_bind_owners: () => {},
+                cluster_node_count: () => 1,
+                cluster_total_cores: () => 4,
+                cluster_total_gpus: () => 0,
+                cluster_summary: () => self.allocString('1 node (wasm local)'),
+                cluster_last_stats: () => self.allocString('local: 1 chunk'),
+                ext_mount: () => self.nextUiId++,
+                ext_unmount: () => {},
+                ext_spawn: () => 0,
             }
         };
+
+        // Pay-for-what-you-use: if neededNamespaces is provided, only expose namespaces
+        // actually declared in the .hzc module's WASM Import Section.
+        if (neededNamespaces) {
+            const filtered = {};
+            for (const ns of neededNamespaces) {
+                if (baseImports[ns]) {
+                    filtered[ns] = baseImports[ns];
+                }
+            }
+            const needsPlugin = [...neededNamespaces].some(ns => !filtered[ns]);
+            if (needsPlugin) {
+                const pluginImports = pluginRegistry.getHostImplementations(self);
+                for (const ns of neededNamespaces) {
+                    if (!filtered[ns] && pluginImports[ns]) {
+                        filtered[ns] = pluginImports[ns];
+                    }
+                }
+            }
+            return filtered;
+        }
 
         const pluginImports = pluginRegistry.getHostImplementations(self);
         return Object.assign(baseImports, pluginImports);
@@ -893,8 +995,11 @@ export class NodeWasmRuntime {
      */
     async run(wasmBytes) {
         this.wasmBytes = wasmBytes;
-        const importObject = this.getImportObject();
-        const { instance } = await WebAssembly.instantiate(wasmBytes, importObject);
+        const wasmModule = await WebAssembly.compile(wasmBytes);
+        this.wasmModule = wasmModule;
+        const neededNamespaces = new Set(WebAssembly.Module.imports(wasmModule).map(i => i.module));
+        const importObject = this.getImportObject(neededNamespaces);
+        const instance = await WebAssembly.instantiate(wasmModule, importObject);
 
         // Capture the memory and instance reference
         this.instance = instance;

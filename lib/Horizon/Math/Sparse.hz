@@ -75,7 +75,7 @@ class SparseMatrix {
                 outData[r] = acc
             }
         } else if (execMode == MathBackend.MODE_CPU_MULTI) {
-            @parallel for [:] r: int32 in 0..m {
+            @parallel[:] for r: int32 in 0..m {
                 acc: float64 = 0.0
                 start: int32 = rp[r]
                 endIdx: int32 = rp[r + 1]

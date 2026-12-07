@@ -1,2 +1,4 @@
 // Hello World in Horizon
-console.log("Hello, Horizon!")
+from Horizon.System.IO import Console
+
+Console.log("Hello, Horizon!")

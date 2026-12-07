@@ -167,7 +167,7 @@ runBenchmark() {
 
     tv1: int64 = getTimestamp()
     for step: int32 in 0..passes {
-        @parallel for [:] r: int32 in 0..mRows {
+        @parallel[:] for r: int32 in 0..mRows {
             acc: float64 = 0.0
             st: int32 = rp[r]
             en: int32 = rp[r + 1]
@@ -176,7 +176,7 @@ runBenchmark() {
             }
             nxtMulti[r] = acc * 0.2
         }
-        @parallel for [:] r: int32 in 0..mRows {
+        @parallel[:] for r: int32 in 0..mRows {
             curMulti[r] = nxtMulti[r]
         }
     }
