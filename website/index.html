@@ -85,8 +85,8 @@
             <!-- Code Selector Tabs -->
             <div class="code-tabs">
                 <button class="tab-btn active" onclick="switchShowcase('hsm')">Hierarchical State Machine</button>
-                <button class="tab-btn" onclick="switchShowcase('channels')">Asynchronous Piping</button>
-                <button class="tab-btn" onclick="switchShowcase('physics')">Sprite Physics Loop</button>
+                <button class="tab-btn" onclick="switchShowcase('channels')">Reactive Dataflow Piping</button>
+                <button class="tab-btn" onclick="switchShowcase('physics')">Portable @gpu &amp; @distributed</button>
             </div>
 
             <!-- Code Displays -->
@@ -105,43 +105,43 @@
 
     behavior {
         goto animate
-        
+
         animate: {
             this.posX = this.posX + this.velX
-            this.sprite.set_position(this.posX, 300.0)
-            
-            if (this.posX > 700.0 || this.posX < 100.0) {
+            this.sprite.setPosition(this.posX, 300.0)
+
+            if (this.posX &gt; 700.0 || this.posX &lt; 100.0) {
                 this.velX = -this.velX
             }
-            
-            await Async.delay(0.016) // Cooperative yield (~60fps)
+
+            .= Async.delay(0.016) // Cooperative yield (~60fps)
             goto parent.animate
         }
     }
 }</code></pre>
 
-                    <pre class="code-block hidden" id="code-channels"><code>unit Worker {
-    behavior {
-        loop {
-            // Pull safe concurrent data from an input channel
-            val: int32 = await Channel.Pull()
-            IO.Console.Log($"Processed item: {val}")
+                    <pre class="code-block hidden" id="code-channels"><code>unit GainStage {
+    input: inlet float32
+    output: outlet float32
+    gain: float32 = 1.5
+
+    constructor() {
+        this.input.onUpdate = (v: float32) {
+            this.output = v * this.gain
+            Console.log($"Piped signal: {this.output}")
         }
     }
-}</code></pre>
+}
 
-                    <pre class="code-block hidden" id="code-physics"><code>unit PhysicsObject {
-    posX: float32 = 150.0
-    posY: float32 = 150.0
-    velX: float32 = 6.0
-    velY: float32 = 4.5
+// Connect units declaratively with zero boilerplate:
+// osc.output -&gt; stage.input -&gt; monitor.signal</code></pre>
 
-    behavior {
-        loop {
-            this.posX = this.posX + this.velX
-            this.posY = this.posY + this.velY
-            await Async.delay(0.016)
-        }
+                    <pre class="code-block hidden" id="code-physics"><code>// Composable CPU, GPU &amp; LAN Cluster parallelism on standard loops
+@distributed @gpu
+for y: int32 in 0..height {
+    @gpu
+    for x: int32 in 0..width {
+        pixels[y * width + x] = traceRay(x, y, frame)
     }
 }</code></pre>
                 </div>

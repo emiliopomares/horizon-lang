@@ -1,1303 +1,213 @@
-// ─── Horizon Playground Templates ──────────────────────────────────
+// ─── Modern Horizon Playground Templates ───────────────────────────
 const EXAMPLES = {
-    hello: `// Hello World and float arithmetic showcase
-from Horizon.System import IO
+    hello: `// Hello World & Math in Horizon (compiled to WASM)
+from Horizon.System.IO import Console
+from Horizon.Math import sqrt
 
-IO.Console.Log("Welcome to the Horizon Playground! 🌅")
+square(n: int32): int32 {
+    return n * n
+}
 
-val: float32 = 42.5
-factor: float32 = 2.0
-result: float32 = val * factor
+Console.log("Welcome to the Horizon Web Playground!")
 
-IO.Console.Log("Floating point arithmetic output:")
-IO.Console.Log(result)
+x: int32 = 7
+sq: int32 = square(x)
+r: float32 = sqrt(25.0)
+Console.log($"square({x}) = {sq}, sqrt(25.0) = {r}")
 `,
 
-    bouncer: `// Simple 2D Sprite Bouncer demo
-from Horizon.System import IO
+    bouncer: `// 2D Sprite Bouncer using Cooperative Coroutines (.= Async.delay)
+from Horizon.System.IO import Console
 from Horizon.System import Async
-from Horizon.UI import Window
-from Horizon.UI2D import Sprite
-from Horizon.Image import Image, Load
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas, Sprite
+from Horizon.Image import Image
 
 unit TennisBall {
+    canvas: FrameBufferCanvas
     sprite: Sprite = new Sprite()
-    posX: float32 = 150.0
-    posY: float32 = 150.0
-    velX: float32 = 6.0
-    velY: float32 = 4.5
+    posX: float32 = 180.0
+    posY: float32 = 160.0
+    velX: float32 = 5.5
+    velY: float32 = 4.2
+    rot: float32 = 0.0
+
+    constructor(canvas: FrameBufferCanvas) {
+        this.canvas = canvas
+        img: Image = Image.load("tennis-ball.png")
+        this.sprite.setImage(img)
+        this.sprite.setScale(0.25, 0.25)
+        this.canvas.add(this.sprite)
+    }
 
     behavior {
-        // Load default or uploaded sprite asset
-        img: Image = Load("tennis-ball.png")
-        this.sprite.set_image(img)
-        this.sprite.set_scale(0.15, 0.15)
-        
         loop {
-            // Update horizontal & vertical positions
             this.posX = this.posX + this.velX
             this.posY = this.posY + this.velY
-            this.sprite.set_position(this.posX, this.posY)
-            
-            // Collision detection at X boundaries
-            if (this.posX > 720.0 || this.posX < 80.0) {
+            this.rot = this.rot + 0.06
+            this.sprite.setPosition(this.posX, this.posY)
+            this.sprite.setRotation(this.rot)
+
+            if (this.posX > 760.0 || this.posX < 40.0) {
                 this.velX = -this.velX
-                IO.Console.Log("Ping! Bounced off side wall.")
             }
-            // Collision detection at Y boundaries
-            if (this.posY > 520.0 || this.posY < 80.0) {
+            if (this.posY > 560.0 || this.posY < 40.0) {
                 this.velY = -this.velY
-                IO.Console.Log("Pong! Bounced off top/bottom.")
             }
-            
-            await Async.delay(0.016) // Yield for ~60fps
+
+            .= Async.delay(0.016)
         }
     }
 }
 
 unit Main {
     win: Window = new Window("Horizon 2D Sprite Bouncer")
-    ball: TennisBall = new TennisBall()
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
+    hud: Label = new Label("Horizon WASM 2D Sprite Bouncer — 60 FPS Cooperative Behavior")
+    ball: TennisBall
 
-    behavior {
-        this.win.root = this.ball.sprite
+    constructor() {
+        this.hud.setPosition(16, 20).setColor(251, 191, 36)
+        this.ball = new TennisBall(this.canvas)
+        this.root.add(this.canvas)
+        this.root.add(this.hud)
+        this.win.root = this.root
+        Console.log("Bouncer started! Upload any PNG sprite to customize.")
     }
 }
 
 main: Main = new Main()
 `,
 
-    physics: `// Dynamic N-Ball Elastic Physics Collision Simulation
-from Horizon.System import IO
+    pixels: `// Procedural Plasma on FrameBufferCanvas (setPixel + beginFrame/present)
+from Horizon.System.IO import Console
 from Horizon.System import Async
-from Horizon.UI import Window
-from Horizon.UI2D import Sprite
-from Horizon.Image import Image, Load
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.Math import sin, cos
 
-unit TennisBall {
-    sprite: Sprite = new Sprite()
-    posX: float32 = 0.0
-    posY: float32 = 0.0
-    velX: float32 = 0.0
-    velY: float32 = 0.0
-    rot: float32 = 0.0
-    radius: float32 = 28.0
+unit PlasmaDemo {
+    win: Window = new Window("Horizon Procedural Plasma")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(160, 120)
+    hud: Label = new Label("160x120 Real-Time Plasma in WebAssembly")
+    t: float32 = 0.0
 
-    behavior {
-        img: Image = Load("tennis-ball.png")
-        this.sprite.set_image(img)
-        this.sprite.set_scale(0.15, 0.15)
+    constructor() {
+        this.hud.setPosition(14, 18).setColor(56, 189, 248)
+        this.root.add(this.canvas)
+        this.root.add(this.hud)
+        this.win.root = this.root
+        Console.log("Rendering real-time plasma in WASM...")
     }
-}
-
-unit Main {
-    win: Window = new Window("Horizon N-Ball Physics Collision Demo")
-    balls: [TennisBall] = [TennisBall].alloc(5)
 
     behavior {
-        // Initialize position & velocity vectors for 5 active balls
-        for (let mut i: int32 = 0; i < 5; i++) {
-            balls[i] = new TennisBall()
-        }
-
-        this.balls[0].posX = 150.0
-        this.balls[0].posY = 150.0
-        this.balls[0].velX = 5.0
-        this.balls[0].velY = 4.0
-        
-        this.balls[1].posX = 350.0
-        this.balls[1].posY = 200.0
-        this.balls[1].velX = -3.5
-        this.balls[1].velY = 4.5
-
-        this.balls[2].posX = 550.0
-        this.balls[2].posY = 150.0
-        this.balls[2].velX = 4.0
-        this.balls[2].velY = -3.0
-
-        this.balls[3].posX = 250.0
-        this.balls[3].posY = 400.0
-        this.balls[3].velX = -4.5
-        this.balls[3].velY = -3.5
-
-        this.balls[4].posX = 600.0
-        this.balls[4].posY = 450.0
-        this.balls[4].velX = 3.0
-        this.balls[4].velY = 5.0
-
         loop {
-            // 1. Move and boundary bounce all active balls
-            for (let mut i: int32 = 0; i < 5; i++) {
-                let curr = this.balls[i]
-                curr.posX = curr.posX + curr.velX
-                curr.posY = curr.posY + curr.velY
-                curr.rot = curr.rot + 0.05
-
-                // Wall collisions (keeping within 800x600 boundaries)
-                if (curr.posX < 60.0) {
-                    curr.posX = 60.0
-                    curr.velX = -curr.velX
-                }
-                if (curr.posX > 740.0) {
-                    curr.posX = 740.0
-                    curr.velX = -curr.velX
-                }
-                if (curr.posY < 60.0) {
-                    curr.posY = 60.0
-                    curr.velY = -curr.velY
-                }
-                if (curr.posY > 540.0) {
-                    curr.posY = 540.0
-                    curr.velY = -curr.velY
+            this.canvas.beginFrame()
+            for y: int32 in 0..120 {
+                fy: float32 = y * 0.06
+                for x: int32 in 0..160 {
+                    fx: float32 = x * 0.05
+                    v: float32 = sin(fx + this.t) + cos(fy - this.t * 0.8) + sin((fx + fy) * 0.5 + this.t)
+                    r: int32 = 128 + sin(v * 1.5) * 127
+                    g: int32 = 128 + sin(v * 1.5 + 2.1) * 127
+                    b: int32 = 128 + sin(v * 1.5 + 4.2) * 127
+                    this.canvas.setPixel(x, y, r, g, b)
                 }
             }
-
-            // 2. Perform O(N^2) circle-to-circle collision checks elastically
-            for (let mut i: int32 = 0; i < 5; i++) {
-                let b1 = this.balls[i]
-                for (let mut j: int32 = i + 1; j < 5; j++) {
-                    let b2 = this.balls[j]
-                    dx: float32 = b2.posX - b1.posX
-                    dy: float32 = b2.posY - b1.posY
-                    
-                    // Collision check using squared distance (minDistSq = 56.0^2 = 3136.0)
-                    distSq: float32 = dx * dx + dy * dy
-                    if (distSq < 3136.0) {
-                        distVal: float64 = Math.sqrt(dx * dx + dy * dy)
-                        dist: float32 = distVal
-                        
-                        if (dist > 0.1) {
-                            // Normal vector joining centers
-                            nx: float32 = dx / dist
-                            ny: float32 = dy / dist
-                            
-                            // Instant transportation to prevent sticking
-                            overlap: float32 = 56.0 - dist
-                            pushX: float32 = nx * overlap * 0.5
-                            pushY: float32 = ny * overlap * 0.5
-                            
-                            b1.posX = b1.posX - pushX
-                            b1.posY = b1.posY - pushY
-                            b2.posX = b2.posX + pushX
-                            b2.posY = b2.posY + pushY
-                            
-                            // Invert speed along the direction of normal (elastic speed exchange)
-                            k1: float32 = b1.velX * nx + b1.velY * ny
-                            k2: float32 = b2.velX * nx + b2.velY * ny
-                            
-                            diff: float32 = k1 - k2
-                            
-                            b1.velX = b1.velX - nx * diff
-                            b1.velY = b1.velY - ny * diff
-                            b2.velX = b2.velX + nx * diff
-                            b2.velY = b2.velY + ny * diff
-                            
-                            IO.Console.Log("Ping! Collided two balls.")
-                        }
-                    }
-                }
-            }
-
-            // 3. Update all sprite positions and rotations
-            for (let mut i: int32 = 0; i < 5; i++) {
-                let sCurr = this.balls[i]
-                sCurr.sprite.set_position(sCurr.posX, sCurr.posY)
-                sCurr.sprite.set_rotation(sCurr.rot)
-            }
-
-            await Async.delay(0.016)
+            this.canvas.present()
+            this.t = this.t + 0.12
+            .= Async.delay(0.033)
         }
     }
 }
 
-main: Main = new Main()
+app: PlasmaDemo = new PlasmaDemo()
 `,
-    slider: `// Interactive Slider Playground Demo
-from Horizon.System import IO
-from Horizon.System import Async
-from Horizon.UI import Window, Slider, Text, VerticalLayout
 
-unit Main {
-    win: Window = new Window("Interactive Slider Demo")
+    hsm: `// Native Hierarchical State Machine (HSM) in Horizon
+from Horizon.System.IO import Console
+from Horizon.System import Async
+
+unit TrafficLight {
+    cycles: int32 = 0
+
+    behavior {
+        goto green
+
+        green: {
+            Console.log("[HSM] GREEN  — Go!")
+            .= Async.delay(0.8)
+            goto parent.yellow
+        }
+
+        yellow: {
+            Console.log("[HSM] YELLOW — Slow down...")
+            .= Async.delay(0.4)
+            goto parent.red
+        }
+
+        red: {
+            Console.log("[HSM] RED    — Stop.")
+            .= Async.delay(0.8)
+            this.cycles = this.cycles + 1
+            if (this.cycles >= 3) {
+                Console.log("[HSM] Completed 3 cycles. Shutting down.")
+                return
+            }
+            goto parent.green
+        }
+    }
+}
+
+light: TrafficLight = new TrafficLight()
+`,
+
+    slider: `// Interactive Slider + Reactive Dataflow Piping (->)
+from Horizon.System.IO import Console
+from Horizon.System import Async
+from Horizon.UI import Window, VerticalLayout, Slider, Text
+
+unit SpeedDisplay {
+    speed: inlet float32
+    label: Text = new Text("Speed: 0.00", 0.05, 0.35)
+
+    constructor() {
+        this.speed.onUpdate = (v: float32) {
+            this.label.setValue(v)
+        }
+    }
+}
+
+unit SliderApp {
+    win: Window = new Window("Horizon Reactive Slider")
     layout: VerticalLayout = new VerticalLayout()
     slider: Slider = new Slider(0.0, 100.0)
-    label: Text = new Text("Slider Value: 42.00", 0.1, 0.3)
+    display: SpeedDisplay = new SpeedDisplay()
 
-    // Inlet to receive slider values
-    slider_val: inlet float32
-
-    slider_val.onUpdate = (v: float32) {
-        this.label.setValue(v)
-    }
-
-    behavior {
+    constructor() {
+        this.slider.output -> this.display.speed
+        this.layout.add(this.display.label)
         this.layout.add(this.slider)
-        this.layout.add(this.label)
         this.win.root = this.layout
-
-        // Connect slider output to our inlet
-        this.slider_val <- this.slider.output
-
-        // Set initial slider position
-        this.slider.setValue(42.0)
-
-        loop {
-            await Async.delay(10.0)
-        }
-    }
-}
-
-main: Main = new Main()
-`,
-    annealer_single: `// Quantum Annealer Simulation & Energy Gap Solver (Single Core)
-from Horizon.System import IO
-from Horizon.System import Async
-from Horizon.System import Random
-from Horizon.System import Time
-from Horizon.UI import Window, Slider, Text, VerticalLayout, HorizontalLayout
-from Horizon.UI2D import FrameBufferCanvas
-from Horizon.Math.Linalg import Matrix, Vector, EigsResult, Eigs
-
-unit Solver {
-    behavior {
-        // Empty behavior for background computations
-    }
-}
-
-unit Main {
-    win: Window = new Window("Quantum Annealing Energy Gap Simulation")
-    layout: VerticalLayout = new VerticalLayout()
-    topBar: HorizontalLayout = new HorizontalLayout()
-    sliderLabel: Text = new Text("Size N (2..3):", 0.02, 0.02)
-    slider: Slider = new Slider(2.0, 3.0)
-    hLabel: Text = new Text("Field h (0..0.5):", 0.02, 0.02)
-    hSlider: Slider = new Slider(0.0, 0.5)
-    infoLabel: Text = new Text("Calculating...", 0.02, 0.15)
-    timeLabel: Text = new Text("Execution Time: -- ms", 0.02, 0.15)
-    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 420)
-    lastN: int32 = 0
-    lastH: float32 = -1.0
-    J: Matrix = Matrix(9, 9)
-
-    // State fields for persistent solver variables across yield ticks
-    solvingStep: int32 = 0
-    solvePhase: int32 = 0
-    tSeqTotal: uint64 = 0
-    M: int32 = 0
-    D: int32 = 0
-    numSteps: int32 = 60
-    Hp: [float32] = [float32].alloc(1)
-    eigsData: [float32] = [float32].alloc(1)
-
-    // Inlets to receive values from UI Sliders
-    n_val: inlet float32
-    h_val: inlet float32
-
-    // State fields for the current slider values (Defaulting slider value to 3.0 to hardwire N=3)
-    currentNVal: float32 = 3.0
-    currentHVal: float32 = 0.0
-    triggerSolve: int32 = 1
-
-    n_val.onUpdate = (v: float32) {
-        this.currentNVal = v
-        this.triggerSolve = 1
-    }
-
-    h_val.onUpdate = (v: float32) {
-        this.currentHVal = v
-        this.triggerSolve = 1
+        Console.log("Drag the orange slider on the canvas to pipe values reactively!")
     }
 
     behavior {
-        this.topBar.add(this.sliderLabel)
-        this.topBar.add(this.slider)
-        this.topBar.add(this.hLabel)
-        this.topBar.add(this.hSlider)
-        this.layout.add(this.topBar)
-        this.layout.add(this.infoLabel)
-        this.layout.add(this.timeLabel)
-        this.layout.add(this.canvas)
-        this.win.root = this.layout
-
-        // Connect slider outputs to our inlets
-        this.n_val <- this.slider.output
-        this.h_val <- this.hSlider.output
-
-        // Initialize slider position (Defaulting to 3.0 to hardwire N=3)
-        this.slider.setValue(3.0)
-        this.hSlider.setValue(0.0)
-
         loop {
-            // 1. Check if we need to start/trigger a solve
-            if (this.triggerSolve == 1) {
-                this.triggerSolve = 0
-
-                let sliderVal: float32 = this.currentNVal
-                
-                // Hardwire N to 3 as requested by the user
-                let mut N: int32 = 3
-
-                let hVal: float32 = this.currentHVal
-
-                // Recalculate if N or hVal changes
-                let mut hasChanged: int32 = 0
-                if (N != this.lastN) {
-                    hasChanged = 1
-                }
-                
-                let hDiff: float32 = hVal - this.lastH
-                let mut hDiffAbs: float32 = hDiff
-                if (hDiff < 0.0) {
-                    hDiffAbs = 0.0 - hDiff
-                }
-                if (hDiffAbs > 0.005) {
-                    hasChanged = 1
-                }
-
-                if (hasChanged == 1) {
-                    let mut regeneratedCouplings: int32 = 0
-                    if (N != this.lastN) {
-                        this.lastN = N
-                        regeneratedCouplings = 1
-                    }
-                    this.lastH = hVal
-                
-                    this.M = N * N
-                    this.D = this.powerOfTwo(this.M)
-                    this.numSteps = 60
-
-                    if (regeneratedCouplings == 1) {
-                        this.infoLabel.setContent("Generating random couplings J_ij...")
-                        // Generate 2D nearest-neighbor couplings J_ij on a torus
-                        for (let mut i: int32 = 0; i < this.M; i++) {
-                            let col: int32 = i % N
-                            let row: int32 = i / N
-                            let next_col: int32 = (col + 1) % N
-                            let next_row: int32 = (row + 1) % N
-                            
-                            let right_neighbor: int32 = row * N + next_col
-                            let down_neighbor: int32 = next_row * N + col
-
-                            let r1: float32 = Random.Uniform(-1.0, 1.0)
-                            let mut val1: float32 = 1.0
-                            if (r1 < 0.0) { val1 = -1.0 }
-                            this.J.set(i, right_neighbor, val1)
-                            this.J.set(right_neighbor, i, val1)
-
-                            let r2: float32 = Random.Uniform(-1.0, 1.0)
-                            let mut val2: float32 = 1.0
-                            if (r2 < 0.0) { val2 = -1.0 }
-                            this.J.set(i, down_neighbor, val2)
-                            this.J.set(down_neighbor, i, val2)
-                        }
-                    }
-
-                    // Compute problem Hamiltonian diagonals using double loop over i and j + h field
-                    this.Hp = [float32].alloc(this.D)
-                    for (let mut k: int32 = 0; k < this.D; k++) {
-                        let mut sum: float32 = 0.0
-                        for (let mut i: int32 = 0; i < this.M; i++) {
-                            for (let mut j: int32 = i + 1; j < this.M; j++) {
-                                let s_i: float32 = this.getSpin(k, i)
-                                let s_j: float32 = this.getSpin(k, j)
-                                let J_ij: float32 = this.J.get(i, j)
-                                sum = sum - J_ij * s_i * s_j
-                            }
-                        }
-                        // Subtract h * sum_i sigma^z_i
-                        let mut fieldSum: float32 = 0.0
-                        for (let mut i: int32 = 0; i < this.M; i++) {
-                            fieldSum = fieldSum + this.getSpin(k, i)
-                        }
-                        this.Hp[k] = sum - hVal * fieldSum
-                    }
-
-                    // Alloc 10 eigenvalues per step output array
-                    this.eigsData = [float32].alloc(this.numSteps * 10)
-
-                    // Transition to Progressive Sequential Solve Phase
-                    this.infoLabel.setContent("Solving eigenvalues sequentially...")
-                    this.timeLabel.setContent("Execution Time: -- ms")
-                    this.solvingStep = 0
-                    this.tSeqTotal = 0
-                    this.solvePhase = 1
-                }
-            }
-
-            // 2. Progressive Sequential Solve Phase
-            if (this.solvePhase == 1) {
-                if (this.solvingStep < this.numSteps) {
-                    let step_f: float32 = this.solvingStep * 1.0
-                    let s: float32 = step_f / 59.0
-                    
-                    let tStepStart: uint64 = Time.GetTimestamp()
-                    this.solveEigsAtStep(this.M, this.D, s, this.Hp, this.solvingStep, this.eigsData)
-                    let tStepEnd: uint64 = Time.GetTimestamp()
-                    this.tSeqTotal = this.tSeqTotal + (tStepEnd - tStepStart)
-                    
-                    // Draw the plot progressively up to current step
-                    this.drawPlot(this.solvingStep + 1, this.numSteps, this.eigsData)
-                    
-                    this.solvingStep = this.solvingStep + 1
-                    
-                    IO.Console.Log("-Repaint-")
-                    await Async.delay(0.001)
-                } else {
-                    // Transition to Full Second Run Phase
-                    this.solvePhase = 2
-                }
-            }
-
-            // 3. Second Computation Run Phase
-            if (this.solvePhase == 2) {
-                this.infoLabel.setContent("Solving eigenvalues in second run...")
-                let tParStart: uint64 = Time.GetTimestamp()
-                for (let mut step: int32 = 0; step < this.numSteps; step++) {
-                    let step_f: float32 = step * 1.0
-                    let s: float32 = step_f / 59.0
-                    this.solveEigsAtStep(this.M, this.D, s, this.Hp, step, this.eigsData)
-                }
-                let tParEnd: uint64 = Time.GetTimestamp()
-                let parTime: uint64 = tParEnd - tParStart
-
-                // Update UI text
-                this.infoLabel.setContent("2D Torus Simulation Complete. Energy Spectrum plotted!")
-                let parTime_f: float32 = parTime * 1.0
-                this.timeLabel.setValue(parTime_f)
-
-                // Plot results on canvas at full width
-                this.drawPlot(this.numSteps, this.numSteps, this.eigsData)
-                
-                // Done solving, back to idle!
-                this.solvePhase = 0
-            }
-
-            // 4. Idle/cooperative sleep
-            if (this.solvePhase == 0) {
-                await Async.delay(0.1)
-            }
-        }
-    }
-
-    powerOfTwo(exponent: int32): int32 {
-        let mut res: int32 = 1
-        for (let mut i: int32 = 0; i < exponent; i++) {
-            res = res * 2
-        }
-        return res
-    }
-
-    getBit(val: int32, bitIdx: int32): int32 {
-        let mut temp: int32 = val
-        for (let mut i: int32 = 0; i < bitIdx; i++) {
-            temp = temp / 2
-        }
-        return temp % 2
-    }
-
-    flipBit(val: int32, bitIdx: int32): int32 {
-        let bit: int32 = this.getBit(val, bitIdx)
-        let p2: int32 = this.powerOfTwo(bitIdx)
-        if (bit == 1) {
-            return val - p2
-        } else {
-            return val + p2
-        }
-    }
-
-    getSpin(val: int32, bitIdx: int32): float32 {
-        let bit: int32 = this.getBit(val, bitIdx)
-        if (bit == 1) {
-            return 1.0
-        } else {
-            return -1.0
-        }
-    }
-
-    solveEigsAtStep(M: int32, D: int32, s: float32, Hp: [float32], step: int32, eigsData: [float32]): void {
-        // Construct instant Hamiltonian matrix H(s) = (1-s)Hm + sHp
-        let H: Matrix = Matrix(D, D)
-        let oneMinusS: float32 = 1.0 - s
-        let negOneMinusS: float32 = 0.0 - oneMinusS
-
-        for (let mut k: int32 = 0; k < D; k++) {
-            // Diagonal elements: Hp
-            H.set(k, k, s * Hp[k])
-
-            // Off-diagonal elements: Hm (flipping each spin i with correct negative sign)
-            for (let mut i: int32 = 0; i < M; i++) {
-                let kPrime: int32 = this.flipBit(k, i)
-                H.set(k, kPrime, negOneMinusS)
-            }
-        }
-
-        // Jacobi Diagonalization
-        let res: EigsResult = Eigs(H)
-        let eigs_vals: Vector = res.values
-        eigs_vals.sort()
-
-        let v_size: int32 = eigs_vals.size()
-        let E0: float32 = eigs_vals.get(0)
-        let mut E1: float32 = eigs_vals.get(1)
-        let tolerance: float32 = 0.0001
-
-        for (let mut j: int32 = 1; j < v_size; j++) {
-            let E_j: float32 = eigs_vals.get(j)
-            if (E_j > E0 + tolerance) {
-                E1 = E_j
-                j = v_size // break
-            }
-        }
-
-        // Copy lowest 10 eigenvalues to the flat output array
-        for (let mut i: int32 = 0; i < 10; i++) {
-            if (i < v_size) {
-                let ev: float32 = eigs_vals.get(i)
-                eigsData[step * 10 + i] = ev
-            }
-        }
-
-
-    }
-
-    drawPlot(numSteps: int32, totalSteps: int32, eigsData: [float32]): void {
-        this.canvas.clear("#0f141c")
-
-        // Draw coordinate grid lines
-        for (let mut i: int32 = 1; i < 4; i++) {
-            let gy: float32 = 50.0 + i * 80.0
-            this.canvas.drawLine(50.0, gy, 750.0, gy, "#1e293b", 1.0)
-        }
-        for (let mut i: int32 = 1; i < 6; i++) {
-            let gx: float32 = 50.0 + i * 116.0
-            this.canvas.drawLine(gx, 50.0, gx, 370.0, "#1e293b", 1.0)
-        }
-
-        // Draw axis borders
-        this.canvas.drawLine(50.0, 370.0, 750.0, 370.0, "#475569", 2.0) // Bottom X-axis
-        this.canvas.drawLine(50.0, 50.0, 50.0, 370.0, "#475569", 2.0)   // Left Y-axis
-
-        // Determine global bounds for the 10 curves
-        let mut minVal: float32 = 9999.0
-        let mut maxVal: float32 = -9999.0
-
-        for (let mut step: int32 = 0; step < numSteps; step++) {
-            for (let mut e: int32 = 0; e < 10; e++) {
-                let val: float32 = eigsData[step * 10 + e]
-                if (val < minVal) {
-                    minVal = val
-                }
-                if (val > maxVal) {
-                    maxVal = val
-                }
-            }
-        }
-
-        if (maxVal == minVal) {
-            maxVal = minVal + 1.0
-        }
-
-        let mut denom: float32 = totalSteps * 1.0 - 1.0
-        if (denom < 1.0) {
-            denom = 1.0
-        }
-
-        // Plot 10 curves with distinct compiler-safe colors
-        for (let mut e: int32 = 0; e < 10; e++) {
-            let mut colStr: string = "#ef4444" // E0 - Red
-            if (e == 1) { colStr = "#f97316" }      // E1 - Orange
-            else if (e == 2) { colStr = "#f59e0b" } // E2 - Amber
-            else if (e == 3) { colStr = "#eab308" } // E3 - Yellow
-            else if (e == 4) { colStr = "#84cc16" } // E4 - Lime
-            else if (e == 5) { colStr = "#10b981" } // E5 - Emerald
-            else if (e == 6) { colStr = "#06b6d4" } // E6 - Cyan
-            else if (e == 7) { colStr = "#3b82f6" } // E7 - Blue
-            else if (e == 8) { colStr = "#6366f1" } // E8 - Indigo
-            else if (e == 9) { colStr = "#8b5cf6" } // E9 - Purple
-
-            let mut prevX: float32 = 50.0
-            let val0: float32 = eigsData[0 * 10 + e]
-            let mut prevY: float32 = 370.0 - ((val0 - minVal) * 300.0) / (maxVal - minVal)
-
-            for (let mut step: int32 = 1; step < numSteps; step++) {
-                let currX: float32 = 50.0 + (step * 700.0) / denom
-                let valStep: float32 = eigsData[step * 10 + e]
-                let currY: float32 = 370.0 - ((valStep - minVal) * 300.0) / (maxVal - minVal)
-                
-                this.canvas.drawLine(prevX, prevY, currX, currY, colStr, 2.0)
-                
-                prevX = currX
-                prevY = currY
-            }
+            .= Async.delay(0.1)
         }
     }
 }
 
-main: Main = new Main()
-`,
-    annealer_parallel: `// Quantum Annealer Simulation & Energy Gap Solver (Parallel Multicore)
-from Horizon.System import IO
-from Horizon.System import Async
-from Horizon.System import Random
-from Horizon.System import Time
-from Horizon.UI import Window, Slider, Text, VerticalLayout, HorizontalLayout
-from Horizon.UI2D import FrameBufferCanvas
-from Horizon.Math.Linalg import Matrix, Vector, EigsResult, Eigs
-
-unit Worker {
-    canvas: FrameBufferCanvas = null
-    Hp: [float32] = null
-    eigsData: [float32] = null
-    M: int32 = 0
-    D: int32 = 0
-    numSteps: int32 = 60
-    startStep: int32 = 0
-    endStep: int32 = 0
-    currentStep: int32 = 0
-    solving: int32 = 0
-
-    behavior {
-        loop {
-            if (this.solving == 1) {
-                if (this.currentStep < this.endStep) {
-                    let step_f: float32 = this.currentStep * 1.0
-                    let s: float32 = step_f / 59.0
-                    this.solveEigsAtStep(this.M, this.D, s, this.Hp, this.currentStep, this.eigsData)
-                    
-                    // Draw the plot progressively up to current step
-                    this.drawPlot(this.numSteps, this.numSteps, this.eigsData)
-                    
-                    this.currentStep = this.currentStep + 1
-                    
-                    IO.Console.Log("-Repaint-")
-                    await Async.delay(0.016)
-                } else {
-                    this.solving = 0
-                }
-            } else {
-                await Async.delay(0.1)
-            }
-        }
-    }
-
-    powerOfTwo(exponent: int32): int32 {
-        let mut res: int32 = 1
-        for (let mut i: int32 = 0; i < exponent; i++) {
-            res = res * 2
-        }
-        return res
-    }
-
-    getBit(val: int32, bitIdx: int32): int32 {
-        let mut temp: int32 = val
-        for (let mut i: int32 = 0; i < bitIdx; i++) {
-            temp = temp / 2
-        }
-        return temp % 2
-    }
-
-    flipBit(val: int32, bitIdx: int32): int32 {
-        let bit: int32 = this.getBit(val, bitIdx)
-        let p2: int32 = this.powerOfTwo(bitIdx)
-        if (bit == 1) {
-            return val - p2
-        } else {
-            return val + p2
-        }
-    }
-
-    getSpin(val: int32, bitIdx: int32): float32 {
-        let bit: int32 = this.getBit(val, bitIdx)
-        if (bit == 1) {
-            return 1.0
-        } else {
-            return -1.0
-        }
-    }
-
-    solveEigsAtStep(M: int32, D: int32, s: float32, Hp: [float32], step: int32, eigsData: [float32]): void {
-        // Construct instant Hamiltonian matrix H(s) = (1-s)Hm + sHp
-        let H: Matrix = Matrix(D, D)
-        let oneMinusS: float32 = 1.0 - s
-        let negOneMinusS: float32 = 0.0 - oneMinusS
-
-        for (let mut k: int32 = 0; k < D; k++) {
-            // Diagonal elements: Hp
-            H.set(k, k, s * Hp[k])
-
-            // Off-diagonal elements: Hm (flipping each spin i with correct negative sign)
-            for (let mut i: int32 = 0; i < M; i++) {
-                let kPrime: int32 = this.flipBit(k, i)
-                H.set(k, kPrime, negOneMinusS)
-            }
-        }
-
-        // Jacobi Diagonalization
-        let res: EigsResult = Eigs(H)
-        let eigs_vals: Vector = res.values
-        eigs_vals.sort()
-
-        let v_size: int32 = eigs_vals.size()
-        let E0: float32 = eigs_vals.get(0)
-        let mut E1: float32 = eigs_vals.get(1)
-        let tolerance: float32 = 0.0001
-
-        for (let mut j: int32 = 1; j < v_size; j++) {
-            let E_j: float32 = eigs_vals.get(j)
-            if (E_j > E0 + tolerance) {
-                E1 = E_j
-                j = v_size // break
-            }
-        }
-
-        // Copy lowest 10 eigenvalues to the flat output array
-        for (let mut i: int32 = 0; i < 10; i++) {
-            if (i < v_size) {
-                let ev: float32 = eigs_vals.get(i)
-                eigsData[step * 10 + i] = ev
-            }
-        }
-
-
-    }
-
-    drawPlot(numSteps: int32, totalSteps: int32, eigsData: [float32]): void {
-        this.canvas.clear("#0f141c")
-
-        // Draw coordinate grid lines
-        for (let mut i: int32 = 1; i < 4; i++) {
-            let gy: float32 = 50.0 + i * 80.0
-            this.canvas.drawLine(50.0, gy, 750.0, gy, "#1e293b", 1.0)
-        }
-        for (let mut i: int32 = 1; i < 6; i++) {
-            let gx: float32 = 50.0 + i * 116.0
-            this.canvas.drawLine(gx, 50.0, gx, 370.0, "#1e293b", 1.0)
-        }
-
-        // Draw axis borders
-        this.canvas.drawLine(50.0, 370.0, 750.0, 370.0, "#475569", 2.0) // Bottom X-axis
-        this.canvas.drawLine(50.0, 50.0, 50.0, 370.0, "#475569", 2.0)   // Left Y-axis
-
-        // Determine global bounds for the 10 curves
-        let mut minVal: float32 = 9999.0
-        let mut maxVal: float32 = -9999.0
-
-        for (let mut step: int32 = 0; step < numSteps; step++) {
-            for (let mut e: int32 = 0; e < 10; e++) {
-                let val: float32 = eigsData[step * 10 + e]
-                if (val < minVal) {
-                    minVal = val
-                }
-                if (val > maxVal) {
-                    maxVal = val
-                }
-            }
-        }
-
-        if (maxVal == minVal) {
-            maxVal = minVal + 1.0
-        }
-
-        let mut denom: float32 = totalSteps * 1.0 - 1.0
-        if (denom < 1.0) {
-            denom = 1.0
-        }
-
-        // Plot 10 curves with distinct compiler-safe colors
-        for (let mut e: int32 = 0; e < 10; e++) {
-            let mut colStr: string = "#ef4444" // E0 - Red
-            if (e == 1) { colStr = "#f97316" }      // E1 - Orange
-            else if (e == 2) { colStr = "#f59e0b" } // E2 - Amber
-            else if (e == 3) { colStr = "#eab308" } // E3 - Yellow
-            else if (e == 4) { colStr = "#84cc16" } // E4 - Lime
-            else if (e == 5) { colStr = "#10b981" } // E5 - Emerald
-            else if (e == 6) { colStr = "#06b6d4" } // E6 - Cyan
-            else if (e == 7) { colStr = "#3b82f6" } // E7 - Blue
-            else if (e == 8) { colStr = "#6366f1" } // E8 - Indigo
-            else if (e == 9) { colStr = "#8b5cf6" } // E9 - Purple
-
-            let mut prevX: float32 = 50.0
-            let val0: float32 = eigsData[0 * 10 + e]
-            let mut prevY: float32 = 370.0 - ((val0 - minVal) * 300.0) / (maxVal - minVal)
-
-            for (let mut step: int32 = 1; step < numSteps; step++) {
-                let currX: float32 = 50.0 + (step * 700.0) / denom
-                let valStep: float32 = eigsData[step * 10 + e]
-                let currY: float32 = 370.0 - ((valStep - minVal) * 300.0) / (maxVal - minVal)
-                
-                this.canvas.drawLine(prevX, prevY, currX, currY, colStr, 2.0)
-                
-                prevX = currX
-                prevY = currY
-            }
-        }
-    }
-}
-
-unit Main {
-    win: Window = new Window("Quantum Annealing Energy Gap Simulation")
-    layout: VerticalLayout = new VerticalLayout()
-    topBar: HorizontalLayout = new HorizontalLayout()
-    sliderLabel: Text = new Text("Size N (2..3):", 0.02, 0.02)
-    slider: Slider = new Slider(2.0, 3.0)
-    hLabel: Text = new Text("Field h (0..0.5):", 0.02, 0.02)
-    hSlider: Slider = new Slider(0.0, 0.5)
-    infoLabel: Text = new Text("Calculating...", 0.02, 0.15)
-    timeLabel: Text = new Text("Execution Time: -- ms", 0.02, 0.15)
-    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 420)
-    lastN: int32 = 0
-    lastH: float32 = -1.0
-    J: Matrix = Matrix(9, 9)
-
-    // State fields for persistent solver variables across yield ticks
-    solvingStep: int32 = 0
-    solvePhase: int32 = 0
-    tSeqTotal: uint64 = 0
-    M: int32 = 0
-    D: int32 = 0
-    numSteps: int32 = 60
-    Hp: [float32] = [float32].alloc(1)
-    eigsData: [float32] = [float32].alloc(1)
-
-    // Inlets to receive values from UI Sliders
-    n_val: inlet float32
-    h_val: inlet float32
-
-    // State fields for the current slider values (Defaulting slider value to 3.0 to hardwire N=3)
-    currentNVal: float32 = 3.0
-    currentHVal: float32 = 0.0
-    triggerSolve: int32 = 1
-
-    w0: Worker = new Worker()
-    w1: Worker = new Worker()
-    w2: Worker = new Worker()
-    w3: Worker = new Worker()
-
-    n_val.onUpdate = (v: float32) {
-        this.currentNVal = v
-        this.triggerSolve = 1
-    }
-
-    h_val.onUpdate = (v: float32) {
-        this.currentHVal = v
-        this.triggerSolve = 1
-    }
-
-    behavior {
-        this.topBar.add(this.sliderLabel)
-        this.topBar.add(this.slider)
-        this.topBar.add(this.hLabel)
-        this.topBar.add(this.hSlider)
-        this.layout.add(this.topBar)
-        this.layout.add(this.infoLabel)
-        this.layout.add(this.timeLabel)
-        this.layout.add(this.canvas)
-        this.win.root = this.layout
-
-        // Connect slider outputs to our inlets
-        this.n_val <- this.slider.output
-        this.h_val <- this.hSlider.output
-
-        // Initialize slider position (Defaulting to 3.0 to hardwire N=3)
-        this.slider.setValue(3.0)
-        this.hSlider.setValue(0.0)
-
-        this.w0.canvas = this.canvas
-        this.w0.startStep = 0
-        this.w0.endStep = 15
-
-        this.w1.canvas = this.canvas
-        this.w1.startStep = 15
-        this.w1.endStep = 30
-
-        this.w2.canvas = this.canvas
-        this.w2.startStep = 30
-        this.w2.endStep = 45
-
-        this.w3.canvas = this.canvas
-        this.w3.startStep = 45
-        this.w3.endStep = 60
-
-        loop {
-            // 1. Check if we need to start/trigger a solve
-            if (this.triggerSolve == 1) {
-                this.triggerSolve = 0
-
-                let sliderVal: float32 = this.currentNVal
-                
-                // Hardwire N to 3 as requested by the user
-                let mut N: int32 = 3
-
-                let hVal: float32 = this.currentHVal
-
-                // Recalculate if N or hVal changes
-                let mut hasChanged: int32 = 0
-                if (N != this.lastN) {
-                    hasChanged = 1
-                }
-                
-                let hDiff: float32 = hVal - this.lastH
-                let mut hDiffAbs: float32 = hDiff
-                if (hDiff < 0.0) {
-                    hDiffAbs = 0.0 - hDiff
-                }
-                if (hDiffAbs > 0.005) {
-                    hasChanged = 1
-                }
-
-                if (hasChanged == 1) {
-                    let mut regeneratedCouplings: int32 = 0
-                    if (N != this.lastN) {
-                        this.lastN = N
-                        regeneratedCouplings = 1
-                    }
-                    this.lastH = hVal
-                
-                    this.M = N * N
-                    this.D = this.powerOfTwo(this.M)
-                    this.numSteps = 60
-
-                    if (regeneratedCouplings == 1) {
-                        this.infoLabel.setContent("Generating random couplings J_ij...")
-                        // Generate 2D nearest-neighbor couplings J_ij on a torus
-                        for (let mut i: int32 = 0; i < this.M; i++) {
-                            let col: int32 = i % N
-                            let row: int32 = i / N
-                            let next_col: int32 = (col + 1) % N
-                            let next_row: int32 = (row + 1) % N
-                            
-                            let right_neighbor: int32 = row * N + next_col
-                            let down_neighbor: int32 = next_row * N + col
-
-                            let r1: float32 = Random.Uniform(-1.0, 1.0)
-                            let mut val1: float32 = 1.0
-                            if (r1 < 0.0) { val1 = -1.0 }
-                            this.J.set(i, right_neighbor, val1)
-                            this.J.set(right_neighbor, i, val1)
-
-                            let r2: float32 = Random.Uniform(-1.0, 1.0)
-                            let mut val2: float32 = 1.0
-                            if (r2 < 0.0) { val2 = -1.0 }
-                            this.J.set(i, down_neighbor, val2)
-                            this.J.set(down_neighbor, i, val2)
-                        }
-                    }
-
-                    // Compute problem Hamiltonian diagonals using double loop over i and j + h field
-                    this.Hp = [float32].alloc(this.D)
-                    for (let mut k: int32 = 0; k < this.D; k++) {
-                        let mut sum: float32 = 0.0
-                        for (let mut i: int32 = 0; i < this.M; i++) {
-                            for (let mut j: int32 = i + 1; j < this.M; j++) {
-                                let s_i: float32 = this.getSpin(k, i)
-                                let s_j: float32 = this.getSpin(k, j)
-                                let J_ij: float32 = this.J.get(i, j)
-                                sum = sum - J_ij * s_i * s_j
-                            }
-                        }
-                        // Subtract h * sum_i sigma^z_i
-                        let mut fieldSum: float32 = 0.0
-                        for (let mut i: int32 = 0; i < this.M; i++) {
-                            fieldSum = fieldSum + this.getSpin(k, i)
-                        }
-                        this.Hp[k] = sum - hVal * fieldSum
-                    }
-
-                    // Alloc 10 eigenvalues per step output array
-                    this.eigsData = [float32].alloc(this.numSteps * 10)
-
-                    // Inject variables into workers
-                    this.w0.Hp = this.Hp
-                    this.w0.eigsData = this.eigsData
-                    this.w0.M = this.M
-                    this.w0.D = this.D
-
-                    this.w1.Hp = this.Hp
-                    this.w1.eigsData = this.eigsData
-                    this.w1.M = this.M
-                    this.w1.D = this.D
-
-                    this.w2.Hp = this.Hp
-                    this.w2.eigsData = this.eigsData
-                    this.w2.M = this.M
-                    this.w2.D = this.D
-
-                    this.w3.Hp = this.Hp
-                    this.w3.eigsData = this.eigsData
-                    this.w3.M = this.M
-                    this.w3.D = this.D
-
-                    // Start the 4 parallel workers!
-                    this.infoLabel.setContent("Solving eigenvalues in parallel across multiple cores...")
-                    this.timeLabel.setContent("Execution Time: -- ms")
-                    this.w0.currentStep = 0
-                    this.w0.solving = 1
-
-                    this.w1.currentStep = 15
-                    this.w1.solving = 1
-
-                    this.w2.currentStep = 30
-                    this.w2.solving = 1
-
-                    this.w3.currentStep = 45
-                    this.w3.solving = 1
-
-                    this.tSeqTotal = 0
-                    this.solvePhase = 1
-                }
-            }
-
-            // 2. Progressive Parallel Solve Phase
-            if (this.solvePhase == 1) {
-                if (this.w0.solving == 0 && this.w1.solving == 0 && this.w2.solving == 0 && this.w3.solving == 0) {
-                    // Transition to Full Second Parallel Run Phase
-                    this.solvePhase = 2
-                } else {
-                    await Async.delay(0.05)
-                }
-            }
-
-            // 3. Second parallel for Run Phase
-            if (this.solvePhase == 2) {
-                this.infoLabel.setContent("Solving eigenvalues with parallel for...")
-                let tParStart: uint64 = Time.GetTimestamp()
-                parallel for (let mut step: int32 = 0; step < this.numSteps; step++) {
-                    let step_f: float32 = step * 1.0
-                    let s: float32 = step_f / 59.0
-                    this.solveEigsAtStep(this.M, this.D, s, this.Hp, step, this.eigsData)
-                }
-                let tParEnd: uint64 = Time.GetTimestamp()
-                let parTime: uint64 = tParEnd - tParStart
-
-                // Update UI text
-                this.infoLabel.setContent("2D Torus Simulation Complete. Energy Spectrum plotted!")
-                let parTime_f: float32 = parTime * 1.0
-                this.timeLabel.setValue(parTime_f)
-
-                // Plot results on canvas at full width
-                this.drawPlot(this.numSteps, this.numSteps, this.eigsData)
-                
-                // Done solving, back to idle!
-                this.solvePhase = 0
-            }
-
-            // 4. Idle/cooperative sleep
-            if (this.solvePhase == 0) {
-                await Async.delay(0.1)
-            }
-        }
-    }
-
-    powerOfTwo(exponent: int32): int32 {
-        let mut res: int32 = 1
-        for (let mut i: int32 = 0; i < exponent; i++) {
-            res = res * 2
-        }
-        return res
-    }
-
-    getBit(val: int32, bitIdx: int32): int32 {
-        let mut temp: int32 = val
-        for (let mut i: int32 = 0; i < bitIdx; i++) {
-            temp = temp / 2
-        }
-        return temp % 2
-    }
-
-    flipBit(val: int32, bitIdx: int32): int32 {
-        let bit: int32 = this.getBit(val, bitIdx)
-        let p2: int32 = this.powerOfTwo(bitIdx)
-        if (bit == 1) {
-            return val - p2
-        } else {
-            return val + p2
-        }
-    }
-
-    getSpin(val: int32, bitIdx: int32): float32 {
-        let bit: int32 = this.getBit(val, bitIdx)
-        if (bit == 1) {
-            return 1.0
-        } else {
-            return -1.0
-        }
-    }
-
-    solveEigsAtStep(M: int32, D: int32, s: float32, Hp: [float32], step: int32, eigsData: [float32]): void {
-        // Construct instant Hamiltonian matrix H(s) = (1-s)Hm + sHp
-        let H: Matrix = Matrix(D, D)
-        let oneMinusS: float32 = 1.0 - s
-        let negOneMinusS: float32 = 0.0 - oneMinusS
-
-        for (let mut k: int32 = 0; k < D; k++) {
-            // Diagonal elements: Hp
-            H.set(k, k, s * Hp[k])
-
-            // Off-diagonal elements: Hm (flipping each spin i with correct negative sign)
-            for (let mut i: int32 = 0; i < M; i++) {
-                let kPrime: int32 = this.flipBit(k, i)
-                H.set(k, kPrime, negOneMinusS)
-            }
-        }
-
-        // Jacobi Diagonalization
-        let res: EigsResult = Eigs(H)
-        let eigs_vals: Vector = res.values
-        eigs_vals.sort()
-
-        let v_size: int32 = eigs_vals.size()
-        let E0: float32 = eigs_vals.get(0)
-        let mut E1: float32 = eigs_vals.get(1)
-        let tolerance: float32 = 0.0001
-
-        for (let mut j: int32 = 1; j < v_size; j++) {
-            let E_j: float32 = eigs_vals.get(j)
-            if (E_j > E0 + tolerance) {
-                E1 = E_j
-                j = v_size // break
-            }
-        }
-
-        // Copy lowest 10 eigenvalues to the flat output array
-        for (let mut i: int32 = 0; i < 10; i++) {
-            if (i < v_size) {
-                let ev: float32 = eigs_vals.get(i)
-                eigsData[step * 10 + i] = ev
-            }
-        }
-
-
-    }
-
-    drawPlot(numSteps: int32, totalSteps: int32, eigsData: [float32]): void {
-        this.canvas.clear("#0f141c")
-
-        // Draw coordinate grid lines
-        for (let mut i: int32 = 1; i < 4; i++) {
-            let gy: float32 = 50.0 + i * 80.0
-            this.canvas.drawLine(50.0, gy, 750.0, gy, "#1e293b", 1.0)
-        }
-        for (let mut i: int32 = 1; i < 6; i++) {
-            let gx: float32 = 50.0 + i * 116.0
-            this.canvas.drawLine(gx, 50.0, gx, 370.0, "#1e293b", 1.0)
-        }
-
-        // Draw axis borders
-        this.canvas.drawLine(50.0, 370.0, 750.0, 370.0, "#475569", 2.0) // Bottom X-axis
-        this.canvas.drawLine(50.0, 50.0, 50.0, 370.0, "#475569", 2.0)   // Left Y-axis
-
-        // Determine global bounds for the 10 curves
-        let mut minVal: float32 = 9999.0
-        let mut maxVal: float32 = -9999.0
-
-        for (let mut step: int32 = 0; step < numSteps; step++) {
-            for (let mut e: int32 = 0; e < 10; e++) {
-                let val: float32 = eigsData[step * 10 + e]
-                if (val < minVal) {
-                    minVal = val
-                }
-                if (val > maxVal) {
-                    maxVal = val
-                }
-            }
-        }
-
-        if (maxVal == minVal) {
-            maxVal = minVal + 1.0
-        }
-
-        let mut denom: float32 = totalSteps * 1.0 - 1.0
-        if (denom < 1.0) {
-            denom = 1.0
-        }
-
-        // Plot 10 curves with distinct compiler-safe colors
-        for (let mut e: int32 = 0; e < 10; e++) {
-            let mut colStr: string = "#ef4444" // E0 - Red
-            if (e == 1) { colStr = "#f97316" }      // E1 - Orange
-            else if (e == 2) { colStr = "#f59e0b" } // E2 - Amber
-            else if (e == 3) { colStr = "#eab308" } // E3 - Yellow
-            else if (e == 4) { colStr = "#84cc16" } // E4 - Lime
-            else if (e == 5) { colStr = "#10b981" } // E5 - Emerald
-            else if (e == 6) { colStr = "#06b6d4" } // E6 - Cyan
-            else if (e == 7) { colStr = "#3b82f6" } // E7 - Blue
-            else if (e == 8) { colStr = "#6366f1" } // E8 - Indigo
-            else if (e == 9) { colStr = "#8b5cf6" } // E9 - Purple
-
-            let mut prevX: float32 = 50.0
-            let val0: float32 = eigsData[0 * 10 + e]
-            let mut prevY: float32 = 370.0 - ((val0 - minVal) * 300.0) / (maxVal - minVal)
-
-            for (let mut step: int32 = 1; step < numSteps; step++) {
-                let currX: float32 = 50.0 + (step * 700.0) / denom
-                let valStep: float32 = eigsData[step * 10 + e]
-                let currY: float32 = 370.0 - ((valStep - minVal) * 300.0) / (maxVal - minVal)
-                
-                this.canvas.drawLine(prevX, prevY, currX, currY, colStr, 2.0)
-                
-                prevX = currX
-                prevY = currY
-            }
-        }
-    }
-}
-
-main: Main = new Main()
-`,
-    line: `// Segment-by-segment horizontal line drawing animation
-from Horizon.System import IO
-from Horizon.System import Async
-from Horizon.UI import Window
-from Horizon.UI2D import FrameBufferCanvas
-
-unit Main {
-    win: Window = new Window("Line Drawing Animation")
-    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
-
-    // Unit fields to persist drawing state across asynchronous yields
-    x: float32 = 100.0
-    segment_len: float32 = 5.0
-    target_x: float32 = 700.0
-    y: float32 = 300.0
-
-    behavior {
-        IO.Console.Log("Starting piece-by-piece line drawing animation...")
-        this.win.root = this.canvas
-        
-        this.canvas.clear("#0a0e14")
-        
-        loop {
-            if (this.x < this.target_x) {
-                let next_x: float32 = this.x + this.segment_len
-                // Draw a segment with a vibrant cyan neon color
-                this.canvas.drawLine(this.x, this.y, next_x, this.y, "#00ffcc", 3.0)
-                this.x = next_x
-                
-                await Async.delay(0.016) // 16ms delay
-            } else {
-                IO.Console.Log("Animation finished! Resetting in 2 seconds...")
-                await Async.delay(2.0)
-                this.canvas.clear("#0a0e14")
-                this.x = 100.0
-            }
-        }
-    }
-}
-
-main: Main = new Main()
+app: SliderApp = new SliderApp()
 `,
 
-    custom: `// Blank template to design your custom program!
-from Horizon.System import IO
-from Horizon.System import Async
+    custom: `// Blank Horizon template
+from Horizon.System.IO import Console
 
-unit Main {
-    behavior {
-        IO.Console.Log("Start typing here!")
-    }
-}
-
-main: Main = new Main()
+Console.log("Hello from Horizon WASM!")
 `
 };
 
@@ -1316,16 +226,40 @@ class Playground {
         this.ctx = this.canvas.getContext('2d');
         this.consoleElement = document.getElementById('playground-console');
         this.canvasStatus = document.getElementById('canvas-status');
+        this.wasmMeta = document.getElementById('wasm-meta');
+        this.repoExamplesGroup = document.getElementById('repo-examples-group');
 
         this.uploadedImages = new Map(); // Name -> ImageElement
         this.nextImgId = 100;
         this.imageHandles = new Map(); // ID -> Name
-        
+
+        // Live Keyboard / Mouse / Wheel state for WASM horizon_ui
+        this.keysDown = new Set();
+        this.mouseX = 0;
+        this.mouseY = 0;
+        this.mouseDown = false;
+        this.wheelDelta = 0;
+
         this.currentRunner = null;
         this.isCompiled = false;
-        
+
         this.initEvents();
+        this.loadRepoExamplesMenu();
         this.loadExample('hello');
+    }
+
+    async loadRepoExamplesMenu() {
+        if (!this.repoExamplesGroup) return;
+        try {
+            const res = await fetch('/api/examples');
+            const data = await res.json();
+            for (const ex of (data.examples || [])) {
+                const opt = document.createElement('option');
+                opt.value = ex.id;
+                opt.textContent = ex.label;
+                this.repoExamplesGroup.appendChild(opt);
+            }
+        } catch (_) {}
     }
 
     initEvents() {
@@ -1341,24 +275,54 @@ class Playground {
         this.uploadTrigger.addEventListener('click', () => this.uploadInput.click());
         this.uploadInput.addEventListener('change', (e) => this.handleImageUpload(e));
 
-        // Canvas interaction events for interactive UI controls
+        // Canvas interaction events for interactive UI controls & horizon_ui mouse API
         this.canvas.addEventListener('mousedown', (e) => this.handleMouseDown(e));
         this.canvas.addEventListener('mousemove', (e) => this.handleMouseMove(e));
         this.canvas.addEventListener('mouseup', (e) => this.handleMouseUp(e));
+        this.canvas.addEventListener('mouseleave', () => { this.mouseDown = false; });
+        this.canvas.addEventListener('wheel', (e) => {
+            if (!this.currentRunner) return;
+            e.preventDefault();
+            this.wheelDelta += (e.deltaY < 0 ? 1 : -1);
+        }, { passive: false });
+
+        // Keyboard input when code editor is not focused
+        window.addEventListener('keydown', (e) => {
+            if (document.activeElement === this.codeEditor) return;
+            this.keysDown.add(e.key);
+            this.keysDown.add(e.code);
+            if (e.key === ' ') this.keysDown.add('Space');
+            if (e.key === 'ArrowUp') this.keysDown.add('Up');
+            if (e.key === 'ArrowDown') this.keysDown.add('Down');
+            if (e.key === 'ArrowLeft') this.keysDown.add('Left');
+            if (e.key === 'ArrowRight') this.keysDown.add('Right');
+        });
+        window.addEventListener('keyup', (e) => {
+            this.keysDown.delete(e.key);
+            this.keysDown.delete(e.code);
+            if (e.key === ' ') this.keysDown.delete('Space');
+            if (e.key === 'ArrowUp') this.keysDown.delete('Up');
+            if (e.key === 'ArrowDown') this.keysDown.delete('Down');
+            if (e.key === 'ArrowLeft') this.keysDown.delete('Left');
+            if (e.key === 'ArrowRight') this.keysDown.delete('Right');
+        });
     }
 
     handleMouseDown(e) {
+        this.mouseDown = true;
         if (!this.currentRunner) return;
         const rect = this.canvas.getBoundingClientRect();
         const mx = (e.clientX - rect.left) * (this.canvas.width / rect.width);
         const my = (e.clientY - rect.top) * (this.canvas.height / rect.height);
-        
+        this.mouseX = Math.round(mx);
+        this.mouseY = Math.round(my);
+
         for (const slider of this.currentRunner.sliders.values()) {
             const trackY = slider.y + slider.h / 2;
             const isInsideSliderX = mx >= slider.x - 15 && mx <= slider.x + slider.w + 15;
             const isNearTrackY = my >= trackY - 30 && my <= trackY + 30;
             const isInsideSliderBox = mx >= slider.x && mx <= slider.x + slider.w && my >= slider.y && my <= slider.y + slider.h;
-            
+
             if (isInsideSliderX && (isNearTrackY || isInsideSliderBox)) {
                 slider.isDragging = true;
                 this.updateSliderFromX(slider, mx);
@@ -1367,10 +331,13 @@ class Playground {
     }
 
     handleMouseMove(e) {
-        if (!this.currentRunner) return;
         const rect = this.canvas.getBoundingClientRect();
         const mx = (e.clientX - rect.left) * (this.canvas.width / rect.width);
-        
+        const my = (e.clientY - rect.top) * (this.canvas.height / rect.height);
+        this.mouseX = Math.round(mx);
+        this.mouseY = Math.round(my);
+        if (!this.currentRunner) return;
+
         for (const slider of this.currentRunner.sliders.values()) {
             if (slider.isDragging) {
                 this.updateSliderFromX(slider, mx);
@@ -1379,6 +346,7 @@ class Playground {
     }
 
     handleMouseUp(e) {
+        this.mouseDown = false;
         if (!this.currentRunner) return;
         for (const slider of this.currentRunner.sliders.values()) {
             slider.isDragging = false;
@@ -1415,7 +383,20 @@ class Playground {
         }
     }
 
-    loadExample(name) {
+    async loadExample(name) {
+        if (name && name.startsWith('repo:')) {
+            try {
+                const res = await fetch('/api/examples/' + encodeURIComponent(name));
+                const data = await res.json();
+                if (data.code) {
+                    this.codeEditor.value = data.code;
+                    this.log(`[system] Loaded ${data.file}`, 'info');
+                }
+            } catch (err) {
+                this.log(`[system] Failed to load repo example: ${err.message}`, 'error');
+            }
+            return;
+        }
         if (EXAMPLES[name]) {
             this.codeEditor.value = EXAMPLES[name];
         }
@@ -1499,8 +480,14 @@ class Playground {
                 return;
             }
 
-            this.log('[system] Compilation successful!', 'success');
-            
+            const kb = ((data.size || 0) / 1024).toFixed(1);
+            const impList = (data.imports || []).length > 0 ? data.imports.join(', ') : 'none (pure compute)';
+            this.log(`[system] Compiled to ${kb} KB WASM (.hzc) | Lazy host imports: [${impList}]`, 'success');
+            if (this.wasmMeta) {
+                this.wasmMeta.textContent = `${kb} KB · ${(data.imports || []).length} host ns`;
+                this.wasmMeta.title = `Lazily loaded WASM namespaces: ${impList}`;
+            }
+
             // Hex string back to Uint8Array bytes
             const hex = data.wasm;
             const bytes = new Uint8Array(hex.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
@@ -1566,6 +553,7 @@ class WasmRunner {
         this.fbcs = new Map();
         this.sliders = new Map();
         this.texts = new Map();
+        this.labels = new Map();
         this.nextUiId = 1;
         this.activeWindow = null;
 
@@ -1587,8 +575,33 @@ class WasmRunner {
     async init() {
         const self = this;
 
-        // Custom Host Imports mirroring the C++ runtime bindings
-        const imports = {
+        const readStr = (ptr, len) => {
+            if (!self.memory || !ptr) return '';
+            const mem = new Uint8Array(self.memory.buffer);
+            if (len === undefined || len < 0) {
+                let end = ptr;
+                while (end < mem.length && mem[end] !== 0) end++;
+                return new TextDecoder().decode(mem.subarray(ptr, end));
+            }
+            return new TextDecoder().decode(mem.subarray(ptr, ptr + len));
+        };
+
+        const allocStr = (str) => {
+            if (!self.memory) return 0;
+            const bytes = new TextEncoder().encode(str + '\0');
+            const ptr = self.globalHp;
+            self.globalHp += bytes.length;
+            new Uint8Array(self.memory.buffer).set(bytes, ptr);
+            return ptr;
+        };
+
+        // Compile first so we can introspect WebAssembly.Module.imports(mod)
+        // and lazily provide ONLY the host namespaces this .hzc actually imports!
+        const wasmModule = await WebAssembly.compile(this.wasmBytes);
+        const neededNamespaces = new Set(WebAssembly.Module.imports(wasmModule).map(i => i.module));
+
+        // Custom Host Imports mirroring the C++ & Node runtime bindings
+        const allImports = {
             horizon_rt: {
                 yield: () => {},
                 schedule_delay: (seconds) => {
@@ -1822,7 +835,59 @@ class WasmRunner {
                             textNode.content = "Value: " + val.toFixed(2);
                         }
                     }
-                }
+                },
+                window_is_key_down: (_winId, ptr, len) => {
+                    const key = readStr(ptr, len);
+                    const kd = self.playground.keysDown;
+                    if (kd.has(key)) return 1;
+                    if (key.length === 1 && (kd.has(key.toLowerCase()) || kd.has(key.toUpperCase()))) return 1;
+                    return 0;
+                },
+                window_set_background: (winId, r, g, b) => {
+                    const win = self.windows.get(winId);
+                    if (win) win.bg = `rgb(${r}, ${g}, ${b})`;
+                },
+                window_set_title: (winId, ptr, len) => {
+                    const win = self.windows.get(winId);
+                    if (win) win.title = readStr(ptr, len);
+                },
+                window_mouse_x: () => self.playground.mouseX || 0,
+                window_mouse_y: () => self.playground.mouseY || 0,
+                window_is_mouse_down: () => self.playground.mouseDown ? 1 : 0,
+                window_consume_wheel: () => {
+                    const d = self.playground.wheelDelta || 0;
+                    self.playground.wheelDelta = 0;
+                    return d;
+                },
+                window_wait_next_frame: () => 0.016,
+                create_label: (ptr, len) => {
+                    const id = self.nextUiId++;
+                    self.labels.set(id, { id, text: readStr(ptr, len), x: 14, y: 24, color: '#e2e8f0' });
+                    return id;
+                },
+                label_set_text: (id, ptr, len) => {
+                    const lbl = self.labels.get(id);
+                    if (lbl) lbl.text = readStr(ptr, len);
+                    return id;
+                },
+                label_set_position: (id, x, y) => {
+                    const lbl = self.labels.get(id);
+                    if (lbl) { lbl.x = x; lbl.y = y; }
+                    return id;
+                },
+                label_set_color: (id, r, g, b) => {
+                    const lbl = self.labels.get(id);
+                    if (lbl) lbl.color = `rgb(${r}, ${g}, ${b})`;
+                    return id;
+                },
+                create_virtual_window: (w, h) => {
+                    const id = self.nextUiId++;
+                    self.windows.set(id, { id, title: 'VirtualWindow', root: null, w, h });
+                    return id;
+                },
+                vwin_set_active: () => {},
+                vwin_set_key: () => {},
+                vwin_render_to: () => {},
             },
 
             horizon_ui2d: {
@@ -1936,7 +1001,47 @@ class WasmRunner {
                         fbc.ctx.fillStyle = color;
                         fbc.ctx.fillRect(x, y, 1, 1);
                     }
-                }
+                },
+                fbc_begin_frame: (fbcId) => {
+                    const fbc = self.fbcs.get(fbcId);
+                    if (fbc) {
+                        if (!fbc.imgData) fbc.imgData = fbc.ctx.getImageData(0, 0, fbc.width, fbc.height);
+                    }
+                },
+                fbc_present: (fbcId) => {
+                    const fbc = self.fbcs.get(fbcId);
+                    if (fbc && fbc.imgData) {
+                        fbc.ctx.putImageData(fbc.imgData, 0, 0);
+                        fbc.imgData = null;
+                    }
+                },
+                fbc_set_pixel: (fbcId, x, y, r, g, b) => {
+                    const fbc = self.fbcs.get(fbcId);
+                    if (!fbc || x < 0 || y < 0 || x >= fbc.width || y >= fbc.height) return;
+                    if (fbc.imgData) {
+                        const idx = ((y | 0) * fbc.width + (x | 0)) * 4;
+                        fbc.imgData.data[idx] = r & 255;
+                        fbc.imgData.data[idx + 1] = g & 255;
+                        fbc.imgData.data[idx + 2] = b & 255;
+                        fbc.imgData.data[idx + 3] = 255;
+                    } else {
+                        fbc.ctx.fillStyle = `rgb(${r & 255},${g & 255},${b & 255})`;
+                        fbc.ctx.fillRect(x | 0, y | 0, 1, 1);
+                    }
+                },
+                fbc_draw_rect: (fbcId, rx, ry, rw, rh, colorPtr, colorLen, fill) => {
+                    const fbc = self.fbcs.get(fbcId);
+                    if (!fbc) return;
+                    const color = readStr(colorPtr, colorLen).trim() || '#ffffff';
+                    if (fill) {
+                        fbc.ctx.fillStyle = color;
+                        fbc.ctx.fillRect(rx, ry, rw, rh);
+                    } else {
+                        fbc.ctx.strokeStyle = color;
+                        fbc.ctx.lineWidth = 1;
+                        fbc.ctx.strokeRect(rx, ry, rw, rh);
+                    }
+                },
             },
 
             horizon_image: {
@@ -2352,11 +1457,112 @@ class WasmRunner {
                         }
                     }
                 }
-            }
+            },
+
+            // Real Browser Gamepad API (navigator.getGamepads())
+            horizon_gamepad: (() => {
+                const pads = new Map();
+                const getPad = (id) => {
+                    const meta = pads.get(id) || { index: 0, deadzone: 0.12 };
+                    const list = (typeof navigator !== 'undefined' && navigator.getGamepads) ? navigator.getGamepads() : [];
+                    return { pad: list[meta.index] || null, deadzone: meta.deadzone };
+                };
+                const applyDz = (v, dz) => Math.abs(v) < dz ? 0.0 : v;
+                const btn = (id, idx) => {
+                    const { pad } = getPad(id);
+                    return (pad && pad.buttons[idx] && pad.buttons[idx].pressed) ? 1 : 0;
+                };
+                const axis = (id, idx) => {
+                    const { pad, deadzone } = getPad(id);
+                    return (pad && idx < pad.axes.length) ? applyDz(pad.axes[idx], deadzone) : 0.0;
+                };
+                return {
+                    create: (index) => {
+                        const id = self.nextUiId++;
+                        pads.set(id, { index: index || 0, deadzone: 0.12 });
+                        return id;
+                    },
+                    create_virtual: () => {
+                        const id = self.nextUiId++;
+                        pads.set(id, { index: -1, deadzone: 0.12 });
+                        return id;
+                    },
+                    is_connected: (id) => getPad(id).pad ? 1 : 0,
+                    set_deadzone: (id, dz) => { const m = pads.get(id); if (m) m.deadzone = dz; },
+                    get_name: (id) => allocStr(getPad(id).pad?.id || 'No Browser Gamepad'),
+                    get_profile: (id) => allocStr(getPad(id).pad?.mapping || 'standard'),
+                    get_axis: (id, idx) => axis(id, idx),
+                    get_button: (id, idx) => btn(id, idx),
+                    left_x: (id) => axis(id, 0),
+                    left_y: (id) => axis(id, 1),
+                    right_x: (id) => axis(id, 2),
+                    right_y: (id) => axis(id, 3),
+                    dpad_x: (id) => (btn(id, 15) ? 1 : 0) - (btn(id, 14) ? 1 : 0),
+                    dpad_y: (id) => (btn(id, 13) ? 1 : 0) - (btn(id, 12) ? 1 : 0),
+                    l2: (id) => { const { pad } = getPad(id); return (pad && pad.buttons[6]) ? pad.buttons[6].value : 0.0; },
+                    r2: (id) => { const { pad } = getPad(id); return (pad && pad.buttons[7]) ? pad.buttons[7].value : 0.0; },
+                    set_rumble: () => {},
+                    set_active: () => {},
+                    set_axis: () => {},
+                    set_button: () => {},
+                    kill: () => {},
+                };
+            })(),
+
+            horizon_sound: {
+                audio_out_create: () => self.nextUiId++,
+                audio_out_create_virtual: () => self.nextUiId++,
+                audio_out_is_open: () => 0,
+                audio_out_write: () => 1,
+                audio_out_close: () => {},
+                node_create: () => self.nextUiId++,
+                node_trigger: () => {},
+                node_set_param: () => {},
+                node_set_voice: () => {},
+                node_render: () => {
+                    const id = self.nextCollectionId++;
+                    self.collections.set(id, []);
+                    return id;
+                },
+                node_get_scope: () => {
+                    const id = self.nextCollectionId++;
+                    self.collections.set(id, []);
+                    return id;
+                },
+            },
+
+            horizon_sys: {
+                info_cores: () => (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
+                info_parallel_workers: () => (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
+                info_summary: () => allocStr(`Browser WASM (${(typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4} threads)`),
+                gpu_is_available: () => 0,
+                gpu_backend: () => allocStr('WASM-CPU'),
+                gpu_device_name: () => allocStr('Browser WebAssembly Sandbox'),
+                gpu_attach_window: () => 0,
+                gpu_is_zero_copy_active: () => 0,
+                gpu_set_zero_copy: () => {},
+                cluster_discover: () => 0,
+                cluster_set_enabled: () => {},
+                cluster_set_chunk_size: () => {},
+                cluster_bind_owners: () => {},
+                cluster_node_count: () => 0,
+                cluster_summary: () => allocStr('Browser Single-Node WASM'),
+                ext_mount: () => self.nextUiId++,
+                ext_unmount: () => {},
+                ext_spawn: () => self.nextUiId++,
+            },
         };
 
-        const result = await WebAssembly.instantiate(this.wasmBytes, imports);
-        this.instance = result.instance;
+        // Pay-for-what-you-use: only attach host namespaces that this .hzc actually imports
+        const imports = {};
+        for (const ns of neededNamespaces) {
+            if (allImports[ns]) {
+                imports[ns] = allImports[ns];
+            }
+        }
+
+        const instance = await WebAssembly.instantiate(wasmModule, imports);
+        this.instance = instance;
         this.memory = this.instance.exports.memory;
     }
 
@@ -2504,7 +1710,7 @@ class WasmRunner {
             const children = layout.children || [];
             if (children.length === 0) return;
 
-            if (layout.type === 0) { // FillLayout
+            if (layout.type === 0 || layout.type === 3) { // FillLayout or StackLayout
                 for (const childId of children) {
                     this.renderComponent(ctx, childId, x, y, width, height);
                 }
@@ -2614,6 +1820,17 @@ class WasmRunner {
             const tx = x + txt.x * width;
             const ty = y + txt.y * height;
             ctx.fillText(txt.content, tx, ty);
+            return;
+        }
+
+        // 6. Is it a Label (pixel-positioned HUD label)?
+        if (this.labels.has(componentId)) {
+            const lbl = this.labels.get(componentId);
+            ctx.fillStyle = lbl.color || '#e2e8f0';
+            ctx.font = '600 14px "JetBrains Mono", monospace';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillText(lbl.text, x + lbl.x, y + lbl.y);
             return;
         }
     }

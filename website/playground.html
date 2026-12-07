@@ -22,14 +22,16 @@
                 </a>
                 
                 <select id="example-select" class="dropdown">
-                    <option value="hello">Hello World</option>
-                    <option value="bouncer">Simple Sprite Bouncer</option>
-                    <option value="slider">Interactive Slider Demo</option>
-                    <option value="annealer_single">Quantum Annealer (Single Core)</option>
-                    <option value="annealer_parallel">Quantum Annealer (Parallel Multicore)</option>
-                    <option value="physics">Physics Bouncer (Multiple axes)</option>
-                    <option value="line">Line Drawing Animation</option>
-                    <option value="custom">Blank Canvas</option>
+                    <optgroup label="Playground Examples">
+                        <option value="hello">Hello World & Math</option>
+                        <option value="bouncer">2D Sprite Bouncer</option>
+                        <option value="pixels">Procedural Plasma (FrameBufferCanvas)</option>
+                        <option value="hsm">Hierarchical State Machine (HSM)</option>
+                        <option value="slider">Interactive Slider & Dataflow</option>
+                        <option value="custom">Blank Template</option>
+                    </optgroup>
+                    <optgroup id="repo-examples-group" label="Repository Demos (examples/)">
+                    </optgroup>
                 </select>
             </header>
 
@@ -51,7 +53,7 @@
                     <button id="upload-trigger" class="btn btn-secondary btn-sm">Choose Files</button>
                     <input type="file" id="png-upload" accept="image/png" multiple style="display: none;">
                 </div>
-                <p class="upload-help">Upload PNGs to draw them on the canvas. Load them in code using: <code>this.sprite.set_image("filename.png")</code></p>
+                <p class="upload-help">Upload PNGs to draw them on the canvas. Load them in code using: <code>this.sprite.setImage(Image.load("filename.png"))</code></p>
                 <div class="assets-grid" id="assets-grid">
                     <!-- Default Tennis Ball Asset -->
                     <div class="asset-card default-asset" data-name="tennis-ball.png">
@@ -68,6 +70,7 @@
             <div class="panel canvas-panel">
                 <header class="panel-subheader">
                     <span class="panel-title">🌅 Graphics Window Canvas (800x600)</span>
+                    <span id="wasm-meta" class="status-indicator" style="font-family: 'JetBrains Mono', monospace; font-size: 0.72rem; opacity: 0.85;">WASM Pay-for-What-You-Use</span>
                     <span id="canvas-status" class="status-indicator status-idle">Idle</span>
                 </header>
                 <div class="canvas-wrapper">

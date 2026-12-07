@@ -12,17 +12,26 @@ import { ASTBuilder } from '../src/compiler/ASTBuilder.js';
 import { SemanticAnalyzer } from '../src/compiler/SemanticAnalyzer.js';
 import { WasmEmitter } from '../src/targets/wasm/WasmEmitter.js';
 import { preprocess } from '../src/compiler/preprocessor.js';
+import { resolvePackageModulePath } from '../src/pkg/manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const projectRoot = path.resolve(__dirname, '..');
 const PORT = process.env.PORT || 8080;
 
-// Helper to compile a string of Horizon code into WebAssembly bytes
-function compileHorizonToWasm(rawCode) {
-    const fileToSource = new Map();
-    const syntheticPath = 'playground.hz';
-    
-    fileToSource.set(syntheticPath, rawCode);
+const IMPORTED_DECLARATION_TYPES = new Set([
+    'ImportDeclaration',
+    'ModuleDeclaration',
+    'FunctionDeclaration',
+    'StructDeclaration',
+    'ClassDeclaration',
+    'UnitDeclaration',
+    'InterfaceDeclaration',
+    'EnumDeclaration'
+]);
+
+function parseSource(rawCode, virtualPath, fileToSource) {
+    fileToSource.set(virtualPath, rawCode);
     const input = preprocess(rawCode);
     const chars = new antlr4.InputStream(input);
     const lexer = new HorizonLexer(chars);
@@ -30,29 +39,137 @@ function compileHorizonToWasm(rawCode) {
     const parser = new HorizonParser(tokens);
 
     parser.removeErrorListeners();
-    const errorListener = new HorizonErrorListener(syntheticPath, input);
+    const errorListener = new HorizonErrorListener(virtualPath, input);
     parser.addErrorListener(errorListener);
 
     const tree = parser.program();
-
     if (errorListener.hasErrors()) {
         throw new Error(errorListener.formatErrors());
     }
 
     const builder = new ASTBuilder();
-    const ast = builder.visit(tree);
+    return builder.visit(tree);
+}
 
-    // Tag source file for reference
+function loadAstWithStdlib(rawCode, virtualPath, fileToSource, loadedFiles = new Set(), statements = [], isImported = false) {
+    const absPath = path.resolve(virtualPath);
+    if (loadedFiles.has(absPath)) return;
+    loadedFiles.add(absPath);
+
+    const ast = parseSource(rawCode, absPath, fileToSource);
+    const baseDir = path.dirname(absPath);
+
     for (const stmt of ast.statements) {
-        stmt._sourceFile = syntheticPath;
+        stmt._sourceFile = absPath;
+        if (stmt.type === 'ImportDeclaration') {
+            let modNameStr = '';
+            if (typeof stmt.moduleName === 'string') {
+                modNameStr = stmt.moduleName;
+            } else if (stmt.moduleName.type === 'Identifier') {
+                modNameStr = stmt.moduleName.name;
+            } else if (stmt.moduleName.type === 'MemberAccess') {
+                let curr = stmt.moduleName;
+                const parts = [];
+                while (curr && curr.type === 'MemberAccess') {
+                    parts.push(curr.member);
+                    curr = curr.object;
+                }
+                if (curr && curr.type === 'Identifier') parts.push(curr.name);
+                modNameStr = parts.reverse().join('.');
+            }
+            stmt.resolvedModuleName = modNameStr;
+
+            // 1. Check installed project packages (.horizon/packages/)
+            let importPath = resolvePackageModulePath(baseDir, modNameStr);
+            let found = Boolean(importPath);
+
+            // 2. Fallback to stdlib (lib/)
+            if (!found) {
+                const libRelativePath = modNameStr.replace(/\./g, '/');
+                importPath = path.join(projectRoot, 'lib', libRelativePath);
+                found = fs.existsSync(importPath) || fs.existsSync(importPath + '.hz');
+            }
+
+            let isDir = false;
+            if (found) {
+                const actualPath = fs.existsSync(importPath) ? importPath : importPath + '.hz';
+                isDir = fs.lstatSync(actualPath).isDirectory();
+            }
+
+            if ((!found || isDir) && stmt.imports && stmt.imports.length > 0) {
+                const libRelativePath = modNameStr.replace(/\./g, '/');
+                let anyFound = false;
+                for (const imp of stmt.imports) {
+                    const pkgImp = resolvePackageModulePath(baseDir, `${modNameStr}.${imp.name}`);
+                    const impPath = pkgImp || path.join(projectRoot, 'lib', libRelativePath, imp.name);
+                    const resolvedImpPath = fs.existsSync(impPath) ? impPath : (fs.existsSync(impPath + '.hz') ? impPath + '.hz' : null);
+                    if (resolvedImpPath && !fs.lstatSync(resolvedImpPath).isDirectory()) {
+                        stmt._hzNamespaceImports = stmt._hzNamespaceImports || [];
+                        stmt._hzNamespaceImports.push({
+                            alias: imp.alias || imp.name,
+                            name: imp.name,
+                            filePath: path.resolve(resolvedImpPath)
+                        });
+                        const impRaw = fs.readFileSync(resolvedImpPath, 'utf8');
+                        loadAstWithStdlib(impRaw, resolvedImpPath, fileToSource, loadedFiles, statements, true);
+                        anyFound = true;
+                    }
+                }
+                if (!anyFound && isDir) {
+                    const modHz = path.join(importPath, 'mod.hz');
+                    if (fs.existsSync(modHz)) {
+                        const impRaw = fs.readFileSync(modHz, 'utf8');
+                        loadAstWithStdlib(impRaw, modHz, fileToSource, loadedFiles, statements, true);
+                    }
+                }
+            } else if (found && !isDir) {
+                const actualPath = fs.existsSync(importPath) ? importPath : importPath + '.hz';
+                const impRaw = fs.readFileSync(actualPath, 'utf8');
+                loadAstWithStdlib(impRaw, actualPath, fileToSource, loadedFiles, statements, true);
+            }
+        }
+
+        if (isImported && !IMPORTED_DECLARATION_TYPES.has(stmt.type)) {
+            continue;
+        }
+        statements.push(stmt);
+    }
+}
+
+// Helper to compile a string of Horizon code into WebAssembly bytes (with full stdlib resolution)
+function compileHorizonToWasm(rawCode) {
+    const fileToSource = new Map();
+    const syntheticPath = path.join(projectRoot, 'playground.hz');
+    const statements = [];
+
+    loadAstWithStdlib(rawCode, syntheticPath, fileToSource, new Set(), statements, false);
+
+    const ast = { type: 'Program', statements };
+    const analyzer = new SemanticAnalyzer();
+    try {
+        analyzer.analyze(ast, fileToSource);
+    } catch (e) {
+        if (e && typeof e.prettyPrint === 'function') {
+            throw new Error(e.prettyPrint());
+        }
+        throw e;
     }
 
-    const analyzer = new SemanticAnalyzer();
-    analyzer.analyze(ast, fileToSource);
-
     const emitter = new WasmEmitter();
-    return emitter.emit(ast);
+    const wasmBytes = emitter.emit(ast);
+    const mod = new WebAssembly.Module(wasmBytes);
+    const imports = [...new Set(WebAssembly.Module.imports(mod).map(i => i.module))];
+
+    return { wasmBytes, imports };
 }
+
+const CURATED_REPO_EXAMPLES = [
+    { id: 'repo:hello', label: 'Repo: Hello World (examples/hello.hz)', file: 'examples/hello.hz' },
+    { id: 'repo:modules', label: 'Repo: Modules & Math (examples/modules.hz)', file: 'examples/modules.hz' },
+    { id: 'repo:gamepad_visualizer', label: 'Repo: Gamepad Visualizer (examples/gamepad_visualizer.hz)', file: 'examples/gamepad_visualizer.hz' },
+    { id: 'repo:mandelbrot_c64', label: 'Repo: Mandelbrot C64 (examples/mandelbrot_c64.hz)', file: 'examples/mandelbrot_c64.hz' },
+    { id: 'repo:piping_circuit_demo', label: 'Repo: Dataflow Piping Circuit (examples/piping_circuit_demo.hz)', file: 'examples/piping_circuit_demo.hz' },
+];
 
 const MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -66,8 +183,10 @@ const MIME_TYPES = {
 };
 
 const server = http.createServer((req, res) => {
+    const reqUrl = (req.url || '/').split('?')[0];
+
     // ─── API Routes ──────────────────────────────────────────────────
-    if (req.method === 'POST' && req.url === '/api/compile') {
+    if (req.method === 'POST' && reqUrl === '/api/compile') {
         let body = '';
         req.on('data', chunk => { body += chunk; });
         req.on('end', () => {
@@ -75,32 +194,58 @@ const server = http.createServer((req, res) => {
                 const { code } = JSON.parse(body);
                 if (!code) {
                     res.writeHead(400, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ error: 'Code is required' }));
+                    res.end(JSON.stringify({ success: false, error: 'Code is required' }));
                     return;
                 }
 
-                const wasmBytes = compileHorizonToWasm(code);
-                
-                // Convert bytes to hex string for easy, safe JSON transport
+                const { wasmBytes, imports } = compileHorizonToWasm(code);
                 const wasmHex = Buffer.from(wasmBytes).toString('hex');
-                
+
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ success: true, wasm: wasmHex }));
+                res.end(JSON.stringify({
+                    success: true,
+                    wasm: wasmHex,
+                    size: wasmBytes.length,
+                    imports,
+                }));
             } catch (err) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ 
-                    success: false, 
-                    error: err.message || 'Compilation failed with unknown error' 
+                res.end(JSON.stringify({
+                    success: false,
+                    error: err.message || 'Compilation failed with unknown error'
                 }));
             }
         });
         return;
     }
 
+    if (req.method === 'GET' && reqUrl === '/api/examples') {
+        const list = CURATED_REPO_EXAMPLES.filter(e => fs.existsSync(path.join(projectRoot, e.file)))
+            .map(e => ({ id: e.id, label: e.label, file: e.file }));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ examples: list }));
+        return;
+    }
+
+    if (req.method === 'GET' && reqUrl.startsWith('/api/examples/')) {
+        const id = decodeURIComponent(reqUrl.slice('/api/examples/'.length));
+        const entry = CURATED_REPO_EXAMPLES.find(e => e.id === id);
+        if (!entry) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Example not found' }));
+            return;
+        }
+        const fullPath = path.join(projectRoot, entry.file);
+        const code = fs.readFileSync(fullPath, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: entry.id, label: entry.label, file: entry.file, code }));
+        return;
+    }
+
     // ─── Static File Server ──────────────────────────────────────────
-    let filePath = req.url === '/' || req.url === '' 
+    let filePath = reqUrl === '/' || reqUrl === ''
         ? path.join(__dirname, 'index.html')
-        : path.join(__dirname, req.url);
+        : path.join(__dirname, reqUrl);
 
     // Guard against directory traversal
     const relative = path.relative(__dirname, filePath);
@@ -123,7 +268,7 @@ const server = http.createServer((req, res) => {
             res.writeHead(500, { 'Content-Type': 'text/plain' });
             res.end('500 Internal Server Error');
         } else {
-            res.writeHead(200, { 
+            res.writeHead(200, {
                 'Content-Type': mime,
                 'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate'
             });

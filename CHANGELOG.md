@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Modernized Web Playground & Browser WASM Sandbox (`website/`)**:
+  - Upgraded `website/server.js` with full stdlib (`lib/Horizon/**`) & package module resolution, `GET /api/examples` endpoints to load curated demos directly from `examples/`, and WASM size + import introspection metadata in `POST /api/compile`.
+  - Upgraded `website/playground.js` & `website/playground.html` to true **pay-for-what-you-use lazy WASM instantiation** (`WebAssembly.Module.imports(mod)`), live keyboard/mouse/wheel input bindings on the `<canvas>`, real **Browser Gamepad API** (`navigator.getGamepads()`) for `horizon_gamepad`, `FrameBufferCanvas` pixel-buffer rendering (`beginFrame`/`setPixel`/`drawRect`/`present`), `Label` HUD rendering, `StackLayout`, `horizon_sound`, and `horizon_sys`.
+  - Replaced legacy playground templates and landing page showcase (`website/index.html`) with modern Horizon syntax (`.=`, `Console.log`, `inlet`/`outlet` + `onUpdate`, `@distributed @gpu`, `Label`, `FrameBufferCanvas`), verified 7/7 via `/api/compile`.
+  - Archived obsolete root prototype `playground/` to `archive/playground-v0/`.
 - **Full WASM Compatibility & Pay-For-What-You-Use Lazy Host Loading**:
   - **21 / 21 example programs** (`examples/*.hz` + `examples/multigame/*.hz`, including `pathtracer_dfor.hz`, `ea_spin_glass_pt.hz`, `mandelbrot_c64.hz`, `yoi_dubstep_synth.hz`, `math_gpu_benchmark.hz`, and `super_arcade.hz`) now compile cleanly to validated `.hzc` WebAssembly bytecode via `hzc compile-wasm`.
   - **Lazy Capability Loading in `NodeWasmRuntime`** (`src/runtime/wasm/node_runtime.js`): introspects `WebAssembly.Module.imports(mod)` before instantiation and only constructs host namespaces (and plugins) that the compiled `.hzc` actually imports (`Binaryen` tree-shakes unused imports automatically).
