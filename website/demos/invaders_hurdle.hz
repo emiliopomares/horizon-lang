@@ -431,12 +431,10 @@ unit AudioEngine {
 
     loop {
         // Latch Ship & Enemy SFX buses first, then Music bus triggers AudioMixer -> AudioOut!
+        // In WASM, loop yields automatically once per 60Hz animation frame (735 samples @ 44.1kHz).
         this.shipSfx.renderBlock(735)
         this.enemySfx.renderBlock(735)
         this.musicNode.renderBlock(735)
-        if (!this.audioOut.isOpen()) {
-            .= Async.delay(0.016)
-        }
     }
 }
 

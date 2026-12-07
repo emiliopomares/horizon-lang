@@ -585,6 +585,9 @@ export class WasmRunner {
         const allocStr = (str) => {
             if (!self.memory) return 0;
             const bytes = new TextEncoder().encode(str + '\0');
+            if (self.globalHp + bytes.length >= self.memory.buffer.byteLength - 4096) {
+                self.globalHp = 196608; // Wrap transient string scratch region safely above static data
+            }
             const ptr = self.globalHp;
             self.globalHp += bytes.length;
             new Uint8Array(self.memory.buffer).set(bytes, ptr);
@@ -1629,16 +1632,13 @@ export class WasmRunner {
                     return out;
                 };
 
-                const floatToI32Bits = (f) => {
-                    const dv = new DataView(new ArrayBuffer(4));
-                    dv.setFloat32(0, f, true);
-                    return dv.getInt32(0, true);
-                };
-                const i32BitsToFloat = (b) => {
-                    const dv = new DataView(new ArrayBuffer(4));
-                    dv.setInt32(0, b, true);
-                    return dv.getFloat32(0, true);
-                };
+                // Zero-allocation float32 <-> i32 bitcast helpers
+                const bitBuf = new ArrayBuffer(4);
+                const bitF32 = new Float32Array(bitBuf);
+                const bitI32 = new Int32Array(bitBuf);
+                const floatToI32Bits = (f) => { bitF32[0] = f; return bitI32[0]; };
+                const i32BitsToFloat = (b) => { bitI32[0] = b; return bitF32[0]; };
+                const audioBlockQueue = [];
 
                 return {
                     audio_out_create: () => {
@@ -1652,8 +1652,11 @@ export class WasmRunner {
                         const ac = ensureAudio();
                         const list = self.collections.get(listId);
                         if (!ac || !list || !list.data || list.data.length === 0) return 1;
+                        const now = ac.currentTime;
+                        // Avoid runaway scheduling if tab was backgrounded
+                        if (nextPlayTime > now + 0.25) return 1;
                         const len = list.data.length;
-                        const buf = ac.createBuffer(1, len, ac.sampleRate);
+                        const buf = ac.createBuffer(1, len, 44100);
                         const ch = buf.getChannelData(0);
                         for (let i = 0; i < len; i++) {
                             ch[i] = i32BitsToFloat(list.data[i]);
@@ -1661,10 +1664,21 @@ export class WasmRunner {
                         const src = ac.createBufferSource();
                         src.buffer = buf;
                         src.connect(ac.destination);
-                        const now = ac.currentTime;
-                        if (nextPlayTime < now) nextPlayTime = now + 0.015;
+                        if (nextPlayTime < now) nextPlayTime = now + 0.02;
                         src.start(nextPlayTime);
                         nextPlayTime += buf.duration;
+
+                        // Evict old transient audio block lists so long sessions never leak RAM
+                        audioBlockQueue.push(listId);
+                        if (self.collections.size > 256) {
+                            const cutoffId = listId - 32;
+                            for (const [cid, entry] of self.collections) {
+                                if (cid < cutoffId && entry && entry.type === 'list' && entry.data && entry.data.length >= 256) {
+                                    self.collections.delete(cid);
+                                }
+                            }
+                        }
+                        if (audioBlockQueue.length > 64) audioBlockQueue.shift();
                         return 1;
                     },
                     audio_out_close: () => {

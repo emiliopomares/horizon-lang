@@ -1,6 +1,7 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 // Import Compiler Modules
@@ -30,8 +31,22 @@ const IMPORTED_DECLARATION_TYPES = new Set([
     'EnumDeclaration'
 ]);
 
-function parseSource(rawCode, virtualPath, fileToSource) {
+// In-memory caches to make Playground compilations snappy
+const stdlibAstCache = new Map(); // absPath -> { mtimeMs, ast }
+const wasmCompileCache = new Map(); // sha256 -> { wasmBytes, imports }
+const MAX_WASM_CACHE = 64;
+
+function parseSource(rawCode, virtualPath, fileToSource, useCache = false) {
     fileToSource.set(virtualPath, rawCode);
+    if (useCache) {
+        try {
+            const mtimeMs = fs.statSync(virtualPath).mtimeMs;
+            const cached = stdlibAstCache.get(virtualPath);
+            if (cached && cached.mtimeMs === mtimeMs) {
+                return cached.ast;
+            }
+        } catch (_) {}
+    }
     const input = preprocess(rawCode);
     const chars = new antlr4.InputStream(input);
     const lexer = new HorizonLexer(chars);
@@ -48,7 +63,14 @@ function parseSource(rawCode, virtualPath, fileToSource) {
     }
 
     const builder = new ASTBuilder();
-    return builder.visit(tree);
+    const ast = builder.visit(tree);
+    if (useCache) {
+        try {
+            const mtimeMs = fs.statSync(virtualPath).mtimeMs;
+            stdlibAstCache.set(virtualPath, { mtimeMs, ast });
+        } catch (_) {}
+    }
+    return ast;
 }
 
 function loadAstWithStdlib(rawCode, virtualPath, fileToSource, loadedFiles = new Set(), statements = [], isImported = false) {
@@ -56,7 +78,7 @@ function loadAstWithStdlib(rawCode, virtualPath, fileToSource, loadedFiles = new
     if (loadedFiles.has(absPath)) return;
     loadedFiles.add(absPath);
 
-    const ast = parseSource(rawCode, absPath, fileToSource);
+    const ast = parseSource(rawCode, absPath, fileToSource, isImported);
     const baseDir = path.dirname(absPath);
 
     for (const stmt of ast.statements) {
@@ -145,8 +167,12 @@ function loadAstWithStdlib(rawCode, virtualPath, fileToSource, loadedFiles = new
     }
 }
 
-// Helper to compile a string of Horizon code into WebAssembly bytes (with full stdlib resolution)
+// Helper to compile a string of Horizon code into WebAssembly bytes (with full stdlib resolution + cache)
 function compileHorizonToWasm(rawCode) {
+    const hash = crypto.createHash('sha256').update(rawCode).digest('hex');
+    const cached = wasmCompileCache.get(hash);
+    if (cached) return cached;
+
     const fileToSource = new Map();
     const syntheticPath = path.join(projectRoot, 'playground.hz');
     const statements = [];
@@ -169,7 +195,13 @@ function compileHorizonToWasm(rawCode) {
     const mod = new WebAssembly.Module(wasmBytes);
     const imports = [...new Set(WebAssembly.Module.imports(mod).map(i => i.module))];
 
-    return { wasmBytes, imports };
+    const result = { wasmBytes, imports };
+    if (wasmCompileCache.size >= MAX_WASM_CACHE) {
+        const firstKey = wasmCompileCache.keys().next().value;
+        wasmCompileCache.delete(firstKey);
+    }
+    wasmCompileCache.set(hash, result);
+    return result;
 }
 
 const CURATED_REPO_EXAMPLES = [
