@@ -612,7 +612,9 @@ export class WasmRunner {
                 bool_to_str: (v) => allocStr(v ? 'true' : 'false'),
                 schedule_delay: (seconds) => {
                     const id = self.nextTaskId++;
-                    const endTime = performance.now() + (seconds * 1000);
+                    // Prevent 16ms delay vs 16.67ms 60Hz tick aliasing (which caused skipped audio frames!)
+                    const ms = seconds <= 0.018 ? 6 : (seconds * 1000);
+                    const endTime = performance.now() + ms;
                     self.activeDelays.set(id, { endTime, resolved: false });
                     self.currentDelayTaskId = id;
                     return id;

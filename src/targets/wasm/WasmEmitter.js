@@ -3794,20 +3794,33 @@ export class WasmEmitter {
         for (const entry of allStateEntries) {
             const b = entry.node;
             const statePc = this.statePcs.get(entry.dotPath);
+            const hasOnEnter = (b.onEnterHooks && b.onEnterHooks.length > 0);
+            const stateTickPc = hasOnEnter ? (this.pcCounter++) : statePc;
+
             this.activeSegmentExprs = [];
             this.activeSegmentStartPc = statePc;
 
-            // Run onEnter hooks for this state
-            for (const h of (b.onEnterHooks || [])) {
-                if (h.paramName && !this.currentLocals.has(h.paramName)) {
-                    const pIdx = this._addLocal(h.paramName, binaryen.i32);
-                    const { offset } = this.memory.addStringConstant(entry.dotPath);
-                    this.activeSegmentExprs.push(this.module.local.set(pIdx, this.module.i32.const(offset)));
+            // Run onEnter hooks ONCE on state entry, then jump to stateTickPc for per-frame ticks!
+            if (hasOnEnter) {
+                for (const h of b.onEnterHooks) {
+                    if (h.paramName && !this.currentLocals.has(h.paramName)) {
+                        const pIdx = this._addLocal(h.paramName, binaryen.i32);
+                        const { offset } = this.memory.addStringConstant(entry.dotPath);
+                        this.activeSegmentExprs.push(this.module.local.set(pIdx, this.module.i32.const(offset)));
+                    }
+                    for (const hs of (h.body || [])) {
+                        const he = this._compileStatement(hs);
+                        if (he !== null) this.activeSegmentExprs.push(he);
+                    }
                 }
-                for (const hs of (h.body || [])) {
-                    const he = this._compileStatement(hs);
-                    if (he !== null) this.activeSegmentExprs.push(he);
-                }
+                this.activeSegmentExprs.push(this.module.local.set(pcIdx, this.module.i32.const(stateTickPc)));
+                this.activeSegmentExprs.push(this.module.br('machine_loop'));
+                this.segments.push({
+                    startPc: statePc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = stateTickPc;
             }
 
             const subStates = (b.body || []).filter(s => s.type === 'NamedBlockDeclaration');
@@ -3828,12 +3841,12 @@ export class WasmEmitter {
                 }
             } else if (entry.transitions.length > 0) {
                 emitWasmTransitionChecks(entry, pcIdx);
-                // Cooperative yield and re-check transitions
+                // Cooperative yield and re-check transitions (resume at stateTickPc so onEnter is NOT re-run!)
                 this.activeSegmentExprs.push(
                     this.module.call('horizon_rt.schedule_delay', [this.module.f32.const(0.016)], binaryen.i32)
                 );
                 this.activeSegmentExprs.push(this.module.drop(this.activeSegmentExprs.pop()));
-                this.activeSegmentExprs.push(this.module.return(this.module.i32.const(statePc)));
+                this.activeSegmentExprs.push(this.module.return(this.module.i32.const(stateTickPc)));
             }
 
             // Close the state segment
