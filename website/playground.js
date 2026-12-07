@@ -636,6 +636,10 @@ class WasmRunner {
                 kill_unit: (unitPtr) => {
                     self.tasks = self.tasks.filter(t => t.unitPtr !== unitPtr);
                 },
+                await_task: () => {},
+                throw_error: (code) => {
+                    self.playground.log(`[runtime] Exception thrown (code=${code})`, 'error');
+                },
                 debug_i32: (val) => {
                     self.playground.log(`[debug] ${val}`, 'info');
                 },
@@ -880,6 +884,20 @@ class WasmRunner {
                     if (lbl) lbl.color = `rgb(${r}, ${g}, ${b})`;
                     return id;
                 },
+                label_set_background: (id, r, g, b, a) => {
+                    const lbl = self.labels.get(id);
+                    if (lbl) lbl.bg = `rgba(${r}, ${g}, ${b}, ${(a ?? 255) / 255})`;
+                    return id;
+                },
+                layout_set_child: (layoutId, childId) => {
+                    const layout = self.layouts.get(layoutId);
+                    if (layout) layout.children = [childId];
+                },
+                create_bbox: () => self.nextUiId++,
+                bbox_update: () => {},
+                bbox_set_label: () => {},
+                bbox_show: () => {},
+                bbox_hide: () => {},
                 create_virtual_window: (w, h) => {
                     const id = self.nextUiId++;
                     self.windows.set(id, { id, title: 'VirtualWindow', root: null, w, h });
@@ -888,6 +906,8 @@ class WasmRunner {
                 vwin_set_active: () => {},
                 vwin_set_key: () => {},
                 vwin_render_to: () => {},
+                vwin_set_viewport: () => {},
+                vwin_set_border: () => {},
             },
 
             horizon_ui2d: {
@@ -1491,8 +1511,15 @@ class WasmRunner {
                     set_deadzone: (id, dz) => { const m = pads.get(id); if (m) m.deadzone = dz; },
                     get_name: (id) => allocStr(getPad(id).pad?.id || 'No Browser Gamepad'),
                     get_profile: (id) => allocStr(getPad(id).pad?.mapping || 'standard'),
+                    get_profile_name: (id) => allocStr(getPad(id).pad?.mapping || 'standard'),
+                    set_profile: () => {},
+                    axis_count: (id) => getPad(id).pad?.axes?.length || 0,
+                    button_count: (id) => getPad(id).pad?.buttons?.length || 0,
                     get_axis: (id, idx) => axis(id, idx),
                     get_button: (id, idx) => btn(id, idx),
+                    is_button_down: (id, idx) => btn(id, idx),
+                    get_role_axis: (id, roleId) => axis(id, roleId),
+                    get_role_button: (id, roleId) => btn(id, roleId),
                     left_x: (id) => axis(id, 0),
                     left_y: (id) => axis(id, 1),
                     right_x: (id) => axis(id, 2),
@@ -1546,10 +1573,22 @@ class WasmRunner {
                 cluster_set_chunk_size: () => {},
                 cluster_bind_owners: () => {},
                 cluster_node_count: () => 0,
+                cluster_total_cores: () => (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
+                cluster_total_gpus: () => 0,
                 cluster_summary: () => allocStr('Browser Single-Node WASM'),
+                cluster_last_stats: () => allocStr('Local WASM CPU'),
                 ext_mount: () => self.nextUiId++,
                 ext_unmount: () => {},
                 ext_spawn: () => self.nextUiId++,
+            },
+
+            horizon_devices: {
+                find_devices: () => {
+                    const id = self.nextCollectionId++;
+                    self.collections.set(id, []);
+                    return id;
+                },
+                get_camera: () => self.nextUiId++,
             },
         };
 
