@@ -69,16 +69,23 @@ export class WasmEmitter {
                 this.memory.addStringConstant(behaviorFuncName);
             }
 
-            // Scan unit body for onUpdate callback registrations
-            for (const stmt of u.body) {
-                if (stmt.type === 'Assignment' && 
-                    stmt.target.type === 'MemberAccess' && 
-                    stmt.target.member === 'onUpdate') {
-                    const inletName = stmt.target.object.name;
-                    const callbackFuncName = `${u.name}.${inletName}.onUpdate_callback`;
-                    this.memory.addStringConstant(callbackFuncName);
+            // Scan unit body, constructors, and behaviors for onUpdate callback registrations
+            const scanOnUpdate = (stmts) => {
+                for (const stmt of (stmts || [])) {
+                    if (!stmt || typeof stmt !== 'object') continue;
+                    if (stmt.type === 'Assignment' &&
+                        stmt.target && stmt.target.type === 'MemberAccess' &&
+                        stmt.target.member === 'onUpdate') {
+                        const inletName = stmt.target.object.type === 'Identifier'
+                            ? stmt.target.object.name
+                            : this._flattenMemberAccess(stmt.target.object);
+                        const callbackFuncName = `${u.name}.${inletName}.onUpdate_callback`;
+                        this.memory.addStringConstant(callbackFuncName);
+                    }
+                    if (Array.isArray(stmt.body)) scanOnUpdate(stmt.body);
                 }
-            }
+            };
+            scanOnUpdate(u.body);
         }
 
         // Define memory with all string segments populated before compiling any functions
