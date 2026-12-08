@@ -100,6 +100,103 @@ class ASTBuilder extends HorizonParserVisitor {
     visitStmtWhile(ctx) { return this.visit(ctx.whileStmt()); }
     visitStmtFor(ctx) { return this.visit(ctx.forStmt()); }
     visitStmtIf(ctx) { return this.visit(ctx.ifStmt()); }
+    visitStmtMatch(ctx) {
+        const node = this.visit(ctx.matchExpr());
+        node.isStatement = true;
+        return node;
+    }
+    visitMatchExprNode(ctx) {
+        const node = this.visit(ctx.matchExpr());
+        node.isStatement = false;
+        return node;
+    }
+    visitMatchExpr(ctx) {
+        const scrutinee = this.visit(ctx.expression());
+        const arms = (ctx.matchArm() || []).map(a => this.visit(a));
+        return this._attachLoc({
+            type: 'MatchExpression',
+            isStatement: false,
+            scrutinee,
+            arms
+        }, ctx);
+    }
+    visitMatchArm(ctx) {
+        const patterns = this.visit(ctx.matchPattern());
+        const guard = ctx.guard ? this.visit(ctx.guard) : null;
+        let body = [];
+        let isBlock = false;
+        if (ctx.armStmt) {
+            const s = this.visit(ctx.armStmt);
+            if (s) body = [s];
+        } else {
+            isBlock = true;
+            body = (ctx.statement() || []).map(s => this.visit(s)).filter(Boolean);
+        }
+        return this._attachLoc({
+            type: 'MatchArm',
+            patterns,
+            guard,
+            body,
+            isBlock
+        }, ctx);
+    }
+    visitMatchPattern(ctx) {
+        return (ctx.matchAtom() || []).map(a => this.visit(a));
+    }
+    visitMatchTypePattern(ctx) {
+        return this._attachLoc({
+            kind: 'type',
+            name: ctx.IDENT().getText(),
+            targetType: this.visit(ctx.type())
+        }, ctx);
+    }
+    visitMatchRangePattern(ctx) {
+        return this._attachLoc({
+            kind: 'range',
+            start: this.visit(ctx.start),
+            end: this.visit(ctx.end),
+            inclusive: ctx.RANGE_INCL() != null
+        }, ctx);
+    }
+    visitMatchLiteralPattern(ctx) {
+        return this._attachLoc({
+            kind: 'literal',
+            value: this.visit(ctx.matchLit())
+        }, ctx);
+    }
+    visitMatchIdentPattern(ctx) {
+        const name = ctx.IDENT().getText();
+        if (name === '_') {
+            return this._attachLoc({ kind: 'wildcard' }, ctx);
+        }
+        return this._attachLoc({ kind: 'binding', name }, ctx);
+    }
+    visitMatchLit(ctx) {
+        const neg = ctx.MINUS() != null;
+        if (ctx.INTEGER_LIT()) {
+            const v = parseInt(ctx.INTEGER_LIT().getText(), 10);
+            return this._attachLoc(AST.IntegerLiteral(neg ? -v : v), ctx);
+        }
+        if (ctx.FLOAT_LIT()) {
+            const v = parseFloat(ctx.FLOAT_LIT().getText());
+            return this._attachLoc(AST.FloatLiteral(neg ? -v : v), ctx);
+        }
+        if (ctx.HEX_LIT()) {
+            return this._attachLoc(AST.IntegerLiteral(parseInt(ctx.HEX_LIT().getText(), 16)), ctx);
+        }
+        if (ctx.STRING_LIT()) {
+            const raw = ctx.STRING_LIT().getText();
+            return this._attachLoc(AST.StringLiteral(this._unescapeString(raw.slice(1, -1))), ctx);
+        }
+        if (ctx.CHAR_LIT()) {
+            const raw = ctx.CHAR_LIT().getText();
+            return this._attachLoc(AST.StringLiteral(raw.slice(1, -1)), ctx);
+        }
+        if (ctx.TRUE()) return this._attachLoc(AST.BooleanLiteral(true), ctx);
+        if (ctx.FALSE()) return this._attachLoc(AST.BooleanLiteral(false), ctx);
+        if (ctx.NULL_LIT()) return this._attachLoc(AST.NullLiteral(), ctx);
+        return this._attachLoc(AST.IntegerLiteral(0), ctx);
+    }
     visitStmtBreak() { return AST.BreakStatement(); }
     visitStmtContinue() { return AST.ContinueStatement(); }
 

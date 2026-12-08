@@ -34,12 +34,10 @@ unit SwitchOut3 {
 
     constructor() {
         this.input.onUpdate = (v: bool) {
-            if (this.channel == 0) {
-                this.out0 = v
-            } else if (this.channel == 1) {
-                this.out1 = v
-            } else {
-                this.out2 = v
+            match (this.channel) {
+                0 => this.out0 = v
+                1 => this.out1 = v
+                _ => this.out2 = v
             }
         }
     }
@@ -344,9 +342,11 @@ unit PipingCircuitDemo {
 
         this.canvas.present()
 
-        chName: string = "0 (TOP -> Bulb1)"
-        if (this.channel == 1) { chName = "1 (MID -> Dup1 -> Bulb1 + Dup2 -> Bulb2,3)" }
-        else if (this.channel == 2) { chName = "2 (BOT -> AND(A, B) -> Bulb4)" }
+        chName: string = match (this.channel) {
+            0 => "0 (TOP -> Bulb1)"
+            1 => "1 (MID -> Dup1 -> Bulb1 + Dup2 -> Bulb2,3)"
+            _ => "2 (BOT -> AND(A, B) -> Bulb4)"
+        }
         this.headerLabel.setText($"PIPING CIRCUIT  |  Switch Ch: {chName}")
     }
 

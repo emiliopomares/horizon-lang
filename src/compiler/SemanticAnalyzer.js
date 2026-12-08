@@ -575,6 +575,9 @@ class SemanticAnalyzer {
         if (node.type === 'CatchFallbackExpression') {
             return this.resolveType(node.fallbackExpr, ctx) || this.resolveType(node.tryExpr, ctx);
         }
+        if (node.type === 'MatchExpression') {
+            return node._resolvedType || 'void';
+        }
         if (node.type === 'IndexAccess') {
             const objType = this.resolveType(node.object, ctx);
             if (objType && objType.startsWith('[') && objType.endsWith(']')) {
@@ -2052,6 +2055,72 @@ class SemanticAnalyzer {
                 const altLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
                 this.checkNodeBlock(node.alternate, { ...ctx, lexicalScope: altLexicalScope });
             }
+        } else if (node.type === 'MatchExpression') {
+            const scrutType = this.checkNode(node.scrutinee, ctx) || this.resolveType(node.scrutinee, ctx);
+            node._scrutineeType = scrutType;
+            let inferredArmType = null;
+
+            const isConstInScope = (name) => {
+                let sc = ctx.lexicalScope;
+                while (sc) {
+                    if (sc.constants && sc.constants.has(name)) return true;
+                    sc = sc.parent;
+                }
+                return this.globalConstants?.has?.(name) || false;
+            };
+
+            for (const arm of node.arms || []) {
+                const armScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
+                const armCtx = { ...ctx, lexicalScope: armScope };
+
+                for (const pat of arm.patterns || []) {
+                    if (pat.kind === 'type') {
+                        if (!this.isValidType(pat.targetType, ctx)) {
+                            this.error(`Type '${pat.targetType}' is not defined${this._suggestImportHint(pat.targetType)}`, pat, ctx);
+                        }
+                        armScope.symbols.add(pat.name);
+                        armScope.types.set(pat.name, pat.targetType);
+                    } else if (pat.kind === 'binding') {
+                        if (isConstInScope(pat.name)) {
+                            pat.isConstRef = true;
+                        } else {
+                            armScope.symbols.add(pat.name);
+                            armScope.types.set(pat.name, scrutType || 'auto');
+                        }
+                    } else if (pat.kind === 'literal') {
+                        this.checkNode(pat.value, armCtx);
+                    } else if (pat.kind === 'range') {
+                        this.checkNode(pat.start, armCtx);
+                        this.checkNode(pat.end, armCtx);
+                    }
+                }
+
+                if (arm.guard) {
+                    const gType = this.checkNode(arm.guard, armCtx) || this.resolveType(arm.guard, armCtx);
+                    const boolOps = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||']);
+                    if (arm.guard.type === 'BinaryExpression' && !boolOps.has(arm.guard.operator)) {
+                        this.error(`Match guard must evaluate to 'bool', got operator '${arm.guard.operator}'`, arm.guard, armCtx);
+                    } else if (gType && gType !== 'auto' && gType !== 'unknown' && gType !== 'bool' && gType !== 'Bool') {
+                        this.error(`Match guard must evaluate to 'bool', got '${gType}'`, arm.guard, armCtx);
+                    }
+                }
+
+                const stmts = arm.body || [];
+                for (let i = 0; i < stmts.length; i++) {
+                    const st = stmts[i];
+                    const isLast = (i === stmts.length - 1);
+                    if (!node.isStatement && isLast && st.type === 'ExpressionStatement') {
+                        const t = this.checkNode(st.expression, armCtx) || this.resolveType(st.expression, armCtx);
+                        if (t && t !== 'void' && !inferredArmType) inferredArmType = t;
+                    } else {
+                        const t = this.checkNode(st, armCtx);
+                        if (!node.isStatement && isLast && t && t !== 'void' && !inferredArmType) inferredArmType = t;
+                    }
+                }
+            }
+
+            node._resolvedType = node.isStatement ? 'void' : (inferredArmType || 'auto');
+            return node._resolvedType;
         } else if (node.type === 'VariableDeclaration') {
             if (node.isInherit) {
                 const isClassOrUnitField = Boolean(

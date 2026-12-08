@@ -330,6 +330,9 @@ export class CppEmitter {
         if ((expr.type === 'AggregateLiteral' || expr.type === 'DictLiteral') && expr._coercedType) {
             return this.mapType(expr._coercedType);
         }
+        if (expr.type === 'MatchExpression' && expr._resolvedType && expr._resolvedType !== 'void' && expr._resolvedType !== 'auto') {
+            return this.mapType(expr._resolvedType);
+        }
         if (expr.type === 'NewExpression') {
             const raw = typeof expr.callee === 'string' ? expr.callee : (expr.callee?.name || '');
             return raw ? this.mapType(raw) : null;
@@ -1697,6 +1700,9 @@ export class CppEmitter {
                 return `([&]() -> std::decay_t<decltype(${tryCode})> { try { return ${tryCode}; } catch (const Horizon::System::StateChangeException&) { throw; } catch (const Horizon::System::Exception&) { return ${fbCode}; } catch (const std::exception&) { return ${fbCode}; } })()`;
             }
 
+            case 'MatchExpression':
+                return this._emitMatchExpression(node);
+
             case 'DoStatement': {
                 if (node.catchClauses && node.catchClauses.length > 0) {
                     const hoisted = this._emitHoistedCatchVars(node.body);
@@ -2974,6 +2980,132 @@ export class CppEmitter {
             return `Horizon::System::resolve_affinity_list({${els}})`;
         }
         return null;
+    }
+
+    _emitMatchExpression(node) {
+        const scrutCode = this.visit(node.scrutinee);
+        const isExpr = !node.isStatement;
+        const retHorizonType = node._resolvedType;
+        const retCppType = (isExpr && retHorizonType && retHorizonType !== 'void' && retHorizonType !== 'auto')
+            ? this.mapType(retHorizonType)
+            : null;
+        const scrutVar = `__hm_${this._matchCounter = (this._matchCounter || 0) + 1}`;
+
+        const emitArmBody = (arm) => {
+            const stmts = arm.body || [];
+            if (isExpr) {
+                const lines = [];
+                for (let i = 0; i < stmts.length; i++) {
+                    const st = stmts[i];
+                    const isLast = (i === stmts.length - 1);
+                    if (isLast && st.type === 'ExpressionStatement') {
+                        lines.push(`return ${this.visit(st.expression)};`);
+                    } else if (isLast && st.type !== 'ReturnStatement' && st.type !== 'Assignment' && st.type !== 'VariableDeclaration' && st.type !== 'IfStatement') {
+                        lines.push(`return ${this.visit(st)};`);
+                    } else {
+                        const sCode = this.visit(st);
+                        if (sCode && sCode.trim()) {
+                            const needsSemi = !sCode.trimEnd().endsWith(';') && !sCode.trimEnd().endsWith('}');
+                            lines.push(`${sCode}${needsSemi ? ';' : ''}`);
+                        }
+                    }
+                }
+                if (lines.length === 0) lines.push(retCppType ? `return ${retCppType}{};` : 'return;');
+                return lines.join(' ');
+            } else {
+                const lines = [];
+                for (const st of stmts) {
+                    const sCode = this.visit(st);
+                    if (sCode && sCode.trim()) {
+                        const needsSemi = !sCode.trimEnd().endsWith(';') && !sCode.trimEnd().endsWith('}');
+                        lines.push(`${sCode}${needsSemi ? ';' : ''}`);
+                    }
+                }
+                lines.push('break;');
+                return lines.join(' ');
+            }
+        };
+
+        const armBlocks = [];
+        for (const arm of node.arms || []) {
+            const pats = arm.patterns || [];
+            const savedTypes = new Map();
+            const bindVar = (name, hType) => {
+                if (this.varTypeMap.has(name)) savedTypes.set(name, this.varTypeMap.get(name));
+                else savedTypes.set(name, undefined);
+                if (hType) this.varTypeMap.set(name, this.mapType(hType));
+            };
+            const restoreVars = () => {
+                for (const [k, v] of savedTypes.entries()) {
+                    if (v === undefined) this.varTypeMap.delete(k);
+                    else this.varTypeMap.set(k, v);
+                }
+            };
+
+            const typePat = pats.length === 1 && pats[0].kind === 'type' ? pats[0] : null;
+            const bindPat = pats.length === 1 && pats[0].kind === 'binding' && !pats[0].isConstRef ? pats[0] : null;
+            const wildPat = pats.length === 1 && pats[0].kind === 'wildcard';
+
+            if (typePat) {
+                const mappedTarget = this.mapType(typePat.targetType);
+                const rawBase = mappedTarget.replace(/\*$/, '').trim();
+                bindVar(typePat.name, typePat.targetType);
+                const guardStr = arm.guard ? this._emitCondition(arm.guard) : null;
+                const bodyStr = emitArmBody(arm);
+                restoreVars();
+                const guardedBody = guardStr ? `if (${guardStr}) { ${bodyStr} }` : bodyStr;
+                if (mappedTarget.endsWith('*')) {
+                    armBlocks.push(
+                        `if constexpr (std::is_pointer_v<std::decay_t<decltype(${scrutVar})>>) { ` +
+                        `if constexpr (std::is_polymorphic_v<std::remove_pointer_t<std::decay_t<decltype(${scrutVar})>>>) { ` +
+                        `if (auto* ${typePat.name} = dynamic_cast<${rawBase}*>(${scrutVar})) { ${guardedBody} } ` +
+                        `} else if constexpr (std::is_same_v<std::decay_t<decltype(${scrutVar})>, ${rawBase}*>) { ` +
+                        `auto* ${typePat.name} = ${scrutVar}; { ${guardedBody} } } }`
+                    );
+                } else {
+                    armBlocks.push(
+                        `if constexpr (std::is_same_v<std::decay_t<decltype(${scrutVar})>, ${mappedTarget}>) { ` +
+                        `auto ${typePat.name} = ${scrutVar}; { ${guardedBody} } }`
+                    );
+                }
+            } else if (wildPat) {
+                const guardStr = arm.guard ? this._emitCondition(arm.guard) : null;
+                const bodyStr = emitArmBody(arm);
+                armBlocks.push(guardStr ? `if (${guardStr}) { ${bodyStr} }` : `{ ${bodyStr} }`);
+            } else if (bindPat) {
+                bindVar(bindPat.name, node._scrutineeType || null);
+                const guardStr = arm.guard ? this._emitCondition(arm.guard) : null;
+                const bodyStr = emitArmBody(arm);
+                restoreVars();
+                armBlocks.push(`{ auto ${bindPat.name} = ${scrutVar}; ${guardStr ? `if (${guardStr}) { ${bodyStr} }` : bodyStr} }`);
+            } else {
+                const conds = pats.map(p => {
+                    if (p.kind === 'wildcard') return 'true';
+                    if (p.kind === 'literal') return `(${scrutVar} == ${this.visit(p.value)})`;
+                    if (p.kind === 'binding') return `(${scrutVar} == ${p.name})`;
+                    if (p.kind === 'range') {
+                        const s = this.visit(p.start);
+                        const e = this.visit(p.end);
+                        const cmp = p.inclusive ? '<=' : '<';
+                        return `(${scrutVar} >= ${s} && ${scrutVar} ${cmp} ${e})`;
+                    }
+                    return 'false';
+                });
+                const patCond = conds.length > 0 ? conds.join(' || ') : 'false';
+                const guardStr = arm.guard ? this._emitCondition(arm.guard) : null;
+                const fullCond = guardStr ? `((${patCond}) && (${guardStr}))` : `(${patCond})`;
+                const bodyStr = emitArmBody(arm);
+                armBlocks.push(`if (${fullCond}) { ${bodyStr} }`);
+            }
+        }
+
+        if (isExpr) {
+            const retSig = retCppType ? ` -> ${retCppType}` : '';
+            const fallback = retCppType ? ` return ${retCppType}{};` : '';
+            return `([&]()${retSig} { auto ${scrutVar} = (${scrutCode}); ${armBlocks.join(' ')}${fallback} })()`;
+        } else {
+            return `do { auto ${scrutVar} = (${scrutCode}); ${armBlocks.join(' ')} } while (false)`;
+        }
     }
 
     _emitCondition(expr) {

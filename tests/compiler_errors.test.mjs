@@ -423,6 +423,18 @@ const negativeCategories = [
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Ambiguous connection target.*multiple inlets/,
                 source: `unit Src {\n    output: outlet int32\n}\nunit DualGate {\n    inA: inlet int32\n    inB: inlet int32\n    output: outlet int32\n}\ns: Src = new Src()\ng: DualGate = new DualGate()\ns -> g\n`
+            },
+            {
+                name: 'Match guard not evaluating to bool',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /Match guard must evaluate to 'bool'/,
+                source: `x: int32 = 5\nmatch (x) {\n    n if n + 1 => x = 0\n    _ => x = 1\n}\n`
+            },
+            {
+                name: 'Match type pattern with undefined type',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /Type 'GhostType' is not defined/,
+                source: `x: int32 = 5\nmatch (x) {\n    g: GhostType => x = 0\n    _ => x = 1\n}\n`
             }
         ]
     }
@@ -444,6 +456,10 @@ const positiveCases = [
     {
         name: 'Valid chained piping (B.inA -> C, B.inA : outB -> C, [inlet T] auto-append)',
         source: `unit Src {\n    output: outlet float32\n}\nunit DualNode {\n    inA: inlet float32\n    inB: inlet float32\n    outA: outlet float32\n    outB: outlet float32\n}\nunit SingleOutGate {\n    inA: inlet float32\n    inB: inlet float32\n    output: outlet float32\n}\nunit Mixer {\n    inputs: [inlet float32] = []\n    output: outlet float32\n}\nunit Sink {\n    input: inlet float32\n}\na: Src = new Src()\nb: DualNode = new DualNode()\ng: SingleOutGate = new SingleOutGate()\nm: Mixer = new Mixer()\ns: Sink = new Sink()\na -> b.inA : outB -> g.inA -> m -> s\na -> b.inB\na -> g.inB\na -> m\n`
+    },
+    {
+        name: 'Valid Scala-style match (statement, expression, OR, ranges, guards, bindings & type patterns)',
+        source: `class Shape {\n    id: int32 = 0\n}\nclass Circle : Shape {\n    r: float32 = 5.0\n}\nclassify(x: int32): string {\n    return match (x) {\n        0 => "zero"\n        1 | 2 | 3 => "small"\n        4..10 => "mid"\n        10..=20 => "high"\n        n if n > 100 => "huge"\n        _ => "other"\n    }\n}\ncheckShape(s: Shape): int32 {\n    return match (s) {\n        c: Circle if c.r > 0.0 => 1\n        _ => 0\n    }\n}\n`
     }
 ];
 

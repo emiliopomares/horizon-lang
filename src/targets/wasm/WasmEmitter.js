@@ -709,6 +709,8 @@ export class WasmEmitter {
                 return this._asVoidStmt(this._compileFunctionCall(node));
             case 'IfStatement':
                 return this._compileIf(node);
+            case 'MatchExpression':
+                return this._compileMatchExpression(node, true);
             case 'WhileStatement':
                 return this._compileWhile(node);
             case 'ForStatement':
@@ -1334,6 +1336,9 @@ export class WasmEmitter {
 
             case 'Identifier':
                 return this._compileIdentifier(node);
+
+            case 'MatchExpression':
+                return this._compileMatchExpression(node, false);
 
             case 'BinaryExpression':
                 return this._compileBinaryExpr(node);
@@ -2052,6 +2057,9 @@ export class WasmEmitter {
 
     _inferType(expr) {
         if (!expr) return null;
+        if (expr.type === 'MatchExpression') {
+            return expr._resolvedType || 'int32';
+        }
         if (expr.type === 'Identifier') {
             const name = expr.name;
             if (name === 'this' && this.currentUnitName) {
@@ -3265,6 +3273,172 @@ export class WasmEmitter {
     }
 
     // ─── Control Flow ────────────────────────────────────────────
+
+    _compileMatchExpression(node, asStatement = false) {
+        const isStmt = asStatement || node.isStatement;
+        const scrutExpr = this._compileExpression(node.scrutinee);
+        if (!scrutExpr) return isStmt ? this.module.nop() : this.module.i32.const(0);
+
+        const scrutWasmType = binaryen.getExpressionType(scrutExpr) || binaryen.i32;
+        const scrutHorizonType = node._scrutineeType || this._inferType(node.scrutinee) || 'int32';
+        const matchId = this._tempCounter++;
+        const scrutIdx = this._addLocal(`$match_scrut_${matchId}`, scrutWasmType);
+        const doneLabel = `match_done_${matchId}`;
+
+        const resHorizonType = (!isStmt && node._resolvedType && node._resolvedType !== 'void' && node._resolvedType !== 'auto')
+            ? node._resolvedType
+            : 'int32';
+        const resWasmType = isStmt ? binaryen.none : this._horizonTypeToBinaryen(resHorizonType);
+        const resIdx = isStmt ? -1 : this._addLocal(`$match_res_${matchId}`, resWasmType);
+
+        const isFloat = (scrutWasmType === binaryen.f32 || scrutWasmType === binaryen.f64);
+        const getScrut = () => this.module.local.get(scrutIdx, scrutWasmType);
+
+        const makeEq = (rhsExpr) => {
+            const rhs = this._autoCast(rhsExpr, scrutWasmType);
+            if (scrutWasmType === binaryen.f32) return this.module.f32.eq(getScrut(), rhs);
+            if (scrutWasmType === binaryen.f64) return this.module.f64.eq(getScrut(), rhs);
+            if (scrutWasmType === binaryen.i64) return this.module.i64.eq(getScrut(), rhs);
+            return this.module.i32.eq(getScrut(), rhs);
+        };
+
+        const makeRange = (startExpr, endExpr, inclusive) => {
+            const s = this._autoCast(startExpr, scrutWasmType);
+            const e = this._autoCast(endExpr, scrutWasmType);
+            let lo, hi;
+            if (scrutWasmType === binaryen.f32) {
+                lo = this.module.f32.ge(getScrut(), s);
+                hi = inclusive ? this.module.f32.le(getScrut(), e) : this.module.f32.lt(getScrut(), e);
+            } else if (scrutWasmType === binaryen.f64) {
+                lo = this.module.f64.ge(getScrut(), s);
+                hi = inclusive ? this.module.f64.le(getScrut(), e) : this.module.f64.lt(getScrut(), e);
+            } else {
+                lo = this.module.i32.ge_s(getScrut(), s);
+                hi = inclusive ? this.module.i32.le_s(getScrut(), e) : this.module.i32.lt_s(getScrut(), e);
+            }
+            return this.module.i32.and(lo, hi);
+        };
+
+        const typesMatch = (actual, target) => {
+            if (!actual || !target) return false;
+            if (actual === target) return true;
+            // Walk single-inheritance chain
+            let cur = actual;
+            const seen = new Set();
+            while (cur && !seen.has(cur)) {
+                seen.add(cur);
+                if (cur === target) return true;
+                cur = this.unitParents.get(cur);
+            }
+            return false;
+        };
+
+        const armExprs = [this.module.local.set(scrutIdx, scrutExpr)];
+
+        for (const arm of node.arms || []) {
+            const pats = arm.patterns || [];
+            const typePat = pats.length === 1 && pats[0].kind === 'type' ? pats[0] : null;
+            const bindPat = pats.length === 1 && pats[0].kind === 'binding' && !pats[0].isConstRef ? pats[0] : null;
+            const wildPat = pats.length === 1 && pats[0].kind === 'wildcard';
+
+            let condExpr = null;
+            let bindSetup = null;
+            const prevLocal = new Map();
+            const prevVarType = new Map();
+
+            const registerBinding = (name, hType, wType) => {
+                if (this.currentLocals.has(name)) prevLocal.set(name, this.currentLocals.get(name));
+                const bIdx = this._addLocal(name, wType);
+                const key = this.currentUnitName && this.currentMethodName
+                    ? `${this.currentUnitName}.${this.currentMethodName}.${name}`
+                    : (this.currentUnitName ? `${this.currentUnitName}.${name}` : name);
+                if (this.varTypeMap.has(key)) prevVarType.set(key, this.varTypeMap.get(key));
+                this.varTypeMap.set(key, hType);
+                bindSetup = this.module.local.set(bIdx, this._autoCast(getScrut(), wType));
+            };
+
+            const restoreBindings = () => {
+                for (const [name, oldEntry] of prevLocal.entries()) {
+                    this.currentLocals.set(name, oldEntry);
+                }
+                for (const [key, oldType] of prevVarType.entries()) {
+                    this.varTypeMap.set(key, oldType);
+                }
+            };
+
+            if (typePat) {
+                const matched = typesMatch(scrutHorizonType, typePat.targetType);
+                if (!matched) continue; // Statically non-matching type arm
+                const targetWasm = this._horizonTypeToBinaryen(typePat.targetType);
+                registerBinding(typePat.name, typePat.targetType, targetWasm);
+                condExpr = this.module.i32.const(1);
+            } else if (wildPat) {
+                condExpr = this.module.i32.const(1);
+            } else if (bindPat) {
+                registerBinding(bindPat.name, scrutHorizonType, scrutWasmType);
+                condExpr = this.module.i32.const(1);
+            } else {
+                for (const p of pats) {
+                    let c = null;
+                    if (p.kind === 'wildcard') {
+                        c = this.module.i32.const(1);
+                    } else if (p.kind === 'literal') {
+                        const litExpr = this._compileExpression(p.value);
+                        if (litExpr) c = makeEq(litExpr);
+                    } else if (p.kind === 'binding') {
+                        const idExpr = this._compileIdentifier({ type: 'Identifier', name: p.name });
+                        if (idExpr) c = makeEq(idExpr);
+                    } else if (p.kind === 'range') {
+                        const sExpr = this._compileExpression(p.start);
+                        const eExpr = this._compileExpression(p.end);
+                        if (sExpr && eExpr) c = makeRange(sExpr, eExpr, p.inclusive);
+                    }
+                    if (c) condExpr = condExpr ? this.module.i32.or(condExpr, c) : c;
+                }
+            }
+
+            if (!condExpr) {
+                restoreBindings();
+                continue;
+            }
+
+            const bodyParts = [];
+            const stmts = arm.body || [];
+            for (let i = 0; i < stmts.length; i++) {
+                const st = stmts[i];
+                const isLast = (i === stmts.length - 1);
+                if (!isStmt && isLast && st.type === 'ExpressionStatement') {
+                    const valExpr = this._compileExpression(st.expression);
+                    if (valExpr) bodyParts.push(this.module.local.set(resIdx, this._autoCast(valExpr, resWasmType)));
+                } else {
+                    const sExpr = this._compileStatement(st);
+                    if (sExpr) bodyParts.push(sExpr);
+                }
+            }
+            bodyParts.push(this.module.br(doneLabel));
+
+            let execBlock = this.module.block(null, bodyParts, binaryen.none);
+            if (arm.guard) {
+                const gExpr = this._compileExpression(arm.guard);
+                if (gExpr) {
+                    execBlock = this.module.if(this._autoCast(gExpr, binaryen.i32), execBlock);
+                }
+            }
+            if (bindSetup) {
+                execBlock = this.module.block(null, [bindSetup, execBlock], binaryen.none);
+            }
+
+            armExprs.push(this.module.if(this._autoCast(condExpr, binaryen.i32), execBlock));
+            restoreBindings();
+        }
+
+        if (isStmt) {
+            return this.module.block(doneLabel, armExprs, binaryen.none);
+        }
+
+        const block = this.module.block(doneLabel, armExprs, binaryen.none);
+        return this.module.block(null, [block, this.module.local.get(resIdx, resWasmType)], resWasmType);
+    }
 
     _compileIf(node) {
         const condition = this._compileExpression(node.test);

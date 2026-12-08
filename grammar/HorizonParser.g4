@@ -43,6 +43,7 @@ statement
     | whileStmt                                             # StmtWhile
     | forStmt                                               # StmtFor
     | ifStmt                                                # StmtIf
+    | matchExpr                                             # StmtMatch
     | BREAK                                                 # StmtBreak
     | CONTINUE                                              # StmtContinue
     | pipeNode ((ARROW_LEFT | ARROW_RIGHT) pipeNode)+         # StmtConnection
@@ -57,6 +58,36 @@ pipeNode
 
 pipePort
     : IDENT (LBRACKET expression RBRACKET)?
+    ;
+
+matchExpr
+    : MATCH expression LBRACE nl* (matchArm (COMMA? nl+ | COMMA nl*))* matchArm? nl* RBRACE
+    ;
+
+matchArm
+    : matchPattern (IF guard=expression)? FAT_ARROW (LBRACE nl* (statement nl*)* RBRACE | armStmt=statement)
+    ;
+
+matchPattern
+    : matchAtom (PIPE matchAtom)*
+    ;
+
+matchAtom
+    : IDENT COLON type                                       # MatchTypePattern
+    | start=matchLit (RANGE_EXCL | RANGE_INCL) end=matchLit  # MatchRangePattern
+    | matchLit                                               # MatchLiteralPattern
+    | IDENT                                                  # MatchIdentPattern
+    ;
+
+matchLit
+    : MINUS? INTEGER_LIT
+    | MINUS? FLOAT_LIT
+    | HEX_LIT
+    | STRING_LIT
+    | CHAR_LIT
+    | TRUE
+    | FALSE
+    | NULL_LIT
     ;
 
 metaBlock
@@ -307,6 +338,7 @@ expression
     | VOID                                                                             # VoidLitExpr
     | CHAR_LIT                                                                         # CharLitExpr
     | NEW type LPAREN argumentList? RPAREN                                             # NewExpr
+    | matchExpr                                                                        # MatchExprNode
     | LPAREN parameterList? RPAREN (ARROW_RIGHT type)? LBRACE nl* (statement nl*)* RBRACE # LambdaExpression
     | LPAREN IDENT (COMMA IDENT)* RPAREN LBRACE nl* (statement nl*)* RBRACE            # UntypedLambdaExpression
     | qualifiedName                                                                    # QualifiedNameExpr

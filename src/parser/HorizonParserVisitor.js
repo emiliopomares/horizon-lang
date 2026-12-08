@@ -162,6 +162,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#StmtMatch.
+	visitStmtMatch(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#StmtBreak.
 	visitStmtBreak(ctx) {
 	  return this.visitChildren(ctx);
@@ -206,6 +212,54 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#pipePort.
 	visitPipePort(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#matchExpr.
+	visitMatchExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#matchArm.
+	visitMatchArm(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#matchPattern.
+	visitMatchPattern(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#MatchTypePattern.
+	visitMatchTypePattern(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#MatchRangePattern.
+	visitMatchRangePattern(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#MatchLiteralPattern.
+	visitMatchLiteralPattern(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#MatchIdentPattern.
+	visitMatchIdentPattern(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#matchLit.
+	visitMatchLit(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -626,6 +680,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#ListTypeMethodExpr.
 	visitListTypeMethodExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#MatchExprNode.
+	visitMatchExprNode(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
