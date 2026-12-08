@@ -38,6 +38,7 @@ export const WASM_IMPORTS = {
         grow_memory:    { params: ['i32'],     result: ['i32'], desc: 'Grow memory by N pages → new page count' },
         // Parallel for loop runner
         parallel_for:   { params: ['i32', 'i32', 'i32', 'i32'], result: null, desc: 'Parallel for loop (start, end, funcIdx, contextPtr)' },
+        parallel_for_async: { params: ['i32', 'i32', 'i32', 'i32'], result: ['i32'], desc: 'Async parallel for loop via Web Workers (returns taskId or 0 for sync fallback)' },
         // Throw a runtime/validation error with a UTF-8 message from linear memory
         throw_error:    { params: ['i32', 'i32'], result: null, desc: 'Throw error (msgPtr, msgLen)' },
         // String interpolation helpers (null-terminated UTF-8 pointers in linear memory)

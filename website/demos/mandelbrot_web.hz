@@ -1,14 +1,40 @@
-// Mandelbrot C64 (Web Edition) — Smooth 320x240 C64 Fractal Explorer in WASM
-// Controls: WASD / Arrows (or Gamepad L-Stick) to Pan | Q/E (or Triggers/R-Stick) to Zoom | Space to cycle MaxIter
+// Mandelbrot C64 (Web Edition) — 640x480 (4x res) 1 CPU vs ALL CPU (@parallel) vs @gpu (WebGPU WGSL)
+// Controls: WASD/Arrows (L-Stick) = Pan | E/Q (R-Stick) = Zoom | Space/Select = Render Mode | R/F (+/-) = MaxIter
 from Horizon.UI import Window, StackLayout, Label
-from Horizon.UI2D import FrameBufferCanvas, Palettes
-from Horizon.UI2D.Palettes import Palette, ColorRGB
+from Horizon.UI2D import FrameBufferCanvas
 from Horizon.System.IO import Console
-from Horizon.System import Async
+from Horizon.System import Async, Info
+from Horizon.System.Time import getTimestamp
+from Horizon.System.GPU import GPU
 from Horizon.System.Devices.Gamepad import Gamepad
 from Horizon.Input.Mapper import InputMapper
 
-mandelIter(cr: float64, ci: float64, limit: int32): int32 {
+// Authentic Commodore 64 (Pepto) 16-color palette as packed 0xFFRRGGBB
+@gpu
+c64Color(idx: int32): uint32 {
+    if (idx == 0)  { return 0xFF000000 } // Black
+    if (idx == 1)  { return 0xFFFFFFFF } // White
+    if (idx == 2)  { return 0xFF68372B } // Red
+    if (idx == 3)  { return 0xFF70A4B2 } // Cyan
+    if (idx == 4)  { return 0xFF6F3D86 } // Purple
+    if (idx == 5)  { return 0xFF588D43 } // Green
+    if (idx == 6)  { return 0xFF352879 } // Blue
+    if (idx == 7)  { return 0xFFB8C76F } // Yellow
+    if (idx == 8)  { return 0xFF6F4F25 } // Orange
+    if (idx == 9)  { return 0xFF433900 } // Brown
+    if (idx == 10) { return 0xFF9A6759 } // Light Red
+    if (idx == 11) { return 0xFF444444 } // Dark Grey
+    if (idx == 12) { return 0xFF6C6C6C } // Mid Grey
+    if (idx == 13) { return 0xFF9AD284 } // Light Green
+    if (idx == 14) { return 0xFF6C5EB5 } // Light Blue
+    return 0xFF959595                    // Light Grey
+}
+
+// Shared CPU + Web Worker + WebGPU (@gpu WGSL) Mandelbrot pixel kernel
+@gpu
+mandelPixel(x: int32, y: int32, halfW: float64, halfH: float64, cx0: float64, cy0: float64, step: float64, limit: int32): uint32 {
+    cr: float64 = cx0 + (1.0 * x - halfW) * step
+    ci: float64 = cy0 + (1.0 * y - halfH) * step
     zr: float64 = 0.0
     zi: float64 = 0.0
     iter: int32 = 0
@@ -18,24 +44,33 @@ mandelIter(cr: float64, ci: float64, limit: int32): int32 {
         zr = nr
         iter = iter + 1
     }
-    return iter
+    if (iter >= limit) {
+        return 0xFF000000
+    }
+    return c64Color((iter % 15) + 1)
 }
 
 unit MandelbrotWeb {
-    win: Window = new Window("Horizon Mandelbrot C64 (Web)")
+    win: Window = new Window("Horizon Mandelbrot C64 — 1 CPU vs ALL CPU vs @gpu")
     root: StackLayout = new StackLayout()
-    canvas: FrameBufferCanvas = new FrameBufferCanvas(320, 240)
-    hud: Label = new Label("Mandelbrot C64 Web — Click canvas to pan/zoom")
-    help: Label = new Label("WASD / Arrows: Pan  |  E/Q or Triggers: Zoom  |  Space: MaxIter")
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 480)
+    hud: Label = new Label("Mandelbrot C64 640x480 — Click canvas to focus")
+    help: Label = new Label("WASD/Arrows: Pan | E/Q: Zoom | Space/Select: Mode (1 CPU / ALL CPU / @gpu) | R/F: MaxIter")
     gp: Gamepad
     input: InputMapper
-    pal: Palette
-    black: ColorRGB
 
+    pixels: [uint32] = []
+    width: int32 = 640
+    height: int32 = 480
     centerX: float64 = -0.5
     centerY: float64 = 0.0
     scale: float64 = 3.2
-    maxIter: int32 = 64
+    maxIter: int32 = 128
+    renderMode: int32 = 0 // 0 = 1 CPU, 1 = ALL CPU (@parallel), 2 = @gpu (WebGPU WGSL)
+    numCores: int32 = 4
+    hasGpu: bool = false
+    lastFrameTs: float64 = 0.0
+    smoothFps: float64 = 60.0
 
     constructor() {
         this.gp = new Gamepad(0)
@@ -45,17 +80,29 @@ unit MandelbrotWeb {
         this.input.bindAxis("pan_y", "w", "s", "leftY")
         this.input.bindAxis("pan_y", "Up", "Down", "dpadY")
         this.input.bindAxis("zoom", "e", "q", "rightY")
-        this.input.bindAction("iter", "Space", "start")
+        this.input.bindAction("mode", "Space", "select")
+        this.input.bindAction("iter_up", "r", "rb")
+        this.input.bindKey("iter_up", "=")
+        this.input.bindKey("iter_up", "+")
+        this.input.bindAction("iter_down", "f", "lb")
+        this.input.bindKey("iter_down", "-")
 
-        this.pal = Palettes.c64()
-        this.black = this.pal[0]
+        this.numCores = Info.parallelWorkers()
+        this.hasGpu = GPU.isAvailable()
+
+        total: int32 = this.width * this.height
+        for i: int32 in 0..total {
+            this.pixels.append(0xFF000000)
+        }
+
         this.hud.setPosition(14, 18).setColor(251, 191, 36)
         this.help.setPosition(14, 574).setColor(186, 204, 235)
         this.root.add(this.canvas)
         this.root.add(this.hud)
         this.root.add(this.help)
         this.win.root = this.root
-        Console.log("Mandelbrot C64 (Web) ready — 320x240 real-time in WASM!")
+        this.lastFrameTs = getTimestamp()
+        Console.log($"Mandelbrot C64 640x480 ready — {this.numCores} CPU cores | WebGPU={this.hasGpu} | Press Space/Select to switch mode!")
     }
 
     loop {
@@ -69,41 +116,88 @@ unit MandelbrotWeb {
         this.centerY = this.centerY + py * panSpeed
         if (zy < -0.08 || zy > 0.08) {
             this.scale = this.scale * (1.0 + zy * 0.06)
-            if (this.scale < 0.00001) { this.scale = 0.00001 }
+            if (this.scale < 0.00002) { this.scale = 0.00002 }
             if (this.scale > 6.0) { this.scale = 6.0 }
         }
-        if (this.input.justPressed("iter")) {
+        if (this.input.justPressed("mode")) {
+            this.renderMode = (this.renderMode + 1) % 3
+        }
+        if (this.input.justPressed("iter_up")) {
             this.maxIter = this.maxIter * 2
-            if (this.maxIter > 256) { this.maxIter = 32 }
+            if (this.maxIter > 1024) { this.maxIter = 1024 }
+        }
+        if (this.input.justPressed("iter_down")) {
+            this.maxIter = this.maxIter / 2
+            if (this.maxIter < 32) { this.maxIter = 32 }
         }
 
-        w: int32 = 320
-        h: int32 = 240
-        step: float64 = this.scale / 320.0
-        halfW: float64 = 160.0
-        halfH: float64 = 120.0
+        w: int32 = this.width
+        h: int32 = this.height
+        step: float64 = this.scale / 640.0
+        halfW: float64 = 320.0
+        halfH: float64 = 240.0
         cx0: float64 = this.centerX
         cy0: float64 = this.centerY
         lim: int32 = this.maxIter
-        pal: Palette = this.pal
-        blk: ColorRGB = this.black
+        pixels: [uint32] = this.pixels
+        mode: int32 = this.renderMode
 
-        for y: int32 in 0..240 {
-            ci: float64 = cy0 + (y - halfH) * step
-            for x: int32 in 0..320 {
-                cr: float64 = cx0 + (x - halfW) * step
-                iter: int32 = mandelIter(cr, ci, lim)
-                if (iter >= lim) {
-                    this.canvas.setPixel(x, y, blk)
-                } else {
-                    this.canvas.setPixel(x, y, pal[(iter % 15) + 1])
+        t0: float64 = getTimestamp()
+
+        if (mode == 0) {
+            // Mode 0: 1 CPU core (single-threaded WASM)
+            for y: int32 in 0..h {
+                rowOff: int32 = y * w
+                for x: int32 in 0..w {
+                    pixels[rowOff + x] = mandelPixel(x, y, halfW, halfH, cx0, cy0, step, lim)
+                }
+            }
+        } else if (mode == 1) {
+            // Mode 1: ALL CPU cores (@parallel -> multi-core Web Workers)
+            @parallel for y: int32 in 0..h {
+                for x: int32 in 0..w {
+                    pixels[y * w + x] = mandelPixel(x, y, halfW, halfH, cx0, cy0, step, lim)
+                }
+            }
+        } else {
+            // Mode 2: @gpu (WebGPU WGSL Compute Shader)
+            @gpu for y: int32 in 0..h {
+                @gpu for x: int32 in 0..w {
+                    pixels[y * w + x] = mandelPixel(x, y, halfW, halfH, cx0, cy0, step, lim)
                 }
             }
         }
 
+        this.canvas.blitArgb(pixels, w, h)
+
+        t1: float64 = getTimestamp()
+        renderMs: int32 = t1 - t0
+        dtMs: float64 = t1 - this.lastFrameTs
+        this.lastFrameTs = t1
+        if (dtMs > 1.0) {
+            instFps: float64 = 1000.0 / dtMs
+            this.smoothFps = this.smoothFps * 0.8 + instFps * 0.2
+        }
+        fpsInt: int32 = this.smoothFps + 0.5
         zoomX: int32 = 3.2 / this.scale
-        this.hud.setText($"Mandelbrot C64 (Web)  |  maxIter={this.maxIter}  |  zoom={zoomX}x")
-        .= Async.delay(0.016)
+
+        modeTag: string = "1 CPU"
+        if (mode == 1) {
+            modeTag = $"ALL CPU ({this.numCores} cores)"
+        } else if (mode == 2) {
+            if (this.hasGpu) {
+                modeTag = "@gpu (WebGPU)"
+            } else {
+                modeTag = "@gpu (CPU fallback)"
+            }
+        }
+
+        this.hud.setText($"[{modeTag}] 640x480 | iter={this.maxIter} | zoom={zoomX}x | {renderMs}ms ({fpsInt} FPS)")
+
+        // @parallel and @gpu already suspend the coroutine until complete; only delay in 1-CPU mode
+        if (mode == 0) {
+            .= Async.delay(0.001)
+        }
     }
 }
 

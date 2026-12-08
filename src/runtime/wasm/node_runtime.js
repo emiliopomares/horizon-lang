@@ -143,6 +143,7 @@ export class NodeWasmRuntime {
                     // Memory growth handled by WASM runtime
                     return -1;
                 },
+                parallel_for_async: () => 0,
                 parallel_for: (start, end, funcIdx, contextPtr) => {
                     const funcName = `_parallel_loop_${funcIdx}`;
                     const numIterations = end - start;
@@ -1202,6 +1203,7 @@ if (!isMainThread) {
                     debug_i32: (val) => process.stderr.write(`[worker-debug] i32: ${val}\n`),
                     grow_memory: () => -1,
                     parallel_for: () => {},
+                    parallel_for_async: () => 0,
                     throw_error: (ptr, len) => {
                         const bytes = new Uint8Array(memory.buffer, ptr, len);
                         throw new Error(new TextDecoder().decode(bytes));

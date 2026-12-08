@@ -614,6 +614,11 @@ export class WasmRunner {
         // Compile first so we can introspect WebAssembly.Module.imports(mod)
         // and lazily provide ONLY the host namespaces this .hzc actually imports!
         const wasmModule = await WebAssembly.compile(this.wasmBytes);
+        this.wasmModule = wasmModule;
+        this._workerPool = null;
+        this._workerBlobUrl = null;
+        this._workerJobSeq = 1;
+        this._parallelLogged = new Set();
         const neededNamespaces = new Set(WebAssembly.Module.imports(wasmModule).map(i => i.module));
 
         // Custom Host Imports mirroring the C++ & Node runtime bindings
@@ -672,33 +677,227 @@ export class WasmRunner {
                     self.memory.grow(pages);
                     return 0;
                 },
+                parallel_for_async: (start, end, funcIdx, contextPtr) => {
+                    const funcName = `_parallel_loop_${funcIdx}`;
+                    const numIterations = end - start;
+                    if (numIterations < 16 || typeof Worker === 'undefined' || !self.wasmModule) {
+                        return 0;
+                    }
+
+                    const numCores = Math.max(2, Math.min((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4, 16));
+                    const workerCount = Math.min(numCores, numIterations);
+
+                    if (!self._workerPool) {
+                        const workerSrc = `
+                            let instance = null;
+                            let memory = null;
+                            let activeListId = -1;
+                            let baseIdx = -1;
+                            let maxIdx = -1;
+                            let outBuf = new Uint32Array(65536);
+                            let sparseIdx = null;
+                            let sparseVal = null;
+
+                            const resetOut = () => {
+                                activeListId = -1;
+                                baseIdx = -1;
+                                maxIdx = -1;
+                                sparseIdx = null;
+                                sparseVal = null;
+                            };
+
+                            const recordWrite = (listId, idx, val) => {
+                                if (activeListId === -1) {
+                                    activeListId = listId;
+                                    baseIdx = idx;
+                                    maxIdx = idx;
+                                    outBuf[0] = val >>> 0;
+                                    return;
+                                }
+                                if (listId === activeListId && sparseIdx === null) {
+                                    const rel = idx - baseIdx;
+                                    if (rel >= 0) {
+                                        if (rel >= outBuf.length) {
+                                            const next = new Uint32Array(Math.max(outBuf.length * 2, rel + 4096));
+                                            next.set(outBuf);
+                                            outBuf = next;
+                                        }
+                                        outBuf[rel] = val >>> 0;
+                                        if (idx > maxIdx) maxIdx = idx;
+                                        return;
+                                    }
+                                }
+                                if (sparseIdx === null) {
+                                    sparseIdx = [];
+                                    sparseVal = [];
+                                    if (activeListId !== -1 && maxIdx >= baseIdx) {
+                                        for (let i = 0; i <= maxIdx - baseIdx; i++) {
+                                            sparseIdx.push(baseIdx + i);
+                                            sparseVal.push(outBuf[i]);
+                                        }
+                                    }
+                                }
+                                sparseIdx.push(idx);
+                                sparseVal.push(val >>> 0);
+                            };
+
+                            const mathMap = {
+                                sqrt: Math.sqrt, sin: Math.sin, cos: Math.cos, tan: Math.tan,
+                                abs: Math.abs, floor: Math.floor, ceil: Math.ceil, round: Math.round,
+                                pow: Math.pow, exp: Math.exp, log: Math.log, atan2: Math.atan2,
+                                asin: Math.asin, acos: Math.acos, atan: Math.atan,
+                                min: Math.min, max: Math.max, fmod: (a, b) => a % b,
+                                random: Math.random, clamp: (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+                            };
+
+                            self.onmessage = async (ev) => {
+                                const msg = ev.data;
+                                if (msg.type === 'init') {
+                                    const imports = {};
+                                    for (const imp of WebAssembly.Module.imports(msg.wasmModule)) {
+                                        if (!imports[imp.module]) imports[imp.module] = {};
+                                        if (imp.module === 'horizon_math') {
+                                            imports[imp.module][imp.name] = mathMap[imp.name] || (() => 0);
+                                        } else if (imp.module === 'horizon_collections' && imp.name === 'list_set') {
+                                            imports[imp.module][imp.name] = recordWrite;
+                                        } else {
+                                            imports[imp.module][imp.name] = () => 0;
+                                        }
+                                    }
+                                    instance = await WebAssembly.instantiate(msg.wasmModule, imports);
+                                    memory = instance.exports.memory;
+                                    self.postMessage({ type: 'ready' });
+                                } else if (msg.type === 'run') {
+                                    const memBytes = new Uint8Array(msg.memBuf);
+                                    if (memory.buffer.byteLength < memBytes.byteLength) {
+                                        const pagesNeeded = Math.ceil((memBytes.byteLength - memory.buffer.byteLength) / 65536);
+                                        memory.grow(pagesNeeded);
+                                    }
+                                    new Uint8Array(memory.buffer).set(memBytes);
+                                    resetOut();
+                                    const fn = instance.exports[msg.funcName];
+                                    if (fn) {
+                                        for (let i = msg.start; i < msg.end; i++) {
+                                            fn(msg.contextPtr, i);
+                                        }
+                                    }
+                                    if (sparseIdx !== null) {
+                                        self.postMessage({ type: 'done', jobId: msg.jobId, listId: activeListId, sparseIdx, sparseVal });
+                                    } else if (activeListId !== -1 && maxIdx >= baseIdx) {
+                                        const count = maxIdx - baseIdx + 1;
+                                        const copy = outBuf.slice(0, count);
+                                        self.postMessage({ type: 'done', jobId: msg.jobId, listId: activeListId, baseIdx, count, data: copy.buffer }, [copy.buffer]);
+                                    } else {
+                                        self.postMessage({ type: 'done', jobId: msg.jobId, listId: -1 });
+                                    }
+                                }
+                            };
+                        `;
+                        const blob = new Blob([workerSrc], { type: 'application/javascript' });
+                        self._workerBlobUrl = URL.createObjectURL(blob);
+                        self._workerPool = [];
+                        for (let w = 0; w < numCores; w++) {
+                            const worker = new Worker(self._workerBlobUrl);
+                            const readyPromise = new Promise((resolve) => {
+                                const onReady = (ev) => {
+                                    if (ev.data && ev.data.type === 'ready') {
+                                        worker.removeEventListener('message', onReady);
+                                        resolve();
+                                    }
+                                };
+                                worker.addEventListener('message', onReady);
+                            });
+                            worker.postMessage({ type: 'init', wasmModule: self.wasmModule });
+                            self._workerPool.push({ worker, readyPromise });
+                        }
+                    }
+
+                    const taskId = self.nextTaskId++;
+                    const delayEntry = { endTime: Infinity, resolved: false };
+                    self.activeDelays.set(taskId, delayEntry);
+                    self.currentDelayTaskId = taskId;
+
+                    // Snapshot only the active linear memory region needed for contextPtr & heap
+                    const memLen = Math.min(self.memory.buffer.byteLength, Math.max(contextPtr + 2048, 65536));
+                    const memSnapshot = new Uint8Array(self.memory.buffer, 0, memLen).slice();
+                    const jobId = self._workerJobSeq++;
+
+                    const promises = [];
+                    for (let w = 0; w < workerCount; w++) {
+                        const s = start + Math.floor((w * numIterations) / workerCount);
+                        const e = start + Math.floor(((w + 1) * numIterations) / workerCount);
+                        if (s >= e) continue;
+                        const slot = self._workerPool[w];
+                        const p = slot.readyPromise.then(() => new Promise((resolve) => {
+                            const onMsg = (ev) => {
+                                if (ev.data && ev.data.type === 'done' && ev.data.jobId === jobId) {
+                                    slot.worker.removeEventListener('message', onMsg);
+                                    resolve(ev.data);
+                                }
+                            };
+                            slot.worker.addEventListener('message', onMsg);
+                            const sliceCopy = memSnapshot.slice();
+                            slot.worker.postMessage({
+                                type: 'run',
+                                jobId,
+                                funcName,
+                                contextPtr,
+                                memBuf: sliceCopy.buffer,
+                                start: s,
+                                end: e
+                            }, [sliceCopy.buffer]);
+                        }));
+                        promises.push(p);
+                    }
+
+                    Promise.all(promises).then((results) => {
+                        for (const r of results) {
+                            if (r.listId === -1) continue;
+                            const outEntry = self.collections.get(r.listId);
+                            if (!outEntry || !outEntry.data) continue;
+                            if (r.data) {
+                                const slice = new Uint32Array(r.data);
+                                if (!(outEntry.data instanceof Uint32Array) && Array.isArray(outEntry.data)) {
+                                    // Convert JS array once to Uint32Array for instant blitARGB & memcpy
+                                    const typed = new Uint32Array(Math.max(outEntry.data.length, r.baseIdx + r.count));
+                                    for (let k = 0; k < outEntry.data.length; k++) typed[k] = outEntry.data[k] >>> 0;
+                                    outEntry.data = typed;
+                                }
+                                if (outEntry.data.length < r.baseIdx + r.count) {
+                                    const grown = new Uint32Array(r.baseIdx + r.count);
+                                    grown.set(outEntry.data);
+                                    outEntry.data = grown;
+                                }
+                                outEntry.data.set(slice, r.baseIdx);
+                            } else if (r.sparseIdx) {
+                                for (let k = 0; k < r.sparseIdx.length; k++) {
+                                    outEntry.data[r.sparseIdx[k]] = r.sparseVal[k];
+                                }
+                            }
+                        }
+                        delayEntry.resolved = true;
+                    }).catch(() => {
+                        delayEntry.resolved = true;
+                    });
+
+                    return taskId;
+                },
                 parallel_for: (start, end, funcIdx, contextPtr) => {
                     const funcName = `_parallel_loop_${funcIdx}`;
                     const numIterations = end - start;
                     if (numIterations <= 0) return;
-                    
+
                     const numCores = navigator.hardwareConcurrency || 4;
-                    self.playground.log(`\n[parallel-for] Splitting ${numIterations} iterations across ${numCores} available CPU cores...`, 'info');
-                    
+                    if (!self._parallelLogged.has(funcIdx)) {
+                        self._parallelLogged.add(funcIdx);
+                        self.playground.log(`[parallel-for] Running ${numIterations} iterations (${numCores} logical CPU cores)...`, 'info');
+                    }
+
                     const func = self.instance.exports[funcName];
                     if (func) {
-                        // Group iterations by core/thread slice for simulated parallel scheduling
-                        const chunks = Array.from({ length: numCores }, () => []);
                         for (let idx = start; idx < end; idx++) {
-                            const coreIdx = Math.floor(((idx - start) / numIterations) * numCores);
-                            chunks[coreIdx].push(idx);
+                            func(contextPtr, idx);
                         }
-                        
-                        // Execute cores sequentially on main thread but log their assignment
-                        for (let c = 0; c < numCores; c++) {
-                            if (chunks[c].length > 0) {
-                                self.playground.log(`  -> Core #${c} assigned range [${chunks[c][0]}..${chunks[c][chunks[c].length - 1]}]`, 'info');
-                                for (const idx of chunks[c]) {
-                                    func(contextPtr, idx);
-                                }
-                            }
-                        }
-                        self.playground.log(`[parallel-for] All ${numIterations} parallel tasks joined.`, 'info');
                     }
                 }
             },
@@ -2096,6 +2295,16 @@ export class WasmRunner {
     stop() {
         this.active = false;
         if (this._closeAudio) { this._closeAudio(); this._closeAudio = null; }
+        if (this._workerPool) {
+            for (const slot of this._workerPool) {
+                try { slot.worker.terminate(); } catch (_) {}
+            }
+            this._workerPool = null;
+        }
+        if (this._workerBlobUrl) {
+            try { URL.revokeObjectURL(this._workerBlobUrl); } catch (_) {}
+            this._workerBlobUrl = null;
+        }
         this.tasks = [];
         this.activeDelays.clear();
         if (this.watchdogTimer) {

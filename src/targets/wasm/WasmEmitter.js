@@ -3773,135 +3773,148 @@ export class WasmEmitter {
         ]);
     }
 
-    _compileFor(node) {
-        if (node.isParallelRequested || node.isParallel) {
-            const parallelLoopId = this._tempCounter++;
-            const captures = [];
-            let currentOffset = 0;
+    _emitParallelForSetup(node) {
+        const parallelLoopId = this._tempCounter++;
+        const captures = [];
+        let currentOffset = 0;
 
-            const loopVarName = node.init?.name || node.init?.target?.name || 'k';
+        const loopVarName = node.init?.name || node.init?.target?.name || 'k';
 
-            if (this.currentLocals) {
-                for (const [name, info] of this.currentLocals.entries()) {
-                    if (name === loopVarName) continue;
+        if (this.currentLocals) {
+            for (const [name, info] of this.currentLocals.entries()) {
+                if (name === loopVarName) continue;
 
-                    let size = 4;
-                    if (info.type === binaryen.i64 || info.type === binaryen.f64) {
-                        size = 8;
-                    }
-                    captures.push({
-                        name,
-                        type: info.type,
-                        offset: currentOffset,
-                        size
-                    });
-                    currentOffset += size;
+                let size = 4;
+                if (info.type === binaryen.i64 || info.type === binaryen.f64) {
+                    size = 8;
                 }
+                captures.push({
+                    name,
+                    type: info.type,
+                    offset: currentOffset,
+                    size
+                });
+                currentOffset += size;
             }
+        }
 
-            const contextSize = currentOffset;
-            const contextIdx = this._addLocal(`$parallel_ctx_${parallelLoopId}`, binaryen.i32);
+        const contextSize = currentOffset;
+        const contextIdx = this._addLocal(`$parallel_ctx_${parallelLoopId}`, binaryen.i32);
 
-            const instExprs = [];
+        const instExprs = [];
 
-            instExprs.push(
-                this.module.local.set(contextIdx, this.module.global.get('__hp', binaryen.i32))
-            );
-            instExprs.push(
-                this.module.global.set('__hp',
-                    this.module.i32.add(
-                        this.module.global.get('__hp', binaryen.i32),
-                        this.module.i32.const(contextSize > 0 ? contextSize : 4)
-                    )
+        instExprs.push(
+            this.module.local.set(contextIdx, this.module.global.get('__hp', binaryen.i32))
+        );
+        instExprs.push(
+            this.module.global.set('__hp',
+                this.module.i32.add(
+                    this.module.global.get('__hp', binaryen.i32),
+                    this.module.i32.const(contextSize > 0 ? contextSize : 4)
                 )
-            );
+            )
+        );
 
-            for (const c of captures) {
-                const parentLocalIdx = this._getLocal(c.name);
-                if (parentLocalIdx !== undefined) {
-                    instExprs.push(
-                        this._storeField(
-                            c.offset,
-                            c.size,
-                            this.module.local.get(contextIdx, binaryen.i32),
-                            this.module.local.get(parentLocalIdx, c.type)
-                        )
-                    );
-                }
-            }
-
-            const savedLocals = this.currentLocals;
-            const savedLocalsList = this.localsList;
-            const savedLocalCounter = this.localCounter;
-
-            this.currentLocals = new Map();
-            this.localsList = [binaryen.i32, binaryen.i32];
-            this.localCounter = 2;
-
-            const captureLocals = new Map();
-            for (const c of captures) {
-                const helperLocalIdx = this._addLocal(c.name, c.type);
-                captureLocals.set(c.name, helperLocalIdx);
-            }
-
-            const loadExprs = [];
-            for (const c of captures) {
-                const helperLocalIdx = captureLocals.get(c.name);
-                let typeStr = 'i32';
-                if (c.type === binaryen.f32) typeStr = 'f32';
-                else if (c.type === binaryen.f64) typeStr = 'f64';
-                else if (c.type === binaryen.i64) typeStr = 'i64';
-
-                loadExprs.push(
-                    this.module.local.set(helperLocalIdx,
-                        this._loadField(
-                            c.offset,
-                            c.size,
-                            this.module.local.get(0, binaryen.i32),
-                            typeStr
-                        )
+        for (const c of captures) {
+            const parentLocalIdx = this._getLocal(c.name);
+            if (parentLocalIdx !== undefined) {
+                instExprs.push(
+                    this._storeField(
+                        c.offset,
+                        c.size,
+                        this.module.local.get(contextIdx, binaryen.i32),
+                        this.module.local.get(parentLocalIdx, c.type)
                     )
                 );
             }
+        }
 
-            this.currentLocals.set(loopVarName, { idx: 1, type: binaryen.i32 });
+        const savedLocals = this.currentLocals;
+        const savedLocalsList = this.localsList;
+        const savedLocalCounter = this.localCounter;
 
-            const loopBodyExprs = [];
-            for (const s of (node.body || [])) {
-                const e = this._compileStatement(s);
-                if (e) loopBodyExprs.push(e);
-            }
+        this.currentLocals = new Map();
+        this.localsList = [binaryen.i32, binaryen.i32];
+        this.localCounter = 2;
 
-            const helperBody = this.module.block(null, [
-                ...loadExprs,
-                ...loopBodyExprs
-            ]);
+        const captureLocals = new Map();
+        for (const c of captures) {
+            const helperLocalIdx = this._addLocal(c.name, c.type);
+            captureLocals.set(c.name, helperLocalIdx);
+        }
 
-            const funcName = `_parallel_loop_${parallelLoopId}`;
-            this.module.addFunction(
-                funcName,
-                binaryen.createType([binaryen.i32, binaryen.i32]),
-                binaryen.none,
-                this.localsList.slice(2),
-                helperBody
+        const loadExprs = [];
+        for (const c of captures) {
+            const helperLocalIdx = captureLocals.get(c.name);
+            let typeStr = 'i32';
+            if (c.type === binaryen.f32) typeStr = 'f32';
+            else if (c.type === binaryen.f64) typeStr = 'f64';
+            else if (c.type === binaryen.i64) typeStr = 'i64';
+
+            loadExprs.push(
+                this.module.local.set(helperLocalIdx,
+                    this._loadField(
+                        c.offset,
+                        c.size,
+                        this.module.local.get(0, binaryen.i32),
+                        typeStr
+                    )
+                )
             );
-            this.module.addFunctionExport(funcName, funcName);
+        }
 
-            this.currentLocals = savedLocals;
-            this.localsList = savedLocalsList;
-            this.localCounter = savedLocalCounter;
+        this.currentLocals.set(loopVarName, { idx: 1, type: binaryen.i32 });
+        const varTypeKey = this.currentUnitName && this.currentMethodName
+            ? `${this.currentUnitName}.${this.currentMethodName}.${loopVarName}`
+            : (this.currentUnitName ? `${this.currentUnitName}.${loopVarName}` : loopVarName);
+        const savedVarType = this.varTypeMap.get(varTypeKey);
+        this.varTypeMap.set(varTypeKey, 'int32');
 
-            const startExpr = node.init
-                ? this._compileExpression(node.init.value || node.init.target?.value || node.init)
-                : this.module.i32.const(0);
+        const loopBodyExprs = [];
+        for (const s of (node.body || [])) {
+            const e = this._compileStatement(s);
+            if (e) loopBodyExprs.push(e);
+        }
 
-            let endExpr = node.test
-                ? this._compileExpression(node.test.right || node.test)
-                : this.module.i32.const(1);
-            if (node.test && node.test.operator === '<=') {
-                endExpr = this.module.i32.add(endExpr, this.module.i32.const(1));
-            }
+        if (savedVarType !== undefined) this.varTypeMap.set(varTypeKey, savedVarType);
+        else this.varTypeMap.delete(varTypeKey);
 
+        const helperBody = this.module.block(null, [
+            ...loadExprs,
+            ...loopBodyExprs
+        ]);
+
+        const funcName = `_parallel_loop_${parallelLoopId}`;
+        this.module.addFunction(
+            funcName,
+            binaryen.createType([binaryen.i32, binaryen.i32]),
+            binaryen.none,
+            this.localsList.slice(2),
+            helperBody
+        );
+        this.module.addFunctionExport(funcName, funcName);
+
+        this.currentLocals = savedLocals;
+        this.localsList = savedLocalsList;
+        this.localCounter = savedLocalCounter;
+
+        const startExpr = node.init
+            ? this._autoCast(this._compileExpression(node.init.value || node.init.target?.value || node.init), binaryen.i32)
+            : this.module.i32.const(0);
+
+        let endExpr = node.test
+            ? this._autoCast(this._compileExpression(node.test.right || node.test), binaryen.i32)
+            : this.module.i32.const(1);
+        if (node.test && node.test.operator === '<=') {
+            endExpr = this.module.i32.add(endExpr, this.module.i32.const(1));
+        }
+
+        return { parallelLoopId, contextIdx, startExpr, endExpr, instExprs };
+    }
+
+    _compileFor(node) {
+        if (node.isParallelRequested || node.isParallel) {
+            const { parallelLoopId, contextIdx, startExpr, endExpr, instExprs } = this._emitParallelForSetup(node);
             instExprs.push(
                 this.module.call('horizon_rt.parallel_for', [
                     startExpr,
@@ -3910,7 +3923,6 @@ export class WasmEmitter {
                     this.module.local.get(contextIdx, binaryen.i32)
                 ], binaryen.none)
             );
-
             return this.module.block(null, instExprs);
         }
 
@@ -4746,6 +4758,53 @@ export class WasmEmitter {
                     const expr = this._compileForRange(stmt);
                     if (expr !== null) this.activeSegmentExprs.push(expr);
                 }
+
+            } else if (stmt.type === 'ForRangeStatement' && (stmt.isParallelRequested || stmt.isParallel)) {
+                const { parallelLoopId, contextIdx, startExpr, endExpr, instExprs } = this._emitParallelForSetup({
+                    isParallel: true,
+                    init: { name: stmt.id, value: stmt.start },
+                    test: { operator: stmt.inclusive ? '<=' : '<', right: stmt.end },
+                    body: stmt.body
+                });
+                const startLocal = this._addLocal(`$pfor_s_${parallelLoopId}`, binaryen.i32);
+                const endLocal = this._addLocal(`$pfor_e_${parallelLoopId}`, binaryen.i32);
+                const taskLocal = this._addLocal(`$pfor_t_${parallelLoopId}`, binaryen.i32);
+                const nextPc = ++this.pcCounter;
+
+                for (const e of instExprs) this.activeSegmentExprs.push(e);
+                this.activeSegmentExprs.push(this.module.local.set(startLocal, startExpr));
+                this.activeSegmentExprs.push(this.module.local.set(endLocal, endExpr));
+                this.activeSegmentExprs.push(
+                    this.module.local.set(taskLocal, this.module.call('horizon_rt.parallel_for_async', [
+                        this.module.local.get(startLocal, binaryen.i32),
+                        this.module.local.get(endLocal, binaryen.i32),
+                        this.module.i32.const(parallelLoopId),
+                        this.module.local.get(contextIdx, binaryen.i32)
+                    ], binaryen.i32))
+                );
+                this.activeSegmentExprs.push(
+                    this.module.if(
+                        this.module.i32.ne(this.module.local.get(taskLocal, binaryen.i32), this.module.i32.const(0)),
+                        this.module.return(this.module.i32.const(nextPc)),
+                        this.module.block(null, [
+                            this.module.call('horizon_rt.parallel_for', [
+                                this.module.local.get(startLocal, binaryen.i32),
+                                this.module.local.get(endLocal, binaryen.i32),
+                                this.module.i32.const(parallelLoopId),
+                                this.module.local.get(contextIdx, binaryen.i32)
+                            ], binaryen.none),
+                            this.module.local.set(pcIdx, this.module.i32.const(nextPc)),
+                            this.module.br('machine_loop')
+                        ], binaryen.none)
+                    )
+                );
+
+                this.segments.push({
+                    startPc: this.activeSegmentStartPc,
+                    exprs: [...this.activeSegmentExprs]
+                });
+                this.activeSegmentExprs = [];
+                this.activeSegmentStartPc = nextPc;
 
             } else if (stmt.type === 'NamedBlockDeclaration') {
                 console.warn(`[WasmEmitter] Nested NamedBlockDeclaration inside behavior: ${stmt.name}`);
