@@ -125,7 +125,7 @@ unit MandelbrotWeb {
         }
         if (this.input.justPressed("iter_up")) {
             this.maxIter = this.maxIter * 2
-            if (this.maxIter > 1024) { this.maxIter = 1024 }
+            if (this.maxIter > 8192) { this.maxIter = 8192 }
         }
         if (this.input.justPressed("iter_down")) {
             this.maxIter = this.maxIter / 2
