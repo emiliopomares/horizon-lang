@@ -210,7 +210,7 @@ const CURATED_REPO_EXAMPLES = [
     { id: 'web:yoi_synth',       label: 'YOI! Dubstep Synth (Web Audio API + Oscilloscope)', file: 'website/demos/yoi_web.hz' },
     { id: 'web:mandelbrot',      label: 'Mandelbrot C64 (Web 320x240 Explorer)', file: 'website/demos/mandelbrot_web.hz' },
     { id: 'web:gamepad',         label: 'Gamepad Tester & Visualizer (Browser Gamepad API)', file: 'website/demos/gamepad_web.hz' },
-    { id: 'web:piping_circuit',  label: 'Dataflow Piping Circuit (-> Reactive Gates)', file: 'website/demos/piping_web.hz' },
+    { id: 'web:piping_circuit',  label: 'Piping Circuit & Light Bulbs (-> Switch, FanOut & AND)', file: 'website/demos/piping_web.hz' },
 ];
 
 const MIME_TYPES = {

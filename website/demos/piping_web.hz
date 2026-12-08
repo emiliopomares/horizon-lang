@@ -1,19 +1,64 @@
-// Interactive Dataflow Piping Circuit (Web Edition)
-// Toggle Inputs A / B / C with keys 1, 2, 3 (or Gamepad A / B / X) to watch live -> signal propagation!
+// Horizon Piping Circuit Demo — Switch, FanOut, AND Gate & 4 Light Bulbs (Web Edition)
+// Hold SPACE (or Gamepad A) = Emit | Hold B (or Gamepad B) = AND In2 | Left/Right (or L1/R1) = Switch
 from Horizon.UI import Window, StackLayout, Label
 from Horizon.UI2D import FrameBufferCanvas
-from Horizon.System.IO import Console
 from Horizon.System import Async
+from Horizon.System.IO import Console
 from Horizon.System.Devices.Gamepad import Gamepad
-from Horizon.Input.Mapper import InputMapper
 
-unit SwitchNode {
+// ── Reactive Piping Graph Units ─────────────────────────────────────────────
+
+unit BoolEmitter {
     output: outlet bool
-    isOn: bool = false
+    value: bool = false
 
-    toggle() {
-        this.isOn = !this.isOn
-        this.output = this.isOn
+    set(v: bool) {
+        if (v != this.value) {
+            this.value = v
+            this.output = v
+        }
+    }
+
+    forceEmit(v: bool) {
+        this.value = v
+        this.output = v
+    }
+}
+
+unit SwitchOut3 {
+    input: inlet bool
+    out0: outlet bool
+    out1: outlet bool
+    out2: outlet bool
+    channel: int32 = 0
+
+    constructor() {
+        this.input.onUpdate = (v: bool) {
+            if (this.channel == 0) {
+                this.out0 = v
+            } else if (this.channel == 1) {
+                this.out1 = v
+            } else {
+                this.out2 = v
+            }
+        }
+    }
+
+    setChannel(ch: int32) {
+        this.channel = ch
+    }
+}
+
+unit FanOut2 {
+    input: inlet bool
+    out0: outlet bool
+    out1: outlet bool
+
+    constructor() {
+        this.input.onUpdate = (v: bool) {
+            this.out0 = v
+            this.out1 = v
+        }
     }
 }
 
@@ -23,45 +68,24 @@ unit AndGate {
     output: outlet bool
     a: bool = false
     b: bool = false
-    val: bool = false
 
     constructor() {
         this.inA.onUpdate = (v: bool) {
             this.a = v
-            this.val = this.a && this.b
-            this.output = this.val
+            this.output = this.a && this.b
         }
         this.inB.onUpdate = (v: bool) {
             this.b = v
-            this.val = this.a && this.b
-            this.output = this.val
+            this.output = this.a && this.b
         }
+    }
+
+    value(): bool {
+        return this.a && this.b
     }
 }
 
-unit XorGate {
-    inA: inlet bool
-    inB: inlet bool
-    output: outlet bool
-    a: bool = false
-    b: bool = false
-    val: bool = false
-
-    constructor() {
-        this.inA.onUpdate = (v: bool) {
-            this.a = v
-            this.val = (this.a && !this.b) || (!this.a && this.b)
-            this.output = this.val
-        }
-        this.inB.onUpdate = (v: bool) {
-            this.b = v
-            this.val = (this.a && !this.b) || (!this.a && this.b)
-            this.output = this.val
-        }
-    }
-}
-
-unit LedLamp {
+unit LightBulb {
     input: inlet bool
     lit: bool = false
 
@@ -72,85 +96,262 @@ unit LedLamp {
     }
 }
 
-unit PipingWebDemo {
-    win: Window = new Window("Horizon Dataflow Piping Circuit (Web)")
-    root: StackLayout = new StackLayout()
-    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 600)
-    hud: Label = new Label("Dataflow Piping Circuit (->)  |  Press 1 / 2 / 3 (or Gamepad A/B/X) to toggle switches")
-    gp: Gamepad
-    input: InputMapper
+// ── Interactive Circuit Demo ────────────────────────────────────────────────
 
-    swA: SwitchNode = new SwitchNode()
-    swB: SwitchNode = new SwitchNode()
-    swC: SwitchNode = new SwitchNode()
-    gateAnd: AndGate = new AndGate()
-    gateXor: XorGate = new XorGate()
-    lamp: LedLamp = new LedLamp()
+unit PipingCircuitDemo {
+    win: Window = new Window("Horizon Piping Circuit Demo — Switch, FanOut & AND Gate")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 520)
+    headerLabel: Label = new Label("PIPING CIRCUIT  |  Switch Ch: 0 (TOP -> Bulb1)")
+    footerLabel: Label = new Label("Hold SPACE (or Gamepad A) = Emit  |  Hold B = AND In2  |  Left/Right (or L1/R1) = Switch")
+    gp: Gamepad
+
+    // Real Horizon Piping units wired together with `->` and `: exitPort`:
+    btnA: BoolEmitter
+    btnB: BoolEmitter
+    sw: SwitchOut3
+    dup1: FanOut2
+    dup2: FanOut2
+    andGate: AndGate
+    bulb1: LightBulb    // Top bulb (shared by Channel 0 & Channel 1 top branch)
+    bulb2: LightBulb    // Mid-upper bulb (Channel 1 -> dup1 -> dup2 top)
+    bulb3: LightBulb    // Mid-lower bulb (Channel 1 -> dup1 -> dup2 bottom)
+    bulb4: LightBulb    // Bottom bulb (Channel 2 -> AND Gate)
+
+    // Switch edge detection
+    channel: int32 = 0
+    prevLeft: bool = false
+    prevRight: bool = false
 
     constructor() {
         this.gp = new Gamepad(0)
-        this.input = new InputMapper(this.win, this.gp)
-        this.input.bindAction("swA", "1", "south")
-        this.input.bindAction("swB", "2", "east")
-        this.input.bindAction("swC", "3", "west")
+        this.gp.setDeadzone(0.10)
 
-        // Declarative reactive piping: (A AND B) XOR C -> Lamp
-        // Chained train through multi-input gates (`-> gate.inA -> ...`) + secondary branches!
-        this.swA -> this.gateAnd.inA -> this.gateXor.inA -> this.lamp
-        this.swB -> this.gateAnd.inB
-        this.swC -> this.gateXor.inB
+        // Instantiate piping circuit nodes
+        this.btnA = new BoolEmitter()
+        this.btnB = new BoolEmitter()
+        this.sw = new SwitchOut3()
+        this.dup1 = new FanOut2()
+        this.dup2 = new FanOut2()
+        this.andGate = new AndGate()
+        this.bulb1 = new LightBulb()
+        this.bulb2 = new LightBulb()
+        this.bulb3 = new LightBulb()
+        this.bulb4 = new LightBulb()
 
-        this.hud.setPosition(18, 18).setColor(226, 232, 240)
+        // ── Declarative Circuit Wiring (-> & : exitPort) ────────────────────
+        // Left Emitter (Button A) -> 3-channel Switch
+        this.btnA -> this.sw
+
+        // Channel 0 (top): Switch:out0 -> Bulb 1 directly
+        this.sw.out0 -> this.bulb1
+
+        // Channel 1 (middle): Switch:out1 -> Dup1:out0 -> Bulb 1, Dup1:out1 -> Dup2:out0 -> Bulb 2, Dup2:out1 -> Bulb 3
+        this.sw.out1 -> this.dup1 : out0 -> this.bulb1
+        this.dup1.out1 -> this.dup2 : out0 -> this.bulb2
+        this.dup2.out1 -> this.bulb3
+
+        // Channel 2 (bottom): Switch:out2 -> AND(inA) -> Bulb 4, Button B -> AND(inB)
+        this.sw.out2 -> this.andGate.inA -> this.bulb4
+        this.btnB -> this.andGate.inB
+
+        this.sw.setChannel(0)
+
+        this.headerLabel.setPosition(18, 22).setColor(56, 189, 248)
+        this.footerLabel.setPosition(18, 496).setColor(186, 204, 235)
+
         this.root.add(this.canvas)
-        this.root.add(this.hud)
+        this.root.add(this.headerLabel)
+        this.root.add(this.footerLabel)
         this.win.root = this.root
-        Console.log("Piping Circuit ready! Click canvas and press 1, 2, or 3 to toggle inputs A, B, C.")
+
+        Console.log("Piping Circuit Demo ready! Hold SPACE=Emit, B=AND In2, Left/Right=Switch channel.")
+    }
+
+    pollControls() {
+        trigLeft: bool = this.gp.l1() || this.gp.l2() || this.win.isKeyDown("Left") || this.win.isKeyDown("a")
+        trigRight: bool = this.gp.r1() || this.gp.r2() || this.win.isKeyDown("Right") || this.win.isKeyDown("d")
+
+        newCh: int32 = this.channel
+        if (trigLeft && !this.prevLeft) {
+            newCh = newCh - 1
+            if (newCh < 0) { newCh = 2 }
+        }
+        if (trigRight && !this.prevRight) {
+            newCh = newCh + 1
+            if (newCh > 2) { newCh = 0 }
+        }
+        this.prevLeft = trigLeft
+        this.prevRight = trigRight
+
+        aDown: bool = this.gp.buttonSouth() || this.win.isKeyDown("Space")
+        bDown: bool = this.gp.buttonEast() || this.win.isKeyDown("b")
+
+        // When switching channels, cleanly turn off previous channel before switching
+        if (newCh != this.channel) {
+            this.btnA.forceEmit(false)
+            this.channel = newCh
+            this.sw.setChannel(this.channel)
+            this.btnA.forceEmit(aDown)
+        } else {
+            this.btnA.set(aDown)
+        }
+
+        this.btnB.set(bDown)
     }
 
     drawWire(x1: float32, y1: float32, x2: float32, y2: float32, active: bool) {
-        if (active) {
-            this.canvas.drawLine(x1, y1, x2, y2, "#38bdf8", 4.0)
-        } else {
-            this.canvas.drawLine(x1, y1, x2, y2, "#334155", 2.0)
-        }
+        col: string = "#334155"
+        if (active) { col = "#22d3ee" }
+        this.canvas.drawLine(x1, y1, x2, y2, col, 2.5)
     }
 
-    drawNode(x: float32, y: float32, active: bool) {
-        if (active) {
-            this.canvas.drawCircle(x, y, 26.0, "#10b981", true)
+    drawBulb(cx: float32, cy: float32, lit: bool) {
+        if (lit) {
+            // Warm glowing halo
+            this.canvas.drawCircle(cx, cy, 32.0, "#713f12", true)
+            this.canvas.drawCircle(cx, cy, 24.0, "#eab308", true)
+            this.canvas.drawCircle(cx, cy, 16.0, "#fef08a", true)
+            this.canvas.drawCircle(cx, cy, 24.0, "#fef9c3", false)
         } else {
-            this.canvas.drawCircle(x, y, 26.0, "#1e293b", true)
+            this.canvas.drawCircle(cx, cy, 24.0, "#1e293b", true)
+            this.canvas.drawCircle(cx, cy, 24.0, "#475569", false)
         }
-        this.canvas.drawCircle(x, y, 26.0, "#94a3b8", false)
+        // Bulb socket base
+        this.canvas.drawRect(cx - 10.0, cy + 22.0, 20.0, 10.0, "#475569", true)
+    }
+
+    drawFrame() {
+        this.canvas.beginFrame()
+        this.canvas.clear("#0a0f1d")
+
+        aOn: bool = this.btnA.value
+        bOn: bool = this.btnB.value
+        ch0On: bool = aOn && (this.channel == 0)
+        ch1On: bool = aOn && (this.channel == 1)
+        ch2On: bool = aOn && (this.channel == 2)
+        andOn: bool = this.andGate.value()
+
+        // ── Wires (light up cyan when carrying `true`!) ─────────────────────
+        // BTN A -> Switch
+        this.drawWire(110.0, 210.0, 180.0, 210.0, aOn)
+
+        // Channel 0 (top): Switch:out0 -> Bulb 1
+        this.drawWire(285.0, 165.0, 320.0, 95.0, ch0On)
+        this.drawWire(320.0, 95.0, 680.0, 95.0, ch0On)
+
+        // Channel 1 (mid): Switch:out1 -> Dup1
+        this.drawWire(285.0, 210.0, 355.0, 210.0, ch1On)
+        // Dup1:out0 -> Bulb 1 (same bulb!)
+        this.drawWire(435.0, 195.0, 480.0, 115.0, ch1On)
+        this.drawWire(480.0, 115.0, 680.0, 115.0, ch1On)
+        // Dup1:out1 -> Dup2
+        this.drawWire(435.0, 225.0, 505.0, 255.0, ch1On)
+        // Dup2:out0 -> Bulb 2
+        this.drawWire(585.0, 240.0, 680.0, 205.0, ch1On)
+        // Dup2:out1 -> Bulb 3
+        this.drawWire(585.0, 270.0, 680.0, 305.0, ch1On)
+
+        // Channel 2 (bottom): Switch:out2 -> AND(inA)
+        this.drawWire(285.0, 255.0, 330.0, 385.0, ch2On)
+        this.drawWire(330.0, 385.0, 465.0, 385.0, ch2On)
+        // BTN B -> AND(inB)
+        this.drawWire(110.0, 425.0, 465.0, 425.0, bOn)
+        // AND -> Bulb 4
+        this.drawWire(555.0, 405.0, 680.0, 405.0, andOn)
+
+        // ── Left Emitters: BTN A & BTN B ────────────────────────────────────
+        aFill: string = "#1e293b"
+        if (aOn) { aFill = "#16a34a" }
+        this.canvas.drawRect(30.0, 180.0, 80.0, 60.0, aFill, true)
+        this.canvas.drawRect(30.0, 180.0, 80.0, 60.0, "#94a3b8", false)
+        this.canvas.drawCircle(70.0, 210.0, 14.0, "#22c55e", false)
+
+        bFill: string = "#1e293b"
+        if (bOn) { bFill = "#dc2626" }
+        this.canvas.drawRect(30.0, 395.0, 80.0, 60.0, bFill, true)
+        this.canvas.drawRect(30.0, 395.0, 80.0, 60.0, "#94a3b8", false)
+        this.canvas.drawCircle(70.0, 425.0, 14.0, "#ef4444", false)
+
+        // ── 3-Channel Switch Box (with moving selector arm!) ────────────────
+        this.canvas.drawRect(180.0, 140.0, 105.0, 140.0, "#172033", true)
+        this.canvas.drawRect(180.0, 140.0, 105.0, 140.0, "#38bdf8", false)
+
+        // Input terminal
+        this.canvas.drawCircle(192.0, 210.0, 6.0, "#38bdf8", true)
+        // 3 Output terminals
+        t0Col: string = "#475569"
+        t1Col: string = "#475569"
+        t2Col: string = "#475569"
+        targetY: float32 = 165.0
+        if (this.channel == 0) {
+            t0Col = "#38bdf8"
+            targetY = 165.0
+        } else if (this.channel == 1) {
+            t1Col = "#38bdf8"
+            targetY = 210.0
+        } else {
+            t2Col = "#38bdf8"
+            targetY = 255.0
+        }
+        this.canvas.drawCircle(272.0, 165.0, 6.0, t0Col, true)
+        this.canvas.drawCircle(272.0, 210.0, 6.0, t1Col, true)
+        this.canvas.drawCircle(272.0, 255.0, 6.0, t2Col, true)
+        // Moving mechanical switch arm
+        armCol: string = "#38bdf8"
+        if (aOn) { armCol = "#22d3ee" }
+        this.canvas.drawLine(192.0, 210.0, 272.0, targetY, armCol, 3.0)
+
+        // ── Duplicator 1 (FanOut) ───────────────────────────────────────────
+        d1Col: string = "#1e293b"
+        if (ch1On) { d1Col = "#0e7490" }
+        this.canvas.drawRect(355.0, 178.0, 80.0, 64.0, d1Col, true)
+        this.canvas.drawRect(355.0, 178.0, 80.0, 64.0, "#a855f7", false)
+        this.canvas.drawLine(368.0, 210.0, 422.0, 195.0, "#e2e8f0", 2.0)
+        this.canvas.drawLine(368.0, 210.0, 422.0, 225.0, "#e2e8f0", 2.0)
+
+        // ── Duplicator 2 (FanOut) ───────────────────────────────────────────
+        d2Col: string = "#1e293b"
+        if (ch1On) { d2Col = "#0e7490" }
+        this.canvas.drawRect(505.0, 223.0, 80.0, 64.0, d2Col, true)
+        this.canvas.drawRect(505.0, 223.0, 80.0, 64.0, "#a855f7", false)
+        this.canvas.drawLine(518.0, 255.0, 572.0, 240.0, "#e2e8f0", 2.0)
+        this.canvas.drawLine(518.0, 255.0, 572.0, 270.0, "#e2e8f0", 2.0)
+
+        // ── 2-Input AND Gate Conduit ────────────────────────────────────────
+        andFill: string = "#1e293b"
+        if (andOn) { andFill = "#15803d" }
+        this.canvas.drawRect(465.0, 368.0, 90.0, 74.0, andFill, true)
+        this.canvas.drawRect(465.0, 368.0, 90.0, 74.0, "#f59e0b", false)
+        andInACol: string = "#475569"
+        if (ch2On) { andInACol = "#22d3ee" }
+        andInBCol: string = "#475569"
+        if (bOn) { andInBCol = "#22d3ee" }
+        andOutCol: string = "#475569"
+        if (andOn) { andOutCol = "#22c55e" }
+        this.canvas.drawCircle(475.0, 385.0, 5.0, andInACol, true)
+        this.canvas.drawCircle(475.0, 425.0, 5.0, andInBCol, true)
+        this.canvas.drawCircle(545.0, 405.0, 5.0, andOutCol, true)
+
+        // ── 4 Consumer Light Bulbs ──────────────────────────────────────────
+        this.drawBulb(704.0, 105.0, this.bulb1.lit)
+        this.drawBulb(704.0, 205.0, this.bulb2.lit)
+        this.drawBulb(704.0, 305.0, this.bulb3.lit)
+        this.drawBulb(704.0, 405.0, this.bulb4.lit)
+
+        this.canvas.present()
+
+        chName: string = "0 (TOP -> Bulb1)"
+        if (this.channel == 1) { chName = "1 (MID -> Dup1 -> Bulb1 + Dup2 -> Bulb2,3)" }
+        else if (this.channel == 2) { chName = "2 (BOT -> AND(A, B) -> Bulb4)" }
+        this.headerLabel.setText($"PIPING CIRCUIT  |  Switch Ch: {chName}")
     }
 
     loop {
-        this.input.poll()
-        if (this.input.justPressed("swA")) { this.swA.toggle() }
-        if (this.input.justPressed("swB")) { this.swB.toggle() }
-        if (this.input.justPressed("swC")) { this.swC.toggle() }
-
-        this.canvas.clear("#090e1a")
-
-        // Wires
-        this.drawWire(150.0, 170.0, 360.0, 220.0, this.swA.isOn)
-        this.drawWire(150.0, 290.0, 360.0, 240.0, this.swB.isOn)
-        this.drawWire(360.0, 230.0, 540.0, 310.0, this.gateAnd.val)
-        this.drawWire(150.0, 420.0, 540.0, 330.0, this.swC.isOn)
-        this.drawWire(540.0, 320.0, 690.0, 320.0, this.lamp.lit)
-
-        // Switches A, B, C
-        this.drawNode(150.0, 170.0, this.swA.isOn)
-        this.drawNode(150.0, 290.0, this.swB.isOn)
-        this.drawNode(150.0, 420.0, this.swC.isOn)
-
-        // Gates AND, XOR & Output Lamp
-        this.drawNode(360.0, 230.0, this.gateAnd.val)
-        this.drawNode(540.0, 320.0, this.gateXor.val)
-        this.drawNode(690.0, 320.0, this.lamp.lit)
-
+        this.pollControls()
+        this.drawFrame()
         .= Async.delay(0.016)
     }
 }
 
-app: PipingWebDemo = new PipingWebDemo()
+app: PipingCircuitDemo = new PipingCircuitDemo()
