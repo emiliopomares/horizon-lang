@@ -104,6 +104,7 @@ unit PipingCircuitDemo {
     canvas: FrameBufferCanvas = new FrameBufferCanvas(800, 520)
     headerLabel: Label = new Label("PIPING CIRCUIT  |  Switch Ch: 0 (TOP -> Bulb1)")
     footerLabel: Label = new Label("Hold SPACE (or Gamepad A) = Emit  |  Hold B = AND In2  |  Left/Right (or L1/R1) = Switch")
+    andLabel: Label = new Label("&")
     gp: Gamepad
 
     // Real Horizon Piping units wired together with `->` and `: exitPort`:
@@ -159,10 +160,12 @@ unit PipingCircuitDemo {
 
         this.headerLabel.setPosition(18, 22).setColor(56, 189, 248)
         this.footerLabel.setPosition(18, 496).setColor(186, 204, 235)
+        this.andLabel.setPosition(504, 396).setColor(254, 243, 199)
 
         this.root.add(this.canvas)
         this.root.add(this.headerLabel)
         this.root.add(this.footerLabel)
+        this.root.add(this.andLabel)
         this.win.root = this.root
 
         Console.log("Piping Circuit Demo ready! Hold SPACE=Emit, B=AND In2, Left/Right=Switch channel.")
