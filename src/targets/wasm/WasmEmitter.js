@@ -3795,7 +3795,7 @@ export class WasmEmitter {
             const b = entry.node;
             const statePc = this.statePcs.get(entry.dotPath);
             const hasOnEnter = (b.onEnterHooks && b.onEnterHooks.length > 0);
-            const stateTickPc = hasOnEnter ? (this.pcCounter++) : statePc;
+            const stateTickPc = hasOnEnter ? (++this.pcCounter) : statePc;
 
             this.activeSegmentExprs = [];
             this.activeSegmentStartPc = statePc;
