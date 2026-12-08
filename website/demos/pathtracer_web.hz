@@ -440,9 +440,9 @@ unit PathTracerWeb {
             } else {
                 this.hudTop.setText($"PATH TRACER 3D  |  WASM-CPU Fallback  |  {this.w}x{this.h}  |  {this.spp} SPP")
             }
+        } else {
+            .= Async.delay(0.016)
         }
-
-        .= Async.delay(0.016)
     }
 }
 

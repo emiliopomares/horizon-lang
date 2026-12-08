@@ -1945,42 +1945,49 @@ export class WasmRunner {
                         // Free transient uniform list immediately
                         self.collections.delete(uListId);
 
-                        const uBuf = device.createBuffer({
-                            size: uData.byteLength,
-                            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-                        });
-                        device.queue.writeBuffer(uBuf, 0, uData);
-
                         const elemCount = Math.max(1, outEntry.data.length);
                         const byteSize = elemCount * 4;
-                        const outBuf = device.createBuffer({
-                            size: byteSize,
-                            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-                        });
-                        const readBuf = device.createBuffer({
-                            size: byteSize,
-                            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
-                        });
-
-                        const bindGroup = device.createBindGroup({
-                            layout: pipeline.getBindGroupLayout(0),
-                            entries: [
-                                { binding: 0, resource: { buffer: uBuf } },
-                                { binding: 1, resource: { buffer: outBuf } }
-                            ]
-                        });
+                        if (!self.gpuBuffers) self.gpuBuffers = new Map();
+                        let bufs = self.gpuBuffers.get(kernelId);
+                        if (!bufs || bufs.byteSize !== byteSize) {
+                            if (bufs) {
+                                try { bufs.uBuf.destroy(); bufs.outBuf.destroy(); bufs.readBuf.destroy(); } catch (_) {}
+                            }
+                            const uBuf = device.createBuffer({
+                                size: uData.byteLength,
+                                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+                            });
+                            const outBuf = device.createBuffer({
+                                size: byteSize,
+                                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+                            });
+                            const readBuf = device.createBuffer({
+                                size: byteSize,
+                                usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+                            });
+                            const bindGroup = device.createBindGroup({
+                                layout: pipeline.getBindGroupLayout(0),
+                                entries: [
+                                    { binding: 0, resource: { buffer: uBuf } },
+                                    { binding: 1, resource: { buffer: outBuf } }
+                                ]
+                            });
+                            bufs = { byteSize, uBuf, outBuf, readBuf, bindGroup };
+                            self.gpuBuffers.set(kernelId, bufs);
+                        }
+                        device.queue.writeBuffer(bufs.uBuf, 0, uData);
 
                         const enc = device.createCommandEncoder();
                         const pass = enc.beginComputePass();
                         pass.setPipeline(pipeline);
-                        pass.setBindGroup(0, bindGroup);
+                        pass.setBindGroup(0, bufs.bindGroup);
                         if (dimY > 0) {
                             pass.dispatchWorkgroups(Math.ceil(dimX / 8), Math.ceil(dimY / 8), 1);
                         } else {
                             pass.dispatchWorkgroups(Math.ceil(dimX / 64), 1, 1);
                         }
                         pass.end();
-                        enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, byteSize);
+                        enc.copyBufferToBuffer(bufs.outBuf, 0, bufs.readBuf, 0, byteSize);
                         device.queue.submit([enc.finish()]);
 
                         const taskId = self.nextTaskId++;
@@ -1988,20 +1995,17 @@ export class WasmRunner {
                         self.activeDelays.set(taskId, delayEntry);
                         self.currentDelayTaskId = taskId;
 
-                        readBuf.mapAsync(GPUMapMode.READ).then(() => {
-                            const mapped = new Uint32Array(readBuf.getMappedRange());
+                        bufs.readBuf.mapAsync(GPUMapMode.READ).then(() => {
+                            const mapped = new Uint32Array(bufs.readBuf.getMappedRange());
                             if (!(outEntry.data instanceof Uint32Array) || outEntry.data.length !== mapped.length) {
                                 outEntry.data = new Uint32Array(mapped.length);
                             }
                             outEntry.data.set(mapped);
-                            readBuf.unmap();
-                            uBuf.destroy();
-                            outBuf.destroy();
-                            readBuf.destroy();
+                            bufs.readBuf.unmap();
                             delayEntry.resolved = true;
                         }).catch((err) => {
                             self.playground.log(`[WebGPU] Dispatch error: ${err.message || err}`, 'error');
-                            try { uBuf.destroy(); outBuf.destroy(); readBuf.destroy(); } catch (_) {}
+                            try { bufs.readBuf.unmap(); } catch (_) {}
                             delayEntry.resolved = true;
                         });
 
