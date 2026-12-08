@@ -308,13 +308,13 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
 unit PathTracerWeb {
     win: Window = new Window("Horizon Path Tracer 3D — WebGPU (@gpu WGSL)")
     root: StackLayout = new StackLayout()
-    canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 400)
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 480)
     hudTop: Label = new Label("Initializing WebGPU Path Tracer...")
     hudControls: Label = new Label("Orbit: Arrows/WASD | Zoom: Q/E | SPP (4..8192): R/F or +/- | Bokeh: Z/X")
     gp: Gamepad
 
     w: int32 = 640
-    h: int32 = 400
+    h: int32 = 480
     spp: int32 = 16
     prevSppUp: bool = false
     prevSppDown: bool = false
@@ -332,12 +332,12 @@ unit PathTracerWeb {
     constructor() {
         this.gp = new Gamepad(0)
         this.gp.setDeadzone(0.12)
-        this.outPixels = [uint32].alloc(640 * 400)
+        this.outPixels = [uint32].alloc(640 * 480)
         this.hasWebGpu = GPU.isAvailable()
         this.useGpu = this.hasWebGpu
 
         this.hudTop.setPosition(14, 14).setColor(56, 189, 248)
-        this.hudControls.setPosition(14, 380).setColor(203, 213, 225)
+        this.hudControls.setPosition(14, 574).setColor(203, 213, 225)
         this.root.add(this.canvas)
         this.root.add(this.hudTop)
         this.root.add(this.hudControls)
