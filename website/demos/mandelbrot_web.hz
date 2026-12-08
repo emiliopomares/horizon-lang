@@ -69,6 +69,7 @@ unit MandelbrotWeb {
     renderMode: int32 = 0 // 0 = 1 CPU, 1 = ALL CPU (@parallel), 2 = @gpu (WebGPU WGSL)
     numCores: int32 = 4
     hasGpu: bool = false
+    frameStartTs: float64 = 0.0
     lastFrameTs: float64 = 0.0
     smoothFps: float64 = 60.0
 
@@ -140,11 +141,9 @@ unit MandelbrotWeb {
         cy0: float64 = this.centerY
         lim: int32 = this.maxIter
         pixels: [uint32] = this.pixels
-        mode: int32 = this.renderMode
+        this.frameStartTs = getTimestamp()
 
-        t0: float64 = getTimestamp()
-
-        if (mode == 0) {
+        if (this.renderMode == 0) {
             // Mode 0: 1 CPU core (single-threaded WASM)
             for y: int32 in 0..h {
                 rowOff: int32 = y * w
@@ -152,7 +151,7 @@ unit MandelbrotWeb {
                     pixels[rowOff + x] = mandelPixel(x, y, halfW, halfH, cx0, cy0, step, lim)
                 }
             }
-        } else if (mode == 1) {
+        } else if (this.renderMode == 1) {
             // Mode 1: ALL CPU cores (@parallel -> multi-core Web Workers)
             @parallel for y: int32 in 0..h {
                 for x: int32 in 0..w {
@@ -168,10 +167,11 @@ unit MandelbrotWeb {
             }
         }
 
-        this.canvas.blitArgb(pixels, w, h)
+        // NOTE: @parallel and @gpu yield the WASM coroutine, so read only unit fields (this.*) below!
+        this.canvas.blitArgb(this.pixels, this.width, this.height)
 
         t1: float64 = getTimestamp()
-        renderMs: int32 = t1 - t0
+        renderMs: int32 = t1 - this.frameStartTs
         dtMs: float64 = t1 - this.lastFrameTs
         this.lastFrameTs = t1
         if (dtMs > 1.0) {
@@ -182,9 +182,9 @@ unit MandelbrotWeb {
         zoomX: int32 = 3.2 / this.scale
 
         modeTag: string = "1 CPU"
-        if (mode == 1) {
+        if (this.renderMode == 1) {
             modeTag = $"ALL CPU ({this.numCores} cores)"
-        } else if (mode == 2) {
+        } else if (this.renderMode == 2) {
             if (this.hasGpu) {
                 modeTag = "@gpu (WebGPU)"
             } else {
@@ -195,7 +195,7 @@ unit MandelbrotWeb {
         this.hud.setText($"[{modeTag}] 640x480 | iter={this.maxIter} | zoom={zoomX}x | {renderMs}ms ({fpsInt} FPS)")
 
         // @parallel and @gpu already suspend the coroutine until complete; only delay in 1-CPU mode
-        if (mode == 0) {
+        if (this.renderMode == 0) {
             .= Async.delay(0.001)
         }
     }
