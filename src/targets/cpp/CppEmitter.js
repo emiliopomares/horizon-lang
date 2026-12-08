@@ -3236,7 +3236,8 @@ export class CppEmitter {
                         const blockCode = this.visit(namedBlock);
                         if (blockCode) this.output += blockCode;
                         this.indentLevel--;
-                        this.output += this.indent() + `} catch (const Horizon::System::StateChangeException&) { goto _dispatch_${namedBlock.name}; }${this._emitCatchClausesTail(namedBlock.catchClauses)}\n`;
+                        const hasKilledCatch = (namedBlock.catchClauses || []).some(c => c.exceptionType === 'KilledException');
+                        this.output += this.indent() + `} catch (const Horizon::System::StateChangeException&) { goto _dispatch_${namedBlock.name}; }${this._emitCatchClausesTail(namedBlock.catchClauses)}${hasKilledCatch ? '' : ' catch (const Horizon::System::KilledException&) { return; }'}\n`;
                         this.indentLevel--;
                         this.output += this.indent() + '});\n';
                         this.declaredVars = oldDeclared;
@@ -3285,7 +3286,8 @@ export class CppEmitter {
                         }
 
                         this.indentLevel--;
-                        this.output += this.indent() + `} catch (const Horizon::System::StateChangeException&) { goto _dispatch_${this.currentUnitName}; }${this._emitCatchClausesTail(stmt.catchClauses)}\n`;
+                        const hasKilledCatch = (stmt.catchClauses || []).some(c => c.exceptionType === 'KilledException');
+                        this.output += this.indent() + `} catch (const Horizon::System::StateChangeException&) { goto _dispatch_${this.currentUnitName}; }${this._emitCatchClausesTail(stmt.catchClauses)}${hasKilledCatch ? '' : ' catch (const Horizon::System::KilledException&) { return; }'}\n`;
                         this.declaredVars = oldDeclared;
                         this._currentThreadName = oldThreadName;
                         this._hasStateTree = oldHasStateTree;
@@ -3305,7 +3307,7 @@ export class CppEmitter {
                         }
                         this.output += this._emitCatchWrapper(rawBody, stmt.catchClauses);
                         this.indentLevel--;
-                        this.output += this.indent() + `} catch (const Horizon::System::StateChangeException&) { }\n`;
+                        this.output += this.indent() + `} catch (const Horizon::System::StateChangeException&) { } catch (const Horizon::System::KilledException&) { return; }\n`;
                     }
                 }
             } else if (stmt.type !== 'UnitDeclaration' && stmt.type !== 'ClassDeclaration' && stmt.type !== 'StructDeclaration' && stmt.type !== 'FunctionDeclaration' && stmt.type !== 'ImportDeclaration') {

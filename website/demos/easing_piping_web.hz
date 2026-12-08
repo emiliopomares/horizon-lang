@@ -181,24 +181,12 @@ unit EasingPipingDemo {
         this.spBounce = new ReactiveSprite(505.0)
 
         // ── Declarative Dataflow Piping Graph (->) ──────────────────────────
-        // Row 1: Direct abrupt 0/1 step
-        this.btn.output -> this.spDirect.scaleIn
-
-        // Shared Linear Ramp fed by the binary button
-        this.btn.output -> this.ramp.input
-
-        // Row 2: Direct linear ramp
-        this.ramp.output -> this.spLinear.scaleIn
-
-        // Rows 3, 4, 5: Shaped through EaseIn, EaseOut, and Bounce nodes
-        this.ramp.output -> this.easeIn.input
-        this.easeIn.output -> this.spEaseIn.scaleIn
-
-        this.ramp.output -> this.easeOut.input
-        this.easeOut.output -> this.spEaseOut.scaleIn
-
-        this.ramp.output -> this.easeBounce.input
-        this.easeBounce.output -> this.spBounce.scaleIn
+        // Unambiguous single-port units connect directly without .output / .input!
+        this.btn -> this.spDirect
+        this.btn -> this.ramp -> this.spLinear
+        this.ramp -> this.easeIn -> this.spEaseIn
+        this.ramp -> this.easeOut -> this.spEaseOut
+        this.ramp -> this.easeBounce -> this.spBounce
 
         this.hudTitle.setPosition(18, 14).setColor(56, 189, 248)
         this.hudSpeed.setPosition(18, 40).setColor(251, 191, 36)

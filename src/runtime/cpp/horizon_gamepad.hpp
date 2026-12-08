@@ -8,6 +8,9 @@
 #include <unistd.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <chrono>
 #endif
 
 #include <algorithm>
@@ -37,6 +40,41 @@ namespace Horizon {
                     }
                     return out;
                 }
+#ifdef _WIN32
+                struct WinXInputGamepad {
+                    uint16_t wButtons;
+                    uint8_t  bLeftTrigger;
+                    uint8_t  bRightTrigger;
+                    int16_t  sThumbLX;
+                    int16_t  sThumbLY;
+                    int16_t  sThumbRX;
+                    int16_t  sThumbRY;
+                };
+                struct WinXInputState {
+                    uint32_t dwPacketNumber;
+                    WinXInputGamepad Gamepad;
+                };
+                using WinXInputGetStateFn = uint32_t(WINAPI*)(uint32_t, WinXInputState*);
+
+                inline WinXInputGetStateFn loadXInputGetState() {
+                    static std::mutex initMtx;
+                    static bool tried = false;
+                    static WinXInputGetStateFn fn = nullptr;
+                    std::lock_guard<std::mutex> lock(initMtx);
+                    if (!tried) {
+                        tried = true;
+                        const char* dlls[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll" };
+                        for (const char* name : dlls) {
+                            HMODULE mod = LoadLibraryA(name);
+                            if (mod) {
+                                fn = reinterpret_cast<WinXInputGetStateFn>(GetProcAddress(mod, "XInputGetState"));
+                                if (fn) break;
+                            }
+                        }
+                    }
+                    return fn;
+                }
+#endif
             } // namespace detail
 
             struct GamepadProfile {
@@ -158,6 +196,15 @@ namespace Horizon {
                     }
                 }
                 std::sort(devices.begin(), devices.end());
+#elif defined(_WIN32)
+                if (auto fn = detail::loadXInputGetState()) {
+                    for (uint32_t i = 0; i < 4; ++i) {
+                        detail::WinXInputState st{};
+                        if (fn(i, &st) == 0) {
+                            devices.push_back("XInput Controller " + std::to_string(i));
+                        }
+                    }
+                }
 #endif
                 return devices;
             }
@@ -253,6 +300,33 @@ namespace Horizon {
                         } else {
                             connected.store(false, std::memory_order_release);
                         }
+                    }
+#elif defined(_WIN32)
+                    requestedIndex = (index >= 0 && index < 4) ? index : 0;
+                    winUserIndex = requestedIndex;
+                    profile = GamepadProfile::xbox();
+                    axes.assign(8, 0.0f);
+                    axes[2] = -1.0f; // L2 released
+                    axes[5] = -1.0f; // R2 released
+                    buttons.assign(16, false);
+                    if (auto fn = detail::loadXInputGetState()) {
+                        detail::WinXInputState st{};
+                        if (fn(static_cast<uint32_t>(winUserIndex), &st) == 0) {
+                            connected.store(true, std::memory_order_release);
+                            deviceName = "XInput Xbox Controller #" + std::to_string(winUserIndex);
+                        } else if (requestedIndex == 0) {
+                            // Auto-fallback to first active XInput slot (0..3)
+                            for (int slot = 0; slot < 4; ++slot) {
+                                if (fn(static_cast<uint32_t>(slot), &st) == 0) {
+                                    winUserIndex = slot;
+                                    connected.store(true, std::memory_order_release);
+                                    deviceName = "XInput Xbox Controller #" + std::to_string(slot);
+                                    break;
+                                }
+                            }
+                        }
+                        running.store(true, std::memory_order_release);
+                        pollThread = std::thread([this]() { pollLoop(); });
                     }
 #else
                     (void)index;
@@ -441,6 +515,10 @@ namespace Horizon {
                 friend class VirtualGamepad;
                 VirtualGamepad* virtualSource = nullptr;
                 int fd = -1;
+#ifdef _WIN32
+                int requestedIndex = 0;
+                int winUserIndex = 0;
+#endif
                 std::atomic<bool> connected{false};
                 std::atomic<bool> running{false};
                 std::string deviceName;
@@ -572,6 +650,93 @@ namespace Horizon {
                                 break;
                             }
                         }
+                    }
+#elif defined(_WIN32)
+                    auto fn = detail::loadXInputGetState();
+                    if (!fn) return;
+                    bool hadInitialState = false;
+                    while (running.load(std::memory_order_acquire) &&
+                           !_is_killed.load(std::memory_order_acquire) &&
+                           !Horizon::System::g_sigint_received.load(std::memory_order_acquire)) {
+                        detail::WinXInputState st{};
+                        uint32_t res = fn(static_cast<uint32_t>(winUserIndex), &st);
+                        if (res != 0 && requestedIndex == 0) {
+                            for (int slot = 0; slot < 4; ++slot) {
+                                if (fn(static_cast<uint32_t>(slot), &st) == 0) {
+                                    winUserIndex = slot;
+                                    res = 0;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (res == 0) {
+                            if (!connected.load(std::memory_order_acquire)) {
+                                std::lock_guard<std::mutex> lock(stateMtx);
+                                deviceName = "XInput Xbox Controller #" + std::to_string(winUserIndex);
+                                connected.store(true, std::memory_order_release);
+                            }
+
+                            const auto& g = st.Gamepad;
+                            auto normStick = [](int16_t raw) -> float {
+                                float v = static_cast<float>(raw) / 32767.0f;
+                                return std::clamp(v, -1.0f, 1.0f);
+                            };
+
+                            float newAxes[8];
+                            newAxes[0] = normStick(g.sThumbLX);
+                            newAxes[1] = -normStick(g.sThumbLY);
+                            newAxes[2] = (static_cast<float>(g.bLeftTrigger) / 255.0f) * 2.0f - 1.0f;
+                            newAxes[3] = normStick(g.sThumbRX);
+                            newAxes[4] = -normStick(g.sThumbRY);
+                            newAxes[5] = (static_cast<float>(g.bRightTrigger) / 255.0f) * 2.0f - 1.0f;
+                            newAxes[6] = ((g.wButtons & 0x0008) ? 1.0f : 0.0f) - ((g.wButtons & 0x0004) ? 1.0f : 0.0f);
+                            newAxes[7] = ((g.wButtons & 0x0002) ? 1.0f : 0.0f) - ((g.wButtons & 0x0001) ? 1.0f : 0.0f);
+
+                            bool newBtns[11];
+                            newBtns[0]  = (g.wButtons & 0x1000) != 0; // A (south)
+                            newBtns[1]  = (g.wButtons & 0x2000) != 0; // B (east)
+                            newBtns[2]  = (g.wButtons & 0x4000) != 0; // X (west)
+                            newBtns[3]  = (g.wButtons & 0x8000) != 0; // Y (north)
+                            newBtns[4]  = (g.wButtons & 0x0100) != 0; // LB (l1)
+                            newBtns[5]  = (g.wButtons & 0x0200) != 0; // RB (r1)
+                            newBtns[6]  = (g.wButtons & 0x0020) != 0; // Back (select)
+                            newBtns[7]  = (g.wButtons & 0x0010) != 0; // Start (start)
+                            newBtns[8]  = false;                      // Home
+                            newBtns[9]  = (g.wButtons & 0x0040) != 0; // L3
+                            newBtns[10] = (g.wButtons & 0x0080) != 0; // R3
+
+                            std::vector<GamepadAxisEvent> axisEvents;
+                            std::vector<GamepadButtonEvent> btnEvents;
+                            {
+                                std::lock_guard<std::mutex> lock(stateMtx);
+                                float dz = deadzone > 0.0f ? deadzone : 0.12f;
+                                for (int i = 0; i < 8; ++i) {
+                                    float v = newAxes[i];
+                                    if (i != 2 && i != 5 && std::abs(v) < dz) v = 0.0f;
+                                    if (std::abs(v - axes[static_cast<size_t>(i)]) >= 1e-4f) {
+                                        axes[static_cast<size_t>(i)] = v;
+                                        if (hadInitialState) axisEvents.push_back(GamepadAxisEvent{ i, v });
+                                    }
+                                }
+                                for (int i = 0; i < 11; ++i) {
+                                    if (newBtns[i] != buttons[static_cast<size_t>(i)]) {
+                                        buttons[static_cast<size_t>(i)] = newBtns[i];
+                                        if (hadInitialState) btnEvents.push_back(GamepadButtonEvent{ i, newBtns[i] });
+                                    }
+                                }
+                            }
+                            hadInitialState = true;
+                            for (const auto& ev : axisEvents) onAxis = ev;
+                            for (const auto& ev : btnEvents) {
+                                onButton = ev;
+                                if (ev.pressed) onAnyButton = Horizon::System::Signal{};
+                            }
+                        } else {
+                            connected.store(false, std::memory_order_release);
+                        }
+
+                        std::this_thread::sleep_for(std::chrono::milliseconds(8));
                     }
 #endif
                 }

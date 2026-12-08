@@ -8,7 +8,7 @@ from Horizon.UI2D import FrameBufferCanvas, Sprite
 from Horizon.Image import Image
 from Horizon.System.Devices.Gamepad import Gamepad
 from Horizon.Input.Mapper import InputMapper
-from Horizon.Math import sin, cos
+from Horizon.Math import sin, cos, sqrt
 from Horizon.Sound.AudioOut import AudioOut
 from Horizon.Sound.Synth.FM import FMSynth, midiToFreq
 from Horizon.Sound.Synth.Drums import KickDrum, SnareDrum
@@ -16,12 +16,63 @@ from Horizon.Sound.Nodes import LowPassNode, AudioMixer
 
 // Slow-Time Clock duration (seconds of real time)
 const SLOW_DURATION: float32 = 6.0
+// 3 Levels x 5 Waves (4 enemy waves + 1 Boss wave per level)
+const MAX_WAVES: int32 = 15
+const DANMAKU_SLOTS: int32 = 24
 
-// ── Global Visual Bridge (connects GameSession fade/hyperwarp to persistent StarField) ──
+// ── Global Visual Bridge (connects GameSession/Boss FX to persistent StarField) ──
 class ScreenFX {
     fadeLevel: int32 = 0     // 0 = clear starfield, 10 = solid black
     hyperWarp: bool = false  // true while ship blasts off vertically
     bannerText: string = ""
+
+    // Boss HP bar & ram telegraph overlay
+    bossActive: bool = false
+    bossHp: int32 = 0
+    bossMaxHp: int32 = 28
+    bossLevel: int32 = 1
+    bossRamWarn: bool = false
+    bossX: float32 = 400.0
+    bossY: float32 = 125.0
+
+    // Danmaku bullet pool (rendered at 60Hz by StarField)
+    dmActive: [int32] = []
+    dmX: [float32] = []
+    dmY: [float32] = []
+    dmVx: [float32] = []
+    dmVy: [float32] = []
+    dmKind: [int32] = []
+
+    constructor() {
+        for i: int32 in 0..DANMAKU_SLOTS {
+            this.dmActive.append(0)
+            this.dmX.append(-200.0)
+            this.dmY.append(-200.0)
+            this.dmVx.append(0.0)
+            this.dmVy.append(0.0)
+            this.dmKind.append(0)
+        }
+    }
+
+    clearDanmaku() {
+        for i: int32 in 0..DANMAKU_SLOTS {
+            this.dmActive[i] = 0
+        }
+    }
+
+    spawnBullet(x: float32, y: float32, vx: float32, vy: float32, kind: int32) {
+        for i: int32 in 0..DANMAKU_SLOTS {
+            if (this.dmActive[i] == 0) {
+                this.dmActive[i] = 1
+                this.dmX[i] = x
+                this.dmY[i] = y
+                this.dmVx[i] = vx
+                this.dmVy[i] = vy
+                this.dmKind[i] = kind
+                return
+            }
+        }
+    }
 }
 
 // ── FM Audio Bus 0: Time-Scaled Arcade Music Sequencer ──────────────────────
@@ -453,6 +504,19 @@ class SessionContext {
 
     // Stage transition handshake: 0=combat, 1=warp_out, 2=exited_top(fade), 3=warp_in
     stagePhase: int32 = 0
+    victory: bool = false
+
+    levelNum(): int32 {
+        return ((this.wave - 1) / 5) + 1
+    }
+
+    subWaveNum(): int32 {
+        return ((this.wave - 1) % 5) + 1
+    }
+
+    bossWave(): bool {
+        return (this.wave % 5) == 0
+    }
 
     playerX: float32 = 400.0
     playerY: float32 = 528.0
@@ -641,6 +705,45 @@ unit StarField {
                     }
                 }
             }
+
+            // Boss ram warning rails (pulsing crimson lanes during telegraph!)
+            if (this.fx.bossActive && this.fx.bossRamWarn && ((this.tick / 3) % 2) == 0) {
+                this.canvas.drawRect(this.fx.bossX - 50.0, this.fx.bossY + 40.0, 3.0, 440.0, "#f43f5e", true)
+                this.canvas.drawRect(this.fx.bossX + 47.0, this.fx.bossY + 40.0, 3.0, 440.0, "#f43f5e", true)
+            }
+
+            // Danmaku bullets rendered at 60Hz
+            if (this.fx.fadeLevel <= 4) {
+                for b: int32 in 0..DANMAKU_SLOTS {
+                    if (this.fx.dmActive[b] != 0) {
+                        bx: float32 = this.fx.dmX[b]
+                        by: float32 = this.fx.dmY[b]
+                        if (this.fx.dmKind[b] == 0) {
+                            this.canvas.drawCircle(bx, by, 6.0, "#f43f5e", true)
+                            this.canvas.drawCircle(bx, by, 2.8, "#fef08a", true)
+                        } else {
+                            this.canvas.drawCircle(bx, by, 6.0, "#38bdf8", true)
+                            this.canvas.drawCircle(bx, by, 2.8, "#e0f2fe", true)
+                        }
+                    }
+                }
+            }
+
+            // Boss HP Bar (top center, below HUD)
+            if (this.fx.bossActive && this.fx.bossMaxHp > 0 && this.fx.fadeLevel <= 4) {
+                ratio: float32 = (this.fx.bossHp * 1.0) / (this.fx.bossMaxHp * 1.0)
+                if (ratio < 0.0) { ratio = 0.0 }
+                if (ratio > 1.0) { ratio = 1.0 }
+                barCol: string = "#f43f5e"
+                if (ratio < 0.50) { barCol = "#f59e0b" }
+                if (ratio < 0.25) { barCol = "#ef4444" }
+                this.canvas.drawRect(218.0, 44.0, 364.0, 16.0, "#475569", true)
+                this.canvas.drawRect(220.0, 46.0, 360.0, 12.0, "#0f172a", true)
+                if (ratio > 0.0) {
+                    this.canvas.drawRect(220.0, 46.0, 360.0 * ratio, 12.0, barCol, true)
+                }
+            }
+
             this.canvas.present()
             .= Async.delay(0.016)
         }
@@ -1099,7 +1202,7 @@ unit AlienInvader {
         combat: [ this.paused -> paused, this.gotHit -> exploding ] {
             formation: [ this.wantEvade -> evading, this.wantDive -> diving ] {
                 ts: float32 = this.timeScale
-                speedBoost: float32 = 1.0 + (this.ctx.wave - 1) * 0.12
+                speedBoost: float32 = 1.0 + (this.ctx.wave - 1) * 0.14
                 sway: float32 = sin(this.ctx.enemyPhase * 0.022 * speedBoost) * 78.0
                 bob: float32 = cos(this.ctx.enemyPhase * 0.045 + this.col * 0.9) * 6.0
                 targetX: float32 = this.homeX + sway
@@ -1123,18 +1226,21 @@ unit AlienInvader {
                         }
                     }
 
-                    // Controlled dive attack (scales with timeScale!)
-                    if (!this.wantEvade && this.ctx.activeDivers < 2 && this.y > 70.0 && ts > 0.25) {
-                        if ((this.ctx.nextRand() % 520) < (1 + this.ctx.wave)) {
+                    // Controlled dive attack (scales with wave, level & timeScale!)
+                    maxDivers: int32 = 1 + this.ctx.levelNum()
+                    if (!this.wantEvade && this.ctx.activeDivers < maxDivers && this.y > 70.0 && ts > 0.25) {
+                        if ((this.ctx.nextRand() % 480) < (2 + this.ctx.wave * 2)) {
                             this.ctx.activeDivers = this.ctx.activeDivers + 1
                             this.divePhase = 0.0
                             this.wantDive = true
                         }
                     }
 
-                    // Occasional enemy shot
+                    // Escalating enemy shot cadence
                     if (!this.ctx.enemyLaserActive && this.y > 70.0 && ts > 0.25) {
-                        if ((this.ctx.nextRand() % 300) == 0) {
+                        shotMod: int32 = 280 - this.ctx.wave * 12
+                        if (shotMod < 90) { shotMod = 90 }
+                        if ((this.ctx.nextRand() % shotMod) == 0) {
                             this.ctx.enemyLaserActive = true
                             this.ctx.enemyLaserX = this.x
                             this.ctx.enemyLaserY = this.y + 22.0
@@ -1161,7 +1267,7 @@ unit AlienInvader {
             diving: [ !this.wantDive -> formation ] {
                 ts: float32 = this.timeScale
                 this.divePhase = this.divePhase + 0.095 * ts
-                this.y = this.y + (3.2 + this.ctx.wave * 0.35) * ts
+                this.y = this.y + (3.2 + this.ctx.wave * 0.42) * ts
                 steer: float32 = (this.ctx.playerX - this.x) * (0.024 * ts)
                 this.x = this.x + steer + sin(this.divePhase) * (3.0 * ts)
                 if (this.x < 36.0)  { this.x = 36.0 }
@@ -1215,7 +1321,7 @@ unit AlienInvader {
             this.sprite.setPosition(-200.0, -200.0)
         }
 
-        dead: [ this.myWave != this.ctx.wave && this.ctx.stagePhase == 3 -> combat ] {
+        dead: [ this.myWave != this.ctx.wave && this.ctx.stagePhase == 3 && !this.ctx.bossWave() -> combat ] {
             .= Async.delay(0.032)
         }
         dead.onEnter() {
@@ -1229,13 +1335,461 @@ unit AlienInvader {
     }
 }
 
-// ── EnemySquadron — Common Parent wrapping all AlienInvaders + Time Dilation Ramp HSM! ──
+// ── BossUnit — Giant Level Boss (Danmaku + Vibrating Ram + Multi-Explosion Death) ──
+unit BossUnit {
+    inherit canvas: FrameBufferCanvas
+    inherit ctx: SessionContext
+    inherit fx: ScreenFX
+    inherit audio: AudioEngine
+
+    sprite: Sprite = new Sprite()
+    boomSprites: [Sprite] = []
+    imgBoss: Image
+    imgFlash: Image
+    imgBoom: Image
+
+    x: float32 = 400.0
+    y: float32 = -100.0
+    homeY: float32 = 126.0
+    hp: int32 = 28
+    maxHp: int32 = 28
+    level: int32 = 1
+    myWave: int32 = 0
+    timeScale: float32 = 1.0
+    paused: bool = false
+
+    patrolPhase: float32 = 0.0
+    fireTimer: float32 = 50.0
+    ramCooldown: float32 = 210.0
+    ramTimer: float32 = 0.0
+    ramTargetX: float32 = 400.0
+    patternIdx: int32 = 0
+    ringOffset: float32 = 0.0
+    hitFlash: int32 = 0
+    dyingTicks: int32 = 0
+    boomSlot: int32 = 0
+
+    entered: bool = false
+    wantRam: bool = false
+    ramReady: bool = false
+    ramDone: bool = false
+    returnedHome: bool = false
+    isDead: bool = false
+    dyingDone: bool = false
+
+    constructor() {
+        this.imgBoss  = Image.load("assets/invaders/alien_diver.png")
+        this.imgFlash = Image.load("assets/invaders/alien_scout.png")
+        this.imgBoom  = Image.load("assets/invaders/explosion.png")
+
+        this.sprite.setImage(this.imgBoss)
+        this.sprite.setScale(3.6, 3.6)
+        this.sprite.setPosition(-300.0, -300.0)
+        this.sprite.setVisible(false)
+        this.canvas.add(this.sprite)
+
+        for i: int32 in 0..6 {
+            bs: Sprite = new Sprite()
+            bs.setImage(this.imgBoom)
+            bs.setScale(1.4, 1.4)
+            bs.setPosition(-300.0, -300.0)
+            bs.setVisible(false)
+            this.canvas.add(bs)
+            this.boomSprites.append(bs)
+        }
+    }
+
+    inherit pause() {
+        this.paused = true
+    }
+
+    inherit resume() {
+        this.paused = false
+    }
+
+    inherit setTimeScale(ts: float32) {
+        this.timeScale = ts
+    }
+
+    inherit teardown() {
+        this.fx.bossActive = false
+        this.fx.bossRamWarn = false
+        this.fx.clearDanmaku()
+        this.sprite.setVisible(false)
+        this.sprite.setPosition(-300.0, -300.0)
+        for i: int32 in 0..6 {
+            this.boomSprites[i].setVisible(false)
+            this.boomSprites[i].setPosition(-300.0, -300.0)
+        }
+        this.kill()
+    }
+
+    hideBooms() {
+        for i: int32 in 0..6 {
+            this.boomSprites[i].setVisible(false)
+            this.boomSprites[i].setPosition(-300.0, -300.0)
+        }
+    }
+
+    updateBullets() {
+        ts: float32 = this.timeScale
+        for i: int32 in 0..DANMAKU_SLOTS {
+            if (this.fx.dmActive[i] != 0) {
+                bx: float32 = this.fx.dmX[i] + this.fx.dmVx[i] * ts
+                by: float32 = this.fx.dmY[i] + this.fx.dmVy[i] * ts
+                this.fx.dmX[i] = bx
+                this.fx.dmY[i] = by
+                if (bx < -20.0 || bx > 820.0 || by < -20.0 || by > 620.0) {
+                    this.fx.dmActive[i] = 0
+                } else {
+                    dx: float32 = this.ctx.playerX - bx
+                    dy: float32 = this.ctx.playerY - by
+                    if (dx < 0.0) { dx = -dx }
+                    if (dy < 0.0) { dy = -dy }
+                    if (dx < 15.0 && dy < 15.0) {
+                        this.fx.dmActive[i] = 0
+                        if (this.ctx.playerInvuln <= 0.0) { this.audio.playHit() }
+                        this.ctx.damagePlayer()
+                    }
+                }
+            }
+        }
+    }
+
+    checkBossHit() {
+        if (this.hitFlash > 0) {
+            this.hitFlash = this.hitFlash - 1
+            if (this.hitFlash == 0) {
+                this.sprite.setImage(this.imgBoss)
+            }
+        }
+        if (this.ctx.laserActive) {
+            dx: float32 = this.ctx.laserX - this.x
+            dy: float32 = this.ctx.laserY - this.y
+            if (dx < 0.0) { dx = -dx }
+            if (dy < 0.0) { dy = -dy }
+            if (dx < 54.0 && dy < 44.0) {
+                this.ctx.laserActive = false
+                this.hp = this.hp - 1
+                this.fx.bossHp = this.hp
+                this.ctx.score = this.ctx.score + 50
+                this.hitFlash = 3
+                this.sprite.setImage(this.imgFlash)
+                if (this.hp <= 0) {
+                    this.hp = 0
+                    this.fx.bossHp = 0
+                    this.isDead = true
+                }
+            }
+        }
+        if (!this.isDead && this.ctx.laser2Active) {
+            dx2: float32 = this.ctx.laser2X - this.x
+            dy2: float32 = this.ctx.laser2Y - this.y
+            if (dx2 < 0.0) { dx2 = -dx2 }
+            if (dy2 < 0.0) { dy2 = -dy2 }
+            if (dx2 < 54.0 && dy2 < 44.0) {
+                this.ctx.laser2Active = false
+                this.hp = this.hp - 1
+                this.fx.bossHp = this.hp
+                this.ctx.score = this.ctx.score + 50
+                this.hitFlash = 3
+                this.sprite.setImage(this.imgFlash)
+                if (this.hp <= 0) {
+                    this.hp = 0
+                    this.fx.bossHp = 0
+                    this.isDead = true
+                }
+            }
+        }
+    }
+
+    fireDanmaku() {
+        this.patternIdx = (this.patternIdx + 1) % 2
+        if (this.patternIdx == 0) {
+            // Pattern A: Aimed Fan toward player (5 / 7 / 7 bullets, clean dodge lanes)
+            dx: float32 = this.ctx.playerX - this.x
+            dy: float32 = this.ctx.playerY - (this.y + 34.0)
+            dist: float32 = sqrt(dx * dx + dy * dy)
+            if (dist < 1.0) { dist = 1.0 }
+            ux: float32 = dx / dist
+            uy: float32 = dy / dist
+            count: int32 = 5
+            if (this.level >= 2) { count = 7 }
+            half: int32 = count / 2
+            spread: float32 = 0.21
+            spd: float32 = 2.9 + this.level * 0.55
+            for i: int32 in 0..count {
+                ang: float32 = (i - half) * spread
+                ca: float32 = cos(ang)
+                sa: float32 = sin(ang)
+                vx: float32 = (ux * ca - uy * sa) * spd
+                vy: float32 = (ux * sa + uy * ca) * spd
+                this.fx.spawnBullet(this.x, this.y + 34.0, vx, vy, 0)
+            }
+        } else {
+            // Pattern B: Rotating Downward Semi-Ring (8 / 10 / 12 bullets)
+            count2: int32 = 6 + this.level * 2
+            spd2: float32 = 2.5 + this.level * 0.45
+            this.ringOffset = this.ringOffset + 0.17
+            if (this.ringOffset > 0.50) { this.ringOffset = 0.0 }
+            step: float32 = 2.54 / (count2 - 1)
+            for j: int32 in 0..count2 {
+                a: float32 = 0.30 + j * step + this.ringOffset - 0.15
+                vx2: float32 = cos(a) * spd2
+                vy2: float32 = sin(a) * spd2
+                if (vy2 < 0.8) { vy2 = 0.8 }
+                this.fx.spawnBullet(this.x, this.y + 28.0, vx2, vy2, 1)
+            }
+        }
+        this.audio.playEnemyShot()
+    }
+
+    behavior {
+        goto dormant
+
+        dormant: [ this.ctx.bossWave() && this.ctx.stagePhase == 3 && this.myWave != this.ctx.wave -> entering ] {
+            .= Async.delay(0.032)
+        }
+        dormant.onEnter() {
+            this.sprite.setVisible(false)
+            this.sprite.setPosition(-300.0, -300.0)
+            this.hideBooms()
+            this.fx.bossActive = false
+            this.fx.bossRamWarn = false
+            this.fx.clearDanmaku()
+            this.isDead = false
+            this.dyingDone = false
+        }
+
+        entering: [ this.paused -> paused, this.entered -> fighting ] {
+            this.y = this.y + 2.6
+            if (this.y >= this.homeY) {
+                this.y = this.homeY
+                this.entered = true
+            }
+            this.fx.bossX = this.x
+            this.fx.bossY = this.y
+            this.sprite.setPosition(this.x, this.y)
+        }
+        entering.onEnter() {
+            this.myWave = this.ctx.wave
+            this.level = this.ctx.levelNum()
+            this.maxHp = 28
+            if (this.level == 2) { this.maxHp = 44 }
+            if (this.level >= 3) { this.maxHp = 64 }
+            this.hp = this.maxHp
+            this.x = 400.0
+            this.y = -95.0
+            this.patrolPhase = 0.0
+            this.fireTimer = 45.0
+            this.ramCooldown = 230.0 - this.level * 25.0
+            this.hitFlash = 0
+            this.entered = false
+            this.wantRam = false
+            this.ramReady = false
+            this.ramDone = false
+            this.returnedHome = false
+            this.isDead = false
+            this.dyingDone = false
+
+            this.fx.bossActive = true
+            this.fx.bossMaxHp = this.maxHp
+            this.fx.bossHp = this.hp
+            this.fx.bossLevel = this.level
+            this.fx.bossRamWarn = false
+            this.fx.bossX = this.x
+            this.fx.bossY = this.y
+            this.fx.clearDanmaku()
+
+            this.sprite.setImage(this.imgBoss)
+            this.sprite.setScale(3.6, 3.6)
+            this.sprite.setVisible(true)
+            this.sprite.setPosition(this.x, this.y)
+            Console.log($"[BossUnit] Level {this.level} Boss entering! HP={this.maxHp}")
+        }
+
+        fighting: [ this.paused -> paused, this.isDead -> dying, this.wantRam -> ram_telegraph ] {
+            ts: float32 = this.timeScale
+            this.patrolPhase = this.patrolPhase + (0.022 + this.level * 0.006) * ts
+            targetX: float32 = 400.0 + sin(this.patrolPhase) * 245.0
+            targetY: float32 = this.homeY + cos(this.patrolPhase * 1.8) * 18.0
+            this.x = this.x + (targetX - this.x) * (0.12 * ts)
+            this.y = this.y + (targetY - this.y) * (0.12 * ts)
+            this.fx.bossX = this.x
+            this.fx.bossY = this.y
+            this.sprite.setPosition(this.x, this.y)
+
+            this.updateBullets()
+            this.checkBossHit()
+
+            if (!this.isDead) {
+                this.fireTimer = this.fireTimer - ts
+                if (this.fireTimer <= 0.0) {
+                    this.fireDanmaku()
+                    this.fireTimer = 76.0 - this.level * 10.0
+                    if (this.fireTimer < 42.0) { this.fireTimer = 42.0 }
+                }
+
+                this.ramCooldown = this.ramCooldown - ts
+                if (this.ramCooldown <= 0.0) {
+                    this.wantRam = true
+                }
+            }
+        }
+        fighting.onEnter() {
+            this.wantRam = false
+            this.fx.bossRamWarn = false
+        }
+
+        ram_telegraph: [ this.paused -> paused, this.isDead -> dying, this.ramReady -> ram_charge ] {
+            ts: float32 = this.timeScale
+            this.ramTimer = this.ramTimer + ts
+            // Slight aim tracking in first half of telegraph, then lock lane
+            if (this.ramTimer < 26.0) {
+                this.ramTargetX = this.ctx.playerX
+                this.x = this.x + (this.ramTargetX - this.x) * (0.06 * ts)
+            }
+            shakeX: float32 = sin(this.ramTimer * 2.1) * 10.0
+            shakeY: float32 = cos(this.ramTimer * 2.7) * 6.0
+            this.fx.bossX = this.x
+            this.fx.bossY = this.y
+            this.sprite.setPosition(this.x + shakeX, this.y + shakeY)
+
+            this.updateBullets()
+            this.checkBossHit()
+
+            if (this.ramTimer >= 52.0) {
+                this.ramReady = true
+            }
+        }
+        ram_telegraph.onEnter() {
+            this.wantRam = false
+            this.ramReady = false
+            this.ramTimer = 0.0
+            this.ramTargetX = this.ctx.playerX
+            this.fx.bossRamWarn = true
+            this.audio.playEnemyShot()
+        }
+        ram_telegraph.onExit() {
+            this.fx.bossRamWarn = false
+        }
+
+        ram_charge: [ this.paused -> paused, this.isDead -> dying, this.ramDone -> ram_return ] {
+            ts: float32 = this.timeScale
+            chargeSpd: float32 = (8.5 + this.level * 1.4) * ts
+            this.y = this.y + chargeSpd
+            this.x = this.x + (this.ramTargetX - this.x) * (0.03 * ts)
+            if (this.x < 70.0)  { this.x = 70.0 }
+            if (this.x > 730.0) { this.x = 730.0 }
+            this.fx.bossX = this.x
+            this.fx.bossY = this.y
+            this.sprite.setPosition(this.x, this.y)
+
+            this.updateBullets()
+            this.checkBossHit()
+
+            // Ram contact check with player ship
+            pdx: float32 = this.ctx.playerX - this.x
+            pdy: float32 = this.ctx.playerY - this.y
+            if (pdx < 0.0) { pdx = -pdx }
+            if (pdy < 0.0) { pdy = -pdy }
+            if (pdx < 50.0 && pdy < 42.0) {
+                if (this.ctx.playerInvuln <= 0.0) { this.audio.playHit() }
+                this.ctx.damagePlayer()
+            }
+
+            if (this.y >= 515.0) {
+                this.ramDone = true
+            }
+        }
+        ram_charge.onEnter() {
+            this.ramDone = false
+        }
+
+        ram_return: [ this.paused -> paused, this.isDead -> dying, this.returnedHome -> fighting ] {
+            ts: float32 = this.timeScale
+            this.y = this.y - (5.4 + this.level * 0.5) * ts
+            if (this.y <= this.homeY) {
+                this.y = this.homeY
+                this.returnedHome = true
+            }
+            this.fx.bossX = this.x
+            this.fx.bossY = this.y
+            this.sprite.setPosition(this.x, this.y)
+
+            this.updateBullets()
+            this.checkBossHit()
+        }
+        ram_return.onEnter() {
+            this.returnedHome = false
+            this.ramCooldown = 220.0 - this.level * 25.0
+            if (this.ramCooldown < 140.0) { this.ramCooldown = 140.0 }
+        }
+
+        dying: [ this.dyingDone -> dormant ] {
+            this.dyingTicks = this.dyingTicks + 1
+            // Shake boss violently while popping many small explosions across its hull!
+            sx: float32 = sin(this.dyingTicks * 1.9) * 11.0
+            sy: float32 = cos(this.dyingTicks * 2.4) * 7.0
+            this.sprite.setPosition(this.x + sx, this.y + sy)
+            if ((this.dyingTicks % 4) < 2) {
+                this.sprite.setImage(this.imgFlash)
+            } else {
+                this.sprite.setImage(this.imgBoss)
+            }
+
+            if ((this.dyingTicks % 6) == 1) {
+                ox: float32 = ((this.ctx.nextRand() % 110) - 55) * 1.0
+                oy: float32 = ((this.ctx.nextRand() % 86) - 43) * 1.0
+                sc: float32 = 1.0 + ((this.ctx.nextRand() % 9) * 0.11)
+                bs: Sprite = this.boomSprites[this.boomSlot]
+                bs.setScale(sc, sc)
+                bs.setPosition(this.x + ox, this.y + oy)
+                bs.setVisible(true)
+                this.boomSlot = (this.boomSlot + 1) % 6
+            }
+            if ((this.dyingTicks % 10) == 1) {
+                this.audio.playExplosion()
+            }
+
+            if (this.dyingTicks >= 130) {
+                this.ctx.score = this.ctx.score + 1500 * this.level
+                this.ctx.aliveAliens = 0
+                this.dyingDone = true
+            }
+        }
+        dying.onEnter() {
+            this.fx.clearDanmaku()
+            this.fx.bossRamWarn = false
+            this.fx.bossHp = 0
+            this.dyingTicks = 0
+            this.boomSlot = 0
+            this.dyingDone = false
+            this.audio.playExplosion()
+            Console.log($"[BossUnit] Level {this.level} Boss defeated! Chain explosions!")
+        }
+        dying.onExit() {
+            this.hideBooms()
+            this.sprite.setVisible(false)
+            this.sprite.setPosition(-300.0, -300.0)
+            this.fx.bossActive = false
+        }
+
+        paused: [ !this.paused -> fighting ] {
+            .= Async.delay(0.032)
+        }
+    }
+}
+
+// ── EnemySquadron — Common Parent wrapping all AlienInvaders + BossUnit + Time Dilation Ramp HSM! ──
 unit EnemySquadron {
     inherit canvas: FrameBufferCanvas
     inherit ctx: SessionContext
+    inherit fx: ScreenFX
     inherit audio: AudioEngine
 
     aliens: [AlienInvader] = []
+    boss: BossUnit
     timeScale: float32 = 1.0
     slowTimer: float32 = 0.0
     paused: bool = false
@@ -1247,6 +1801,7 @@ unit EnemySquadron {
                 this.aliens.append(a)
             }
         }
+        this.boss = new BossUnit()
     }
 
     // Hierarchical cascade to every AlienInvader in the squadron!
@@ -1358,6 +1913,9 @@ unit GameSession {
         this.fx.fadeLevel = 0
         this.fx.hyperWarp = false
         this.fx.bannerText = ""
+        this.fx.bossActive = false
+        this.fx.bossRamWarn = false
+        this.fx.clearDanmaku()
         this.enemyLaserSprite.setVisible(false)
         this.enemyLaserSprite.setPosition(-200.0, -200.0)
     }
@@ -1370,7 +1928,8 @@ unit GameSession {
             this.ctx.enemyPhase = this.ctx.enemyPhase + this.ctx.enemyTimeScale
 
             if (this.ctx.enemyLaserActive) {
-                this.ctx.enemyLaserY = this.ctx.enemyLaserY + 5.0 * this.ctx.enemyTimeScale
+                laserSpd: float32 = 5.0 + (this.ctx.wave - 1) * 0.45
+                this.ctx.enemyLaserY = this.ctx.enemyLaserY + laserSpd * this.ctx.enemyTimeScale
                 if (this.ctx.enemyLaserY > 620.0) {
                     this.ctx.enemyLaserActive = false
                     this.enemyLaserSprite.setPosition(-200.0, -200.0)
@@ -1400,11 +1959,19 @@ unit GameSession {
             .= Async.delay(0.016)
         }
         stage_warp_out.onEnter() {
-            this.ctx.score = this.ctx.score + 500
             this.ctx.enemyLaserActive = false
             this.ctx.dropKind = 0
+            this.fx.clearDanmaku()
+            this.fx.bossActive = false
+            this.fx.bossRamWarn = false
             this.enemyLaserSprite.setPosition(-200.0, -200.0)
-            this.ctx.stagePhase = 1
+            if (this.ctx.wave >= MAX_WAVES) {
+                this.ctx.score = this.ctx.score + 2000
+                this.ctx.victory = true
+            } else {
+                this.ctx.score = this.ctx.score + 500
+                this.ctx.stagePhase = 1
+            }
         }
 
         stage_transition: {
@@ -1416,10 +1983,18 @@ unit GameSession {
             }
 
             this.ctx.wave = this.ctx.wave + 1
-            this.ctx.aliveAliens = 10
             this.ctx.activeDivers = 0
-            this.fx.bannerText = $"           W A V E   {this.ctx.wave}"
-            Console.log($"[GameSession] Entering Wave {this.ctx.wave}!")
+            lvl: int32 = this.ctx.levelNum()
+            sub: int32 = this.ctx.subWaveNum()
+            if (this.ctx.bossWave()) {
+                this.ctx.aliveAliens = 1
+                this.fx.bannerText = $"   W A R N I N G !   L E V E L  {lvl}  B O S S"
+                Console.log($"[GameSession] Entering Level {lvl} BOSS (Wave {this.ctx.wave}/{MAX_WAVES})!")
+            } else {
+                this.ctx.aliveAliens = 10
+                this.fx.bannerText = $"      L E V E L  {lvl}  -  W A V E  {sub} / 5"
+                Console.log($"[GameSession] Entering Level {lvl} Wave {sub}/5 (Wave {this.ctx.wave}/{MAX_WAVES})!")
+            }
             .= Async.delay(1.3)
             this.fx.bannerText = ""
 
@@ -1456,13 +2031,27 @@ unit MasterController {
     hudCenter: Label = new Label("")
     hudSub: Label = new Label("")
     hudControls: Label = new Label("")
+    hudGuideTitle: Label = new Label("")
+    hudItem1: Label = new Label("")
+    hudItem2: Label = new Label("")
+    hudItem3: Label = new Label("")
+    hudGuideSub: Label = new Label("")
+
+    titleIconLife: Sprite = new Sprite()
+    titleIconClock: Sprite = new Sprite()
+    titleIconDouble: Sprite = new Sprite()
 
     lastScore: int32 = 0
     pauseBlink: int32 = 0
     seedClock: int32 = 1337
     gameoverRem: int32 = 5
+    victoryTick: int32 = 0
+    victoryLastRem: int32 = 8
+    titleTick: int32 = 0
+    titleShowingGuide: bool = false
     wantStart: bool = false
     wantPauseToggle: bool = false
+    wantTitleReturn: bool = false
 
     constructor() {
         this.gp = new Gamepad(0)
@@ -1476,21 +2065,97 @@ unit MasterController {
         this.input.bindAction("pause", "p", "start")
 
         this.hudTop.setPosition(18, 16).setColor(226, 232, 240)
-        this.hudCenter.setPosition(230, 240).setColor(56, 189, 248)
+        this.hudCenter.setPosition(185, 240).setColor(56, 189, 248)
         this.hudSub.setPosition(165, 286).setColor(248, 250, 252)
         this.hudControls.setPosition(18, 574).setColor(148, 163, 184)
         this.hudControls.setText("Move: Arrows/WASD or L-Stick  |  Fire: Space/Z or A  |  Pause: P or Start")
+
+        this.hudGuideTitle.setPosition(210, 170).setColor(56, 189, 248)
+        this.hudItem1.setPosition(236, 224).setColor(74, 222, 128)
+        this.hudItem2.setPosition(236, 280).setColor(56, 189, 248)
+        this.hudItem3.setPosition(236, 336).setColor(251, 191, 36)
+        this.hudGuideSub.setPosition(185, 412).setColor(226, 232, 240)
+
+        imgLife: Image = Image.load("assets/invaders/drop_life.png")
+        imgClock: Image = Image.load("assets/invaders/drop_clock.png")
+        imgDouble: Image = Image.load("assets/invaders/drop_double.png")
+        this.titleIconLife.setImage(imgLife)
+        this.titleIconLife.setScale(1.3, 1.3)
+        this.titleIconLife.setPosition(-200.0, -200.0)
+        this.titleIconLife.setVisible(false)
+        this.titleIconClock.setImage(imgClock)
+        this.titleIconClock.setScale(1.3, 1.3)
+        this.titleIconClock.setPosition(-200.0, -200.0)
+        this.titleIconClock.setVisible(false)
+        this.titleIconDouble.setImage(imgDouble)
+        this.titleIconDouble.setScale(1.3, 1.3)
+        this.titleIconDouble.setPosition(-200.0, -200.0)
+        this.titleIconDouble.setVisible(false)
+        this.canvas.add(this.titleIconLife)
+        this.canvas.add(this.titleIconClock)
+        this.canvas.add(this.titleIconDouble)
 
         this.root.add(this.canvas)
         this.root.add(this.hudTop)
         this.root.add(this.hudCenter)
         this.root.add(this.hudSub)
+        this.root.add(this.hudGuideTitle)
+        this.root.add(this.hudItem1)
+        this.root.add(this.hudItem2)
+        this.root.add(this.hudItem3)
+        this.root.add(this.hudGuideSub)
         this.root.add(this.hudControls)
         this.win.root = this.root
 
         this.audio = new AudioEngine()
         this.stars = new StarField()
-        Console.log("INVADERS HURDLE! Harel Statecharts + FM Audio Graph + Time Dilation ready!")
+        Console.log("INVADERS HURDLE! 3 Levels x 5 Waves + Bosses + Power-Up Guide ready!")
+    }
+
+    showTitleMain() {
+        this.titleIconLife.setVisible(false)
+        this.titleIconLife.setPosition(-200.0, -200.0)
+        this.titleIconClock.setVisible(false)
+        this.titleIconClock.setPosition(-200.0, -200.0)
+        this.titleIconDouble.setVisible(false)
+        this.titleIconDouble.setPosition(-200.0, -200.0)
+        this.hudGuideTitle.setText("")
+        this.hudItem1.setText("")
+        this.hudItem2.setText("")
+        this.hudItem3.setText("")
+        this.hudGuideSub.setText("")
+        this.hudCenter.setText("        I N V A D E R S   H U R D L E !").setColor(56, 189, 248)
+        this.hudSub.setText("Click Canvas & Press SPACE / ENTER / START to Launch")
+    }
+
+    showTitleGuide() {
+        this.hudCenter.setText("")
+        this.hudSub.setText("")
+        this.hudGuideTitle.setText("      P O W E R - U P   I T E M S").setColor(56, 189, 248)
+        this.titleIconLife.setPosition(198.0, 232.0)
+        this.titleIconLife.setVisible(true)
+        this.titleIconClock.setPosition(198.0, 288.0)
+        this.titleIconClock.setVisible(true)
+        this.titleIconDouble.setPosition(198.0, 344.0)
+        this.titleIconDouble.setVisible(true)
+        this.hudItem1.setText("EXTRA LIFE  -  Restores +1 Ship Life")
+        this.hudItem2.setText("SLOW CLOCK  -  Slows Enemies & Music to 0.1x (6s)")
+        this.hudItem3.setText("DOUBLE SHOT -  Twin Wing Lasers (lost when hit)")
+        this.hudGuideSub.setText("3 Levels x 5 Waves + Bosses  |  Press SPACE / ENTER to Start")
+    }
+
+    hideTitleGuide() {
+        this.titleIconLife.setVisible(false)
+        this.titleIconLife.setPosition(-200.0, -200.0)
+        this.titleIconClock.setVisible(false)
+        this.titleIconClock.setPosition(-200.0, -200.0)
+        this.titleIconDouble.setVisible(false)
+        this.titleIconDouble.setPosition(-200.0, -200.0)
+        this.hudGuideTitle.setText("")
+        this.hudItem1.setText("")
+        this.hudItem2.setText("")
+        this.hudItem3.setText("")
+        this.hudGuideSub.setText("")
     }
 
     behavior {
@@ -1500,27 +2165,42 @@ unit MasterController {
             this.input.poll()
             this.seedClock = this.seedClock + 17
             if (this.seedClock > 2000000000) { this.seedClock = 1337 }
+            this.titleTick = this.titleTick + 1
+            guideOn: bool = ((this.titleTick / 260) % 2) == 1
+            if (guideOn != this.titleShowingGuide) {
+                this.titleShowingGuide = guideOn
+                if (guideOn) {
+                    this.showTitleGuide()
+                } else {
+                    this.showTitleMain()
+                }
+            }
             if (this.input.justPressed("start")) {
                 this.wantStart = true
             }
         }
         title.onEnter() {
             this.wantStart = false
+            this.titleTick = 0
+            this.titleShowingGuide = false
             this.fx.fadeLevel = 0
             this.fx.hyperWarp = false
+            this.fx.bossActive = false
+            this.fx.bossRamWarn = false
+            this.fx.clearDanmaku()
             this.audio.setTimeScale(1.0)
             this.audio.setMusicMode(0)
-            this.hudTop.setText("INVADERS HURDLE!  //  Harel Statecharts + FM Audio Graph")
-            this.hudCenter.setText("     I N V A D E R S   H U R D L E !").setColor(56, 189, 248)
-            this.hudSub.setText("Click Canvas & Press SPACE / ENTER / START to Launch")
+            this.hudTop.setText("INVADERS HURDLE!  //  3 Levels x 5 Waves + Bosses + FM Audio")
+            this.showTitleMain()
         }
         title.onExit() {
             this.wantStart = false
+            this.hideTitleGuide()
             this.session = new GameSession()
             this.session.ctx.seed(this.seedClock)
         }
 
-        playing: [ this.wantPauseToggle -> paused, this.session.ctx.lives <= 0 -> gameover ] {
+        playing: [ this.wantPauseToggle -> paused, this.session.ctx.lives <= 0 -> gameover, this.session.ctx.victory -> victory ] {
             this.input.poll()
             if (this.input.justPressed("pause") && this.session.ctx.stagePhase == 0) {
                 this.wantPauseToggle = true
@@ -1530,7 +2210,13 @@ unit MasterController {
             buffs: string = ""
             if (this.session.ctx.doubleShot) { buffs = "  [DOUBLE FIRE]" }
             if (this.session.ctx.enemyTimeScale < 0.95) { buffs = $"{buffs}  [SLOW-MO]" }
-            this.hudTop.setText($"SCORE: {this.session.ctx.score}  |  WAVE: {this.session.ctx.wave}  |  LIVES: {this.session.ctx.lives}  |  ENEMIES: {this.session.ctx.aliveAliens}{buffs}")
+            lvl: int32 = this.session.ctx.levelNum()
+            sub: int32 = this.session.ctx.subWaveNum()
+            if (this.session.ctx.bossWave()) {
+                this.hudTop.setText($"SCORE: {this.session.ctx.score}  |  LVL {lvl} BOSS (W{this.session.ctx.wave}/{MAX_WAVES})  |  LIVES: {this.session.ctx.lives}  |  BOSS HP: {this.fx.bossHp}/{this.fx.bossMaxHp}{buffs}")
+            } else {
+                this.hudTop.setText($"SCORE: {this.session.ctx.score}  |  LVL {lvl}-{sub} (W{this.session.ctx.wave}/{MAX_WAVES})  |  LIVES: {this.session.ctx.lives}  |  ENEMIES: {this.session.ctx.aliveAliens}{buffs}")
+            }
         }
         playing.onEnter() {
             this.wantPauseToggle = false
@@ -1543,7 +2229,7 @@ unit MasterController {
             this.input.poll()
             this.pauseBlink = this.pauseBlink + 1
             if (((this.pauseBlink / 28) % 2) == 0) {
-                this.hudCenter.setText("            P A U S E D").setColor(251, 191, 36)
+                this.hudCenter.setText("               P A U S E D").setColor(251, 191, 36)
             } else {
                 this.hudCenter.setText("")
             }
@@ -1564,7 +2250,7 @@ unit MasterController {
         }
 
         gameover: {
-            this.hudCenter.setText("          G A M E   O V E R").setColor(244, 63, 94)
+            this.hudCenter.setText("             G A M E   O V E R").setColor(244, 63, 94)
             this.gameoverRem = 5
             while (this.gameoverRem > 0) {
                 this.hudSub.setText($"Final Score: {this.lastScore}  |  Returning to Title in {this.gameoverRem}s...")
@@ -1580,6 +2266,39 @@ unit MasterController {
             this.session.teardown()
             this.session.kill()
             Console.log($"[MasterController] GameSession destroyed! Final score: {this.lastScore}")
+        }
+
+        victory: [ this.wantTitleReturn -> title ] {
+            this.input.poll()
+            this.victoryTick = this.victoryTick + 1
+            rem: int32 = 8 - (this.victoryTick / 60)
+            if (rem < 0) { rem = 0 }
+            if (rem != this.victoryLastRem) {
+                this.victoryLastRem = rem
+                this.hudSub.setText($"Final Score: {this.lastScore}  |  SPACE / ENTER or Title in {rem}s...")
+            }
+            if (this.input.justPressed("start") || this.victoryTick >= 480) {
+                this.wantTitleReturn = true
+            }
+        }
+        victory.onEnter() {
+            this.lastScore = this.session.ctx.score
+            this.wantTitleReturn = false
+            this.victoryTick = 0
+            this.victoryLastRem = 8
+            this.audio.setTimeScale(1.0)
+            this.audio.setMusicMode(0)
+            this.session.teardown()
+            this.session.kill()
+            this.hudTop.setText($"VICTORY!  //  ALL 15 WAVES & 3 BOSSES DEFEATED!  |  FINAL SCORE: {this.lastScore}")
+            this.hudGuideTitle.setText("   A L L   3   L E V E L S   C L E A R E D !").setColor(74, 222, 128)
+            this.hudCenter.setText("      C O N G R A T U L A T I O N S !").setColor(250, 204, 21)
+            this.hudSub.setText($"Final Score: {this.lastScore}  |  SPACE / ENTER or Title in 8s...")
+            Console.log($"[MasterController] VICTORY! All 15 waves cleared! Final score: {this.lastScore}")
+        }
+        victory.onExit() {
+            this.wantTitleReturn = false
+            this.hudGuideTitle.setText("")
         }
     }
 }

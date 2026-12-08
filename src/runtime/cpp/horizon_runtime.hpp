@@ -3315,6 +3315,10 @@ namespace Horizon {
                 raw_data = stbi_load_from_memory(vfsBytes.data(), static_cast<int>(vfsBytes.size()), &w, &h, &c, 0);
             } else {
                 raw_data = stbi_load(path.c_str(), &w, &h, &c, 0);
+                if (!raw_data) {
+                    std::string parentPath = "../" + path;
+                    raw_data = stbi_load(parentPath.c_str(), &w, &h, &c, 0);
+                }
             }
             if (!raw_data) {
                 std::cerr << "WARNING: Failed to load image from path: " << path << " (Reason: " << stbi_failure_reason() << ")\n";
@@ -4359,6 +4363,8 @@ namespace Horizon {
                     if (!self) return DefWindowProcA(hwnd, msg, wParam, lParam);
                     if (msg == WM_CLOSE || msg == WM_DESTROY) {
                         self->ui_active = false;
+                        Horizon::System::g_sigint_received.store(true, std::memory_order_release);
+                        if (self->frameManager) self->frameManager->close();
                         self->kill();
                         PostQuitMessage(0);
                         return 0;
@@ -4433,6 +4439,16 @@ namespace Horizon {
                 };
                 (void)mapVkToKey;
                 ui_thread = std::thread([this, title]() {
+                    // Request 1ms Windows OS timer resolution so 16ms frame sleeps hit true 60 FPS (not ~32 FPS!)
+                    static std::once_flag winTimerOnce;
+                    std::call_once(winTimerOnce, []() {
+                        HMODULE winmm = LoadLibraryA("winmm.dll");
+                        if (winmm) {
+                            using TimeBeginPeriodFn = UINT(WINAPI*)(UINT);
+                            auto fn = reinterpret_cast<TimeBeginPeriodFn>(GetProcAddress(winmm, "timeBeginPeriod"));
+                            if (fn) fn(1);
+                        }
+                    });
                     HINSTANCE hInst = GetModuleHandleA(nullptr);
                     static std::once_flag regOnce;
                     std::call_once(regOnce, [hInst]() {
@@ -4562,7 +4578,10 @@ namespace Horizon {
                 ui_active = false;
                 gpuInitCv.notify_all();
                 if (frameManager) frameManager->close();
-                if (ui_thread.joinable()) ui_thread.join();
+                if (ui_thread.joinable()) {
+                    if (ui_thread.get_id() == std::this_thread::get_id()) ui_thread.detach();
+                    else ui_thread.join();
+                }
                 delete frameManager;
                 frameManager = nullptr;
 #ifdef HORIZON_HAS_X11
@@ -5101,6 +5120,19 @@ namespace Horizon {
                         SetPixel(hdc, x + static_cast<int>(cmd.x * scaleX), y + static_cast<int>(cmd.y * scaleY), col);
                     }
                 }
+
+                for (auto* s : sprites) {
+                    if (s) {
+                        if (s->unitName == "Sprite") {
+                            auto pos = s->getPosition();
+                            int spx = x + static_cast<int>(pos.x * scaleX) - static_cast<int>(pos.x);
+                            int spy = y + static_cast<int>(pos.y * scaleY) - static_cast<int>(pos.y);
+                            s->drawLayout(d, win, gc, spx, spy, targetW, targetH);
+                        } else {
+                            s->drawLayout(d, win, gc, x, y, targetW, targetH);
+                        }
+                    }
+                }
 #else
                 (void)d; (void)win; (void)gc; (void)x; (void)y; (void)targetW; (void)targetH;
 #endif
@@ -5285,6 +5317,10 @@ namespace Horizon {
             GC sprite_gc = nullptr;
             Display* mask_display = nullptr;
             int maskW = 0, maskH = 0;
+#elif defined(_WIN32) && !defined(HORIZON_NO_X11)
+            HBITMAP winColorBmp = nullptr;
+            HBITMAP winMaskBmp = nullptr;
+            int winBmpW = 0, winBmpH = 0;
 #endif
             bool sprite_dirty = true;
             FrameBufferCanvas* attachedCanvas = nullptr;
@@ -5300,6 +5336,10 @@ namespace Horizon {
                     attachedCanvas = nullptr;
                     c->remove(this);
                 }
+#if defined(_WIN32) && !defined(HORIZON_NO_X11)
+                if (winColorBmp) { DeleteObject(winColorBmp); winColorBmp = nullptr; }
+                if (winMaskBmp)  { DeleteObject(winMaskBmp);  winMaskBmp = nullptr; }
+#endif
             }
 
             void setVisible(bool v) {
@@ -5450,6 +5490,108 @@ namespace Horizon {
                 XSetClipOrigin(d, gc, ipx, ipy);
                 XCopyArea(d, sprite_pixmap, win, gc, 0, 0, dstW, dstH, ipx, ipy);
                 XSetClipMask(d, gc, None);
+#elif defined(_WIN32) && !defined(HORIZON_NO_X11)
+                (void)d; (void)win; (void)width; (void)height;
+                HDC hdc = reinterpret_cast<HDC>(gc);
+                if (!hdc) return;
+                std::lock_guard<std::mutex> lock(mtx);
+                if (!visible) return;
+                int px = x + static_cast<int>(position.x);
+                int py = y + static_cast<int>(position.y);
+
+                if (!lastImg.data || lastImg.width <= 0 || lastImg.height <= 0) {
+                    int r = std::max(4, static_cast<int>(16.0f * std::abs(scale.x)));
+                    HBRUSH br = CreateSolidBrush(RGB(173, 255, 47));
+                    HPEN pn = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+                    HGDIOBJ oldBr = SelectObject(hdc, br);
+                    HGDIOBJ oldPn = SelectObject(hdc, pn);
+                    Ellipse(hdc, px - r, py - r, px + r, py + r);
+                    SelectObject(hdc, oldBr);
+                    SelectObject(hdc, oldPn);
+                    DeleteObject(br);
+                    DeleteObject(pn);
+                    return;
+                }
+
+                int srcW = lastImg.width;
+                int srcH = lastImg.height;
+                int srcC = lastImg.channels;
+                int dstW = static_cast<int>(srcW * std::abs(scale.x));
+                int dstH = static_cast<int>(srcH * std::abs(scale.y));
+                if (dstW <= 0 || dstH <= 0) return;
+
+                if (sprite_dirty || !winColorBmp || !winMaskBmp || winBmpW != dstW || winBmpH != dstH) {
+                    std::vector<uint32_t> colorBuf(dstW * dstH, 0x00000000u);
+                    std::vector<uint32_t> maskBuf(dstW * dstH, 0x00FFFFFFu);
+
+                    float cos_r = std::cos(-rotation);
+                    float sin_r = std::sin(-rotation);
+                    float srcCX = srcW / 2.0f;
+                    float srcCY = srcH / 2.0f;
+                    float dstCX = dstW / 2.0f;
+                    float dstCY = dstH / 2.0f;
+                    float scX = scale.x != 0.0f ? scale.x : 1.0f;
+                    float scY = scale.y != 0.0f ? scale.y : 1.0f;
+
+                    for (int dy = 0; dy < dstH; ++dy) {
+                        for (int dx = 0; dx < dstW; ++dx) {
+                            float tx = (dx - dstCX) / scX;
+                            float ty = (dy - dstCY) / scY;
+                            float sx = tx * cos_r - ty * sin_r + srcCX;
+                            float sy = tx * sin_r + ty * cos_r + srcCY;
+                            int isx = static_cast<int>(std::floor(sx));
+                            int isy = static_cast<int>(std::floor(sy));
+                            if (isx >= 0 && isx < srcW && isy >= 0 && isy < srcH) {
+                                int srcIdx = (isy * srcW + isx) * srcC;
+                                uint8_t r_col = lastImg.data[srcIdx];
+                                uint8_t g_col = lastImg.data[srcIdx + 1];
+                                uint8_t b_col = lastImg.data[srcIdx + 2];
+                                uint8_t a_col = (srcC >= 4) ? lastImg.data[srcIdx + 3] : 255;
+                                if (a_col > 127) {
+                                    colorBuf[dy * dstW + dx] = (static_cast<uint32_t>(r_col) << 16) | (static_cast<uint32_t>(g_col) << 8) | static_cast<uint32_t>(b_col);
+                                    maskBuf[dy * dstW + dx] = 0x00000000u;
+                                }
+                            }
+                        }
+                    }
+
+                    if (winColorBmp) { DeleteObject(winColorBmp); winColorBmp = nullptr; }
+                    if (winMaskBmp)  { DeleteObject(winMaskBmp);  winMaskBmp = nullptr; }
+
+                    BITMAPINFO bmi{};
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = dstW;
+                    bmi.bmiHeader.biHeight = -dstH;
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+
+                    void* pColorBits = nullptr;
+                    void* pMaskBits = nullptr;
+                    winColorBmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &pColorBits, nullptr, 0);
+                    winMaskBmp  = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &pMaskBits, nullptr, 0);
+                    if (winColorBmp && pColorBits) {
+                        std::memcpy(pColorBits, colorBuf.data(), colorBuf.size() * sizeof(uint32_t));
+                    }
+                    if (winMaskBmp && pMaskBits) {
+                        std::memcpy(pMaskBits, maskBuf.data(), maskBuf.size() * sizeof(uint32_t));
+                    }
+                    winBmpW = dstW;
+                    winBmpH = dstH;
+                    sprite_dirty = false;
+                }
+
+                if (winColorBmp && winMaskBmp) {
+                    int ipx = px - dstW / 2;
+                    int ipy = py - dstH / 2;
+                    HDC memDC = CreateCompatibleDC(hdc);
+                    HGDIOBJ oldBmp = SelectObject(memDC, winMaskBmp);
+                    BitBlt(hdc, ipx, ipy, dstW, dstH, memDC, 0, 0, SRCAND);
+                    SelectObject(memDC, winColorBmp);
+                    BitBlt(hdc, ipx, ipy, dstW, dstH, memDC, 0, 0, SRCPAINT);
+                    SelectObject(memDC, oldBmp);
+                    DeleteDC(memDC);
+                }
 #else
                 (void)d; (void)win; (void)gc; (void)x; (void)y; (void)width; (void)height;
 #endif

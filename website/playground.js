@@ -1928,8 +1928,11 @@ export class WasmRunner {
                 return;
             }
             const elapsed = (performance.now() - this.startTime) / 1000;
-            if (elapsed > 180) { // 3 minutes safety limit
-                this.playground.log(`[watchdog] WARNING: Quantum simulation aborted by safety watchdog! Execution exceeded 3 minutes.`, 'error');
+            // Interactive GUI/audio apps (games, synths) run until the user clicks Stop;
+            // only abort headless scripts after 3 minutes to guard against runaway loops.
+            const isInteractive = this.windows.size > 0 || this.fbcs.size > 0 || !!this._closeAudio;
+            if (!isInteractive && elapsed > 180) {
+                this.playground.log(`[watchdog] WARNING: Headless simulation aborted by safety watchdog! Execution exceeded 3 minutes.`, 'error');
                 this.playground.stopCode();
                 clearInterval(this.watchdogTimer);
             }

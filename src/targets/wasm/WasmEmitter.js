@@ -21,6 +21,8 @@ export class WasmEmitter {
         this.unitNames = new Set();
         this.structNames = new Set();
         this.topLevelFunctions = new Map();
+        this.topLevelGlobals = new Map(); // name -> { globalName, wasmType, horizonType }
+        this._topLevelVarDecls = new Set(); // AST nodes for top-level VariableDeclarations
         this.functionIndex = 0;
         this.localVars = [];        // stack of Maps for scoped locals
         this.currentLocals = null;  // current function's local var map
@@ -230,6 +232,9 @@ export class WasmEmitter {
 
         // Compile structs (define layouts)
         for (const s of structs) this._compileStruct(s);
+
+        // Register top-level variables/constants as WASM globals so units & functions can read/write them
+        this._registerTopLevelGlobals(topLevel);
 
         // Compile top-level functions
         for (const fn of fns) this._compileTopLevelFunction(fn);
@@ -600,6 +605,58 @@ export class WasmEmitter {
 
     // ─── Top-Level Compilation ───────────────────────────────────
 
+    _tryConstGlobalInit(node, wt) {
+        if (!node) return null;
+        let num = null;
+        if (node.type === 'IntegerLiteral' || node.type === 'FloatLiteral') {
+            num = node.value;
+        } else if (node.type === 'BooleanLiteral') {
+            num = node.value ? 1 : 0;
+        } else if (node.type === 'NullLiteral') {
+            num = 0;
+        } else if (node.type === 'UnaryExpression' && node.operator === '-' &&
+            (node.operand?.type === 'IntegerLiteral' || node.operand?.type === 'FloatLiteral')) {
+            num = -node.operand.value;
+        }
+        if (num === null) return null;
+        if (wt === binaryen.f32) return this.module.f32.const(num);
+        if (wt === binaryen.f64) return this.module.f64.const(num);
+        if (wt === binaryen.i64) return this.module.i64.const(num, 0);
+        return this.module.i32.const(num | 0);
+    }
+
+    _registerTopLevelGlobals(statements) {
+        for (const stmt of statements) {
+            if (stmt.type !== 'VariableDeclaration') continue;
+            if (this.topLevelGlobals.has(stmt.name)) continue;
+
+            let declaredType = stmt.varType;
+            if ((!declaredType || declaredType === 'auto') && stmt.value) {
+                const inferred = this._inferType(stmt.value);
+                if (inferred) declaredType = inferred;
+            }
+            const wt = this._horizonTypeToBinaryen(declaredType);
+            const globalName = `g.${stmt.name}`;
+
+            let initExpr = stmt.value ? this._tryConstGlobalInit(stmt.value, wt) : null;
+            if (!initExpr) {
+                if (wt === binaryen.f32) initExpr = this.module.f32.const(0);
+                else if (wt === binaryen.f64) initExpr = this.module.f64.const(0);
+                else if (wt === binaryen.i64) initExpr = this.module.i64.const(0, 0);
+                else initExpr = this.module.i32.const(0);
+            }
+
+            this.module.addGlobal(globalName, wt, true, initExpr);
+            this.topLevelGlobals.set(stmt.name, {
+                globalName,
+                wasmType: wt,
+                horizonType: declaredType || 'int32'
+            });
+            this._topLevelVarDecls.add(stmt);
+            this.varTypeMap.set(stmt.name, declaredType || 'int32');
+        }
+    }
+
     _compileTopLevel(statements) {
         this.currentLocals = new Map();
         this.localCounter = 0;
@@ -861,6 +918,25 @@ export class WasmEmitter {
     // ─── Variable Declaration ────────────────────────────────────
 
     _compileVarDecl(node) {
+        // Top-level variable/const declaration: initialize its WASM global in _start
+        if (this._topLevelVarDecls.has(node) && this.topLevelGlobals.has(node.name)) {
+            const g = this.topLevelGlobals.get(node.name);
+            if (node.value) {
+                let val = this._compileExpression(node.value);
+                if (val !== null) {
+                    if (binaryen.Expression.getType(val) === binaryen.none) {
+                        if (g.wasmType === binaryen.f32) val = this.module.f32.const(0);
+                        else if (g.wasmType === binaryen.f64) val = this.module.f64.const(0);
+                        else if (g.wasmType === binaryen.i64) val = this.module.i64.const(0, 0);
+                        else val = this.module.i32.const(0);
+                    }
+                    val = this._autoCast(val, g.wasmType);
+                    return this.module.global.set(g.globalName, val);
+                }
+            }
+            return null;
+        }
+
         const wt = this._horizonTypeToBinaryen(node.varType);
         const idx = this._addLocal(node.name, wt);
 
@@ -946,6 +1022,15 @@ export class WasmEmitter {
                         }
                     }
                 }
+            }
+
+            // Handle top-level global variable assignment
+            if (idx === undefined && this.topLevelGlobals.has(name)) {
+                const g = this.topLevelGlobals.get(name);
+                let val = this._compileExpression(node.value);
+                if (val === null) return null;
+                val = this._autoCast(val, g.wasmType);
+                return this.module.global.set(g.globalName, val);
             }
 
             // Implicit declaration
@@ -1370,6 +1455,12 @@ export class WasmEmitter {
                     );
                 }
             }
+        }
+
+        // Handle top-level module globals / constants
+        if (this.topLevelGlobals.has(node.name)) {
+            const g = this.topLevelGlobals.get(node.name);
+            return this.module.global.get(g.globalName, g.wasmType);
         }
 
         // Unknown identifier — return 0
