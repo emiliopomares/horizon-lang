@@ -45,10 +45,18 @@ statement
     | ifStmt                                                # StmtIf
     | BREAK                                                 # StmtBreak
     | CONTINUE                                              # StmtContinue
-    | expression ((ARROW_LEFT | ARROW_RIGHT) expression)+     # StmtConnection
+    | pipeNode ((ARROW_LEFT | ARROW_RIGHT) pipeNode)+         # StmtConnection
     | expression CARET IDENT LPAREN argumentList? RPAREN    # StmtNotify
     | IDENT DOT STAR CARET IDENT LPAREN argumentList? RPAREN # StmtBroadcast
     | expression                                            # StmtExpression
+    ;
+
+pipeNode
+    : expression (COLON pipePort)?
+    ;
+
+pipePort
+    : IDENT (LBRACKET expression RBRACKET)?
     ;
 
 metaBlock

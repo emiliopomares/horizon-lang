@@ -138,12 +138,16 @@ class SemanticAnalyzer {
         return null;
     }
 
-    _findDefaultPort(unitType, kind) {
-        if (!unitType || typeof unitType !== 'string') return null;
-        if (unitType.startsWith('inlet ') || unitType.startsWith('outlet ')) return null;
+    _findDefaultPortInfo(unitType, kind) {
+        if (!unitType || typeof unitType !== 'string') return { port: null, ambiguous: false, ports: [] };
+        if (unitType.startsWith('inlet ') || unitType.startsWith('outlet ') ||
+            unitType.startsWith('[inlet ') || unitType.startsWith('[outlet ')) {
+            return { port: null, ambiguous: false, ports: [] };
+        }
         const base = this._stripGenericArgs(unitType);
         const preferredName = kind === 'outlet' ? 'output' : 'input';
         const prefix = kind === 'outlet' ? 'outlet ' : 'inlet ';
+        const listPrefix = kind === 'outlet' ? '[outlet ' : '[inlet ';
         const declKind = kind === 'outlet' ? 'OutletDeclaration' : 'InletDeclaration';
 
         if (this.units.has(base)) {
@@ -155,9 +159,10 @@ class SemanticAnalyzer {
                 const decl = entry?.node || entry;
                 if (!decl) return;
                 for (const m of decl.body || []) {
+                    const vt = typeof m.varType === 'string' ? m.varType.trim() : '';
                     const isMatch = m.type === declKind ||
-                        (m.type === 'VariableDeclaration' && typeof m.varType === 'string' && m.varType.startsWith(prefix));
-                    if (isMatch && m.name) {
+                        (m.type === 'VariableDeclaration' && (vt.startsWith(prefix) || vt.startsWith(listPrefix)));
+                    if (isMatch && m.name && !ports.includes(m.name)) {
                         ports.push(m.name);
                     }
                 }
@@ -167,9 +172,10 @@ class SemanticAnalyzer {
                 }
             };
             collectPorts(base);
-            if (ports.includes(preferredName)) return preferredName;
-            if (ports.length === 1) return ports[0];
-            return null;
+            if (ports.includes(preferredName)) return { port: preferredName, ambiguous: false, ports };
+            if (ports.length === 1) return { port: ports[0], ambiguous: false, ports };
+            if (ports.length > 1) return { port: null, ambiguous: true, ports };
+            return { port: null, ambiguous: false, ports: [] };
         }
 
         const lookupName = base.includes('.') ? base.split('.').pop() : base;
@@ -185,10 +191,15 @@ class SemanticAnalyzer {
             const portMap = kind === 'outlet' ? sym.outlets : sym.inlets;
             if (!portMap) continue;
             const keys = Object.keys(portMap);
-            if (keys.includes(preferredName)) return preferredName;
-            if (keys.length === 1) return keys[0];
+            if (keys.includes(preferredName)) return { port: preferredName, ambiguous: false, ports: keys };
+            if (keys.length === 1) return { port: keys[0], ambiguous: false, ports: keys };
+            if (keys.length > 1) return { port: null, ambiguous: true, ports: keys };
         }
-        return null;
+        return { port: null, ambiguous: false, ports: [] };
+    }
+
+    _findDefaultPort(unitType, kind) {
+        return this._findDefaultPortInfo(unitType, kind).port;
     }
 
     _getHzNamespaceFile(alias, ctx) {
@@ -1941,18 +1952,78 @@ class SemanticAnalyzer {
         } else if (node.type === 'ConnectionChain') {
             for (const c of node.connections) this.checkNode(c, ctx);
         } else if (node.type === 'ConnectionStatement') {
-            const leftType = this.checkNode(node.left, ctx) || this.resolveType(node.left, ctx);
-            const rightType = this.checkNode(node.right, ctx) || this.resolveType(node.right, ctx);
+            const extractPortOwner = (expr, exprType) => {
+                if (!expr || !exprType || typeof exprType !== 'string') return expr;
+                if (exprType.startsWith('inlet ') || exprType.startsWith('[inlet ')) {
+                    if (expr.type === 'MemberAccess') return expr.object;
+                    if (expr.type === 'IndexAccess' && expr.object?.type === 'MemberAccess') return expr.object.object;
+                }
+                return expr;
+            };
+            const applyExitPort = (baseExpr, baseType, exitPort) => {
+                const owner = extractPortOwner(baseExpr, baseType);
+                let outExpr = {
+                    type: 'MemberAccess',
+                    object: owner,
+                    member: exitPort.name,
+                    line: node.line,
+                    column: node.column
+                };
+                if (exitPort.index) {
+                    outExpr = {
+                        type: 'IndexAccess',
+                        object: outExpr,
+                        index: exitPort.index,
+                        line: node.line,
+                        column: node.column
+                    };
+                }
+                return outExpr;
+            };
+
+            let leftType = this.checkNode(node.left, ctx) || this.resolveType(node.left, ctx);
+            if (node.operator !== '<-') {
+                if (node.leftExitPort) {
+                    node.left = applyExitPort(node.left, leftType, node.leftExitPort);
+                    leftType = this.checkNode(node.left, ctx) || this.resolveType(node.left, ctx);
+                } else if (node.fromChain && typeof leftType === 'string' && (leftType.startsWith('inlet ') || leftType.startsWith('[inlet '))) {
+                    // Chain continuation `A -> B.inA -> C`: climb from inlet `B.inA` to owning unit `B`
+                    node.left = extractPortOwner(node.left, leftType);
+                    leftType = this.checkNode(node.left, ctx) || this.resolveType(node.left, ctx);
+                }
+            }
+            let rightType = this.checkNode(node.right, ctx) || this.resolveType(node.right, ctx);
+            if (node.operator === '<-' && node.rightExitPort) {
+                node.right = applyExitPort(node.right, rightType, node.rightExitPort);
+                rightType = this.checkNode(node.right, ctx) || this.resolveType(node.right, ctx);
+            }
+
             if (node.operator === '<-') {
-                const leftPort = this._findDefaultPort(leftType, 'inlet');
-                if (leftPort) node._resolvedLeftPort = leftPort;
-                const rightPort = this._findDefaultPort(rightType, 'outlet');
-                if (rightPort) node._resolvedRightPort = rightPort;
+                const leftInfo = this._findDefaultPortInfo(leftType, 'inlet');
+                if (leftInfo.ambiguous) {
+                    this.error(`Ambiguous connection target '${leftType}': unit has multiple inlets (${leftInfo.ports.map(p => `'${p}'`).join(', ')}). Specify one explicitly (e.g. '.${leftInfo.ports[0]}')`, node, ctx);
+                } else if (leftInfo.port) {
+                    node._resolvedLeftPort = leftInfo.port;
+                }
+                const rightInfo = this._findDefaultPortInfo(rightType, 'outlet');
+                if (rightInfo.ambiguous) {
+                    this.error(`Ambiguous connection source '${rightType}': unit has multiple outlets (${rightInfo.ports.map(p => `'${p}'`).join(', ')}). Specify one explicitly (e.g. '.${rightInfo.ports[0]}')`, node, ctx);
+                } else if (rightInfo.port) {
+                    node._resolvedRightPort = rightInfo.port;
+                }
             } else {
-                const leftPort = this._findDefaultPort(leftType, 'outlet');
-                if (leftPort) node._resolvedLeftPort = leftPort;
-                const rightPort = this._findDefaultPort(rightType, 'inlet');
-                if (rightPort) node._resolvedRightPort = rightPort;
+                const leftInfo = this._findDefaultPortInfo(leftType, 'outlet');
+                if (leftInfo.ambiguous) {
+                    this.error(`Ambiguous connection source '${leftType}': unit has multiple outlets (${leftInfo.ports.map(p => `'${p}'`).join(', ')}). Specify one explicitly (e.g. ':${leftInfo.ports[0]}' or '.${leftInfo.ports[0]}')`, node, ctx);
+                } else if (leftInfo.port) {
+                    node._resolvedLeftPort = leftInfo.port;
+                }
+                const rightInfo = this._findDefaultPortInfo(rightType, 'inlet');
+                if (rightInfo.ambiguous) {
+                    this.error(`Ambiguous connection target '${rightType}': unit has multiple inlets (${rightInfo.ports.map(p => `'${p}'`).join(', ')}). Specify one explicitly (e.g. '.${rightInfo.ports[0]}')`, node, ctx);
+                } else if (rightInfo.port) {
+                    node._resolvedRightPort = rightInfo.port;
+                }
             }
         } else if (node.type === 'NotifyStatement') {
             this.checkNode(node.object, ctx);

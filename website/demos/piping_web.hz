@@ -95,12 +95,10 @@ unit PipingWebDemo {
         this.input.bindAction("swC", "3", "west")
 
         // Declarative reactive piping: (A AND B) XOR C -> Lamp
-        // Single-port ends omit .output / .input; multi-input gates name inA / inB.
-        this.swA -> this.gateAnd.inA
+        // Chained train through multi-input gates (`-> gate.inA -> ...`) + secondary branches!
+        this.swA -> this.gateAnd.inA -> this.gateXor.inA -> this.lamp
         this.swB -> this.gateAnd.inB
-        this.gateAnd -> this.gateXor.inA
         this.swC -> this.gateXor.inB
-        this.gateXor -> this.lamp
 
         this.hud.setPosition(18, 18).setColor(226, 232, 240)
         this.root.add(this.canvas)

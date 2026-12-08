@@ -103,8 +103,23 @@ class ASTBuilder extends HorizonParserVisitor {
     visitStmtBreak() { return AST.BreakStatement(); }
     visitStmtContinue() { return AST.ContinueStatement(); }
 
+    visitPipePort(ctx) {
+        return {
+            name: ctx.IDENT().getText(),
+            index: ctx.expression() ? this.visit(ctx.expression()) : null
+        };
+    }
+
+    visitPipeNode(ctx) {
+        return {
+            expr: this.visit(ctx.expression()),
+            exitPort: ctx.pipePort() ? this.visit(ctx.pipePort()) : null,
+            ctx
+        };
+    }
+
     visitStmtConnection(ctx) {
-        const exprs = ctx.expression().map(e => this.visit(e));
+        const nodes = ctx.pipeNode().map(p => this.visit(p));
         const ops = [];
         for (const child of (ctx.children || [])) {
             const sym = child.symbol;
@@ -112,15 +127,22 @@ class ASTBuilder extends HorizonParserVisitor {
                 ops.push(sym.type === HorizonLexer.ARROW_LEFT ? '<-' : '->');
             }
         }
+        const buildConn = (i) => {
+            const op = ops[i];
+            const leftNode = nodes[i];
+            const rightNode = nodes[i + 1];
+            const conn = AST.ConnectionStatement(leftNode.expr, op, rightNode.expr);
+            if (leftNode.exitPort) conn.leftExitPort = leftNode.exitPort;
+            if (rightNode.exitPort && op === '<-') conn.rightExitPort = rightNode.exitPort;
+            if (i > 0) conn.fromChain = true;
+            return this._attachLoc(conn, leftNode.ctx);
+        };
         if (ops.length === 1) {
-            return AST.ConnectionStatement(exprs[0], ops[0], exprs[1]);
+            return buildConn(0);
         }
         return {
             type: 'ConnectionChain',
-            connections: ops.map((op, i) => {
-                const conn = AST.ConnectionStatement(exprs[i], op, exprs[i + 1]);
-                return this._attachLoc(conn, ctx.expression(i));
-            })
+            connections: ops.map((_, i) => buildConn(i))
         };
     }
 

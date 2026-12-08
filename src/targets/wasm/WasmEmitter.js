@@ -799,17 +799,20 @@ export class WasmEmitter {
             return { ptr: this._compileExpression(node), offset: -9999 };
         }
         // Unit-to-unit shorthand (`unitA -> unitB`): resolve default outlet (for src) or default inlet (for dst)
-        if (nodeType && !nodeType.startsWith('inlet ') && !nodeType.startsWith('outlet ') && this.memory.getUnitLayout(nodeType)) {
+        if (nodeType && !nodeType.startsWith('inlet ') && !nodeType.startsWith('outlet ') &&
+            !nodeType.startsWith('[inlet ') && !nodeType.startsWith('[outlet ') && this.memory.getUnitLayout(nodeType)) {
             const targetLayout = this.memory.getUnitLayout(nodeType);
             const prefix = role === 'src' ? 'outlet ' : 'inlet ';
+            const listPrefix = role === 'src' ? '[outlet ' : '[inlet ';
             const preferred = role === 'src' ? 'output' : 'input';
             let portField = null;
-            if (targetLayout.fields[preferred] && (targetLayout.fields[preferred].horizonType || '').startsWith(prefix)) {
+            if (targetLayout.fields[preferred] && ((targetLayout.fields[preferred].horizonType || '').startsWith(prefix) || (targetLayout.fields[preferred].horizonType || '').startsWith(listPrefix))) {
                 portField = targetLayout.fields[preferred];
             } else {
                 for (const fname of Object.keys(targetLayout.fields)) {
                     const f = targetLayout.fields[fname];
-                    if (f && (f.horizonType || '').startsWith(prefix)) {
+                    const ht = (f && f.horizonType) ? f.horizonType : '';
+                    if (ht.startsWith(prefix) || ht.startsWith(listPrefix)) {
                         portField = f;
                         break;
                     }

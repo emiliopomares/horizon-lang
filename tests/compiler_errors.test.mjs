@@ -417,6 +417,12 @@ const negativeCategories = [
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Core affinity slice start must be an integer type/,
                 source: `arr: [int32] = [int32].alloc(10)\n@parallel["a":2] for i: int32 in 0..10 {\n    arr[i] = i\n}\n`
+            },
+            {
+                name: 'Ambiguous pipe connection on multi-inlet unit',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /Ambiguous connection target.*multiple inlets/,
+                source: `unit Src {\n    output: outlet int32\n}\nunit DualGate {\n    inA: inlet int32\n    inB: inlet int32\n    output: outlet int32\n}\ns: Src = new Src()\ng: DualGate = new DualGate()\ns -> g\n`
             }
         ]
     }
@@ -434,6 +440,10 @@ const positiveCases = [
     {
         name: 'Valid cfor + afterUpdate + nested aggregate coercion + valid bool precondition',
         source: `struct Vec2 {\n    x: float32\n    y: float32\n}\nstruct Box {\n    pos: Vec2\n    size: Vec2\n}\nclampPositive(x: int32): int32 [x >= 0] {\n    return x\n}\nunit Worker {\n    box: Box = { pos = { x = 1.0, y = 2.0 }, size = { 3.0, 4.0 } }\n    behavior {\n        idle: {\n            v: int32 = clampPositive(5)\n        }\n        idle.afterUpdate(s: State) {\n            cfor i in 0..3 {\n                stepVal: int32 = i + 1\n            }\n        }\n    }\n}\n`
+    },
+    {
+        name: 'Valid chained piping (B.inA -> C, B.inA : outB -> C, [inlet T] auto-append)',
+        source: `unit Src {\n    output: outlet float32\n}\nunit DualNode {\n    inA: inlet float32\n    inB: inlet float32\n    outA: outlet float32\n    outB: outlet float32\n}\nunit SingleOutGate {\n    inA: inlet float32\n    inB: inlet float32\n    output: outlet float32\n}\nunit Mixer {\n    inputs: [inlet float32] = []\n    output: outlet float32\n}\nunit Sink {\n    input: inlet float32\n}\na: Src = new Src()\nb: DualNode = new DualNode()\ng: SingleOutGate = new SingleOutGate()\nm: Mixer = new Mixer()\ns: Sink = new Sink()\na -> b.inA : outB -> g.inA -> m -> s\na -> b.inB\na -> g.inB\na -> m\n`
     }
 ];
 

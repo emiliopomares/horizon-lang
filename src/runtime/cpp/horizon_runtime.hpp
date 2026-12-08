@@ -3157,6 +3157,12 @@ namespace Horizon {
                     std::lock_guard<std::mutex> istate_lock(inlet._state->mtx);
                     inlet._state->connectedOutlet = this;
                 }
+
+                // Auto-append overload for `[inlet T]` lists (e.g. N-input mixers: `src -> mixer`)
+                void connect(Horizon::HorizonList<Inlet<T>>& inletList) {
+                    inletList.emplace_back();
+                    connect(inletList.back());
+                }
                 template<typename F>
                 void onUpdate(F cb) {
                     auto in = std::make_shared<Inlet<T>>();

@@ -87,16 +87,13 @@ unit PipingCircuitDemo {
         this.sw.outputs[0] -> this.bulb1
 
         // Channel 1 (middle): Switch[1] -> Dup1 -> (top: Bulb 1, bottom: Dup2 -> Bulb 2 & Bulb 3)
-        this.sw.outputs[1] -> this.dup1
-        this.dup1.outputs[0] -> this.bulb1
-        this.dup1.outputs[1] -> this.dup2
-        this.dup2.outputs[0] -> this.bulb2
+        this.sw.outputs[1] -> this.dup1 : outputs[0] -> this.bulb1
+        this.dup1.outputs[1] -> this.dup2 : outputs[0] -> this.bulb2
         this.dup2.outputs[1] -> this.bulb3
 
-        // Channel 2 (bottom): Switch[2] -> AND(inA), Button B -> AND(inB), AND -> Bulb 4
-        this.sw.outputs[2] -> this.andGate.inA
+        // Channel 2 (bottom): Switch[2] -> AND(inA) -> Bulb 4, Button B -> AND(inB)
+        this.sw.outputs[2] -> this.andGate.inA -> this.bulb4
         this.btnB -> this.andGate.inB
-        this.andGate -> this.bulb4
 
         this.sw.setChannel(0)
 
