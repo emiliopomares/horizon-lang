@@ -1920,6 +1920,15 @@ export class WasmRunner {
                         if (!pipeline) {
                             const wgsl = readStr(wgslPtr, wgslLen);
                             const mod = device.createShaderModule({ code: wgsl });
+                            if (mod.getCompilationInfo) {
+                                mod.getCompilationInfo().then((info) => {
+                                    for (const m of info.messages || []) {
+                                        if (m.type === 'error') {
+                                            self.playground.log(`[WebGPU WGSL error L${m.lineNum}:${m.linePos}] ${m.message}`, 'error');
+                                        }
+                                    }
+                                });
+                            }
                             pipeline = device.createComputePipeline({
                                 layout: 'auto',
                                 compute: { module: mod, entryPoint: 'main' }

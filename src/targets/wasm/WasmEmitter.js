@@ -4688,7 +4688,7 @@ export class WasmEmitter {
                     const nextPc = ++this.pcCounter;
 
                     this.activeSegmentExprs.push(
-                        this.module.local.set(uListLocal, this.module.call('horizon_collections.list_create', [this.module.i32.const(kernel.uniforms.length)], binaryen.i32))
+                        this.module.local.set(uListLocal, this.module.call('horizon_collections.list_create', [this.module.i32.const(0)], binaryen.i32))
                     );
                     for (const u of kernel.uniforms) {
                         const valExpr = this._compileIdentifier({ type: 'Identifier', name: u.name });
