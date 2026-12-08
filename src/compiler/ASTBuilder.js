@@ -468,7 +468,17 @@ class ASTBuilder extends HorizonParserVisitor {
     // ─── Functions, Structs, Classes, Units, Interfaces ─────────────────
 
     visitGenericParams(ctx) {
-        return ctx.IDENT().map(id => id.getText());
+        const names = [];
+        const bounds = {};
+        for (const gp of (ctx.genericParam() || [])) {
+            const name = gp.IDENT().getText();
+            names.push(name);
+            if (gp.type()) {
+                bounds[name] = this.visit(gp.type());
+            }
+        }
+        names.bounds = bounds;
+        return names;
     }
 
     visitBaseTypeList(ctx) {
@@ -484,6 +494,7 @@ class ASTBuilder extends HorizonParserVisitor {
         const guard = ctx.guard ? this.visit(ctx.guard) : null;
         const { statements, catchClauses } = this.visit(ctx.blockWithCatch());
         const node = AST.FunctionDeclaration(name, parameters, returnType, statements, catchClauses, decorators, genericParams);
+        if (genericParams.bounds && Object.keys(genericParams.bounds).length > 0) node.genericBounds = genericParams.bounds;
         node.guard = guard;
         if (ctx.guard) node.guardText = ctx.guard.getText();
         return node;
@@ -493,7 +504,9 @@ class ASTBuilder extends HorizonParserVisitor {
         const name = ctx.IDENT().getText();
         const genericParams = ctx.genericParams() ? this.visit(ctx.genericParams()) : [];
         const members = ctx.structMember() ? ctx.structMember().map(m => this.visit(m)) : [];
-        return AST.StructDeclaration(name, members, genericParams);
+        const node = AST.StructDeclaration(name, members, genericParams);
+        if (genericParams.bounds && Object.keys(genericParams.bounds).length > 0) node.genericBounds = genericParams.bounds;
+        return node;
     }
 
     visitStructMember(ctx) {
@@ -508,7 +521,9 @@ class ASTBuilder extends HorizonParserVisitor {
         const genericParams = ctx.genericParams() ? this.visit(ctx.genericParams()) : [];
         const baseTypes = ctx.baseTypeList() ? this.visit(ctx.baseTypeList()) : [];
         const bodyElements = ctx.classBodyElement() ? ctx.classBodyElement().map(e => this.visit(e)).filter(Boolean) : [];
-        return AST.ClassDeclaration(name, bodyElements, baseTypes, genericParams);
+        const node = AST.ClassDeclaration(name, bodyElements, baseTypes, genericParams);
+        if (genericParams.bounds && Object.keys(genericParams.bounds).length > 0) node.genericBounds = genericParams.bounds;
+        return node;
     }
 
     visitClassBodyElement(ctx) {
@@ -523,7 +538,9 @@ class ASTBuilder extends HorizonParserVisitor {
         const genericParams = ctx.genericParams() ? this.visit(ctx.genericParams()) : [];
         const baseTypes = ctx.baseTypeList() ? this.visit(ctx.baseTypeList()) : [];
         const bodyElements = ctx.unitBodyElement() ? ctx.unitBodyElement().map(e => this.visit(e)).filter(Boolean) : [];
-        return AST.UnitDeclaration(name, bodyElements, baseTypes, genericParams, isSingleton);
+        const node = AST.UnitDeclaration(name, bodyElements, baseTypes, genericParams, isSingleton);
+        if (genericParams.bounds && Object.keys(genericParams.bounds).length > 0) node.genericBounds = genericParams.bounds;
+        return node;
     }
 
     visitInterfaceDecl(ctx) {

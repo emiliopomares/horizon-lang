@@ -56,6 +56,7 @@ export class WasmEmitter {
      * Returns a Uint8Array of the .wasm bytecode.
      */
     emit(ast) {
+        ast = this._monomorphizeAst(ast);
         this.ast = ast;
 
         // First pass: collect declarations (unit/class/struct/fn names) and recursively collect string constants
@@ -157,6 +158,174 @@ export class WasmEmitter {
                 resultType
             );
         }
+    }
+
+    // ─── Generics Monomorphization Pass ──────────────────────────
+
+    _monomorphizeAst(ast) {
+        if (!ast || !Array.isArray(ast.statements)) return ast;
+
+        const genericDecls = new Map(); // baseName -> AST decl node
+        for (const stmt of ast.statements) {
+            if ((stmt.type === 'UnitDeclaration' || stmt.type === 'ClassDeclaration' ||
+                 stmt.type === 'StructDeclaration' || stmt.type === 'FunctionDeclaration') &&
+                stmt.genericParams && stmt.genericParams.length > 0) {
+                genericDecls.set(stmt.name, stmt);
+            }
+        }
+        if (genericDecls.size === 0) return ast;
+
+        const splitArgs = (inner) => {
+            const out = [];
+            let depth = 0, cur = '';
+            for (const ch of inner) {
+                if (ch === '<' || ch === '[' || ch === '{') depth++;
+                else if (ch === '>' || ch === ']' || ch === '}') depth--;
+                if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; }
+                else cur += ch;
+            }
+            if (cur.trim()) out.push(cur.trim());
+            return out;
+        };
+
+        const parseGenericType = (t) => {
+            if (!t || typeof t !== 'string') return null;
+            const s = t.trim();
+            const lt = s.indexOf('<');
+            if (lt < 0 || !s.endsWith('>')) return null;
+            const base = s.slice(0, lt).trim();
+            const args = splitArgs(s.slice(lt + 1, -1));
+            return { base, args };
+        };
+
+        const mangle = (base, args) =>
+            `${base}__${args.map(a => a.trim().replace(/[^a-zA-Z0-9_]/g, '_')).join('__')}`;
+
+        const subTypeStr = (t, gParams, gArgs) => {
+            if (!t || typeof t !== 'string') return t;
+            let res = t;
+            for (let i = 0; i < Math.min(gParams.length, gArgs.length); i++) {
+                const re = new RegExp(`\\b${gParams[i]}\\b`, 'g');
+                res = res.replace(re, gArgs[i]);
+            }
+            return res;
+        };
+
+        const rewriteTypeStr = (t, queueInst) => {
+            if (!t || typeof t !== 'string') return t;
+            const s = t.trim();
+            if (s.startsWith('inlet ')) return `inlet ${rewriteTypeStr(s.slice(6), queueInst)}`;
+            if (s.startsWith('outlet ')) return `outlet ${rewriteTypeStr(s.slice(7), queueInst)}`;
+            if (s.startsWith('[') && s.endsWith(']')) return `[${rewriteTypeStr(s.slice(1, -1), queueInst)}]`;
+            const parsed = parseGenericType(s);
+            if (parsed && genericDecls.has(parsed.base)) {
+                const resolvedArgs = parsed.args.map(a => rewriteTypeStr(a, queueInst));
+                const mangled = mangle(parsed.base, resolvedArgs);
+                queueInst(parsed.base, resolvedArgs, mangled);
+                return mangled;
+            }
+            return t;
+        };
+
+        const instantiated = new Map(); // mangledName -> cloned specialized AST node
+        const workQueue = [];
+
+        const queueInst = (base, args, mangled) => {
+            if (instantiated.has(mangled)) return;
+            const tpl = genericDecls.get(base);
+            if (!tpl) return;
+            // Skip if any arg is still an unresolved generic param
+            if (args.some(a => tpl.genericParams.includes(a))) return;
+            const clone = structuredClone(tpl);
+            clone.name = mangled;
+            clone.genericParams = [];
+            delete clone.genericBounds;
+            // Substitute type params throughout the cloned AST
+            const subNode = (n) => {
+                if (!n || typeof n !== 'object') return;
+                if (Array.isArray(n)) { for (const item of n) subNode(item); return; }
+                for (const key of ['varType', 'returnType', 'type', 'targetType', 'elementType', '_resolvedType', '_scrutineeType', '_resolvedReturnType']) {
+                    if (typeof n[key] === 'string' && key !== 'type') {
+                        n[key] = subTypeStr(n[key], tpl.genericParams, args);
+                    }
+                }
+                if (n.type === 'Parameter' && typeof n.type === 'string') {
+                    // Parameter AST node uses varType or paramType
+                }
+                if (n.type === 'NewExpression' && typeof n.callee === 'string') {
+                    n.callee = subTypeStr(n.callee, tpl.genericParams, args);
+                }
+                if (n.type === 'NewExpression' && n.callee && typeof n.callee.name === 'string') {
+                    n.callee.name = subTypeStr(n.callee.name, tpl.genericParams, args);
+                }
+                if (Array.isArray(n.typeArgs)) {
+                    n.typeArgs = n.typeArgs.map(a => subTypeStr(a, tpl.genericParams, args));
+                }
+                if (Array.isArray(n._inferredTypeArgs)) {
+                    n._inferredTypeArgs = n._inferredTypeArgs.map(a => subTypeStr(a, tpl.genericParams, args));
+                }
+                for (const k of Object.keys(n)) {
+                    if (k === '_sourceFile') continue;
+                    const v = n[k];
+                    if (v && typeof v === 'object') subNode(v);
+                }
+            };
+            subNode(clone);
+            instantiated.set(mangled, clone);
+            workQueue.push(clone);
+        };
+
+        const rewriteNode = (n) => {
+            if (!n || typeof n !== 'object') return;
+            if (Array.isArray(n)) { for (const item of n) rewriteNode(item); return; }
+
+            for (const key of ['varType', 'returnType', 'targetType', 'elementType', '_resolvedType', '_scrutineeType', '_resolvedReturnType']) {
+                if (typeof n[key] === 'string') {
+                    n[key] = rewriteTypeStr(n[key], queueInst);
+                }
+            }
+            if (n.type === 'NewExpression') {
+                if (typeof n.callee === 'string') {
+                    n.callee = rewriteTypeStr(n.callee, queueInst);
+                } else if (n.callee && typeof n.callee.name === 'string') {
+                    n.callee.name = rewriteTypeStr(n.callee.name, queueInst);
+                }
+            }
+            if (n.type === 'FunctionCall' && n.callee && n.callee.type === 'Identifier') {
+                const raw = n.callee.name;
+                const parsed = parseGenericType(raw);
+                const base = parsed ? parsed.base : raw;
+                const rawArgs = (n.typeArgs && n.typeArgs.length > 0)
+                    ? n.typeArgs
+                    : (parsed ? parsed.args : (n._inferredTypeArgs || null));
+                if (genericDecls.has(base) && rawArgs && rawArgs.length > 0) {
+                    const resolvedArgs = rawArgs.map(a => rewriteTypeStr(a, queueInst));
+                    const mangled = mangle(base, resolvedArgs);
+                    queueInst(base, resolvedArgs, mangled);
+                    n.callee.name = mangled;
+                    delete n.typeArgs;
+                }
+            }
+            for (const k of Object.keys(n)) {
+                if (k === '_sourceFile') continue;
+                const v = n[k];
+                if (v && typeof v === 'object') rewriteNode(v);
+            }
+        };
+
+        const nonGenericStmts = ast.statements.filter(s => !genericDecls.has(s.name) || !(s.genericParams && s.genericParams.length > 0));
+        for (const stmt of nonGenericStmts) {
+            rewriteNode(stmt);
+        }
+        while (workQueue.length > 0) {
+            const spec = workQueue.shift();
+            rewriteNode(spec);
+        }
+
+        return {
+            ...ast,
+            statements: [...instantiated.values(), ...nonGenericStmts]
+        };
     }
 
     // ─── Declaration Collection ──────────────────────────────────

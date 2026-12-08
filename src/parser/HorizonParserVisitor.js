@@ -360,6 +360,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#genericParam.
+	visitGenericParam(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#baseTypeList.
 	visitBaseTypeList(ctx) {
 	  return this.visitChildren(ctx);

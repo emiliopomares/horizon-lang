@@ -435,6 +435,18 @@ const negativeCategories = [
                 expectedKind: 'HorizonSemanticError',
                 expectedPattern: /Type 'GhostType' is not defined/,
                 source: `x: int32 = 5\nmatch (x) {\n    g: GhostType => x = 0\n    _ => x = 1\n}\n`
+            },
+            {
+                name: 'Generic bound violation on class/unit instantiation',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /does not satisfy generic bound 'T: Entity'/,
+                source: `class Entity {\n    id: int32 = 0\n}\nclass Repo<T: Entity> {\n    count: int32 = 0\n}\nr: Repo<int32> = new Repo<int32>()\n`
+            },
+            {
+                name: 'Generic bound violation on inferred function call',
+                expectedKind: 'HorizonSemanticError',
+                expectedPattern: /does not satisfy generic bound 'T: Numeric'/,
+                source: `doubleVal<T: Numeric>(x: T): T {\n    return x\n}\ns: string = doubleVal("oops")\n`
             }
         ]
     }
@@ -460,6 +472,10 @@ const positiveCases = [
     {
         name: 'Valid Scala-style match (statement, expression, OR, ranges, guards, bindings & type patterns)',
         source: `class Shape {\n    id: int32 = 0\n}\nclass Circle : Shape {\n    r: float32 = 5.0\n}\nclassify(x: int32): string {\n    return match (x) {\n        0 => "zero"\n        1 | 2 | 3 => "small"\n        4..10 => "mid"\n        10..=20 => "high"\n        n if n > 100 => "huge"\n        _ => "other"\n    }\n}\ncheckShape(s: Shape): int32 {\n    return match (s) {\n        c: Circle if c.r > 0.0 => 1\n        _ => 0\n    }\n}\n`
+    },
+    {
+        name: 'Valid Generics <T: Bound>, type-argument inference & generic unit',
+        source: `class Entity {\n    id: int32 = 0\n}\nclass Player : Entity {\n    hp: int32 = 100\n}\nclass Repo<T: Entity> {\n    count: int32 = 0\n}\nidentity<T>(x: T): T {\n    return x\n}\nunit FanOut2<T> {\n    input: inlet T\n    out0: outlet T\n    out1: outlet T\n}\nr: Repo<Player> = new Repo<Player>()\na: int32 = identity(42)\nb: string = identity("horizon")\nf: FanOut2<bool> = new FanOut2<bool>()\n`
     }
 ];
 

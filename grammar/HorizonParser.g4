@@ -144,7 +144,11 @@ returnStmt
 
 // ─── Top-Level Functions ────────────────────────────────────────────
 genericParams
-    : LT IDENT (COMMA IDENT)* GT
+    : LT genericParam (COMMA genericParam)* GT
+    ;
+
+genericParam
+    : IDENT (COLON type)?
     ;
 
 baseTypeList

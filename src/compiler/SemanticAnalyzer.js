@@ -94,6 +94,68 @@ class SemanticAnalyzer {
         return this._splitTopLevel(typeStr.slice(open + 1, close), ',');
     }
 
+    _satisfiesGenericBound(actualType, boundType) {
+        if (!actualType || !boundType || actualType === 'auto' || boundType === 'auto') return true;
+        const actual = this._stripGenericArgs(actualType);
+        const bound = this._stripGenericArgs(boundType);
+        if (actual === bound) return true;
+        if (bound === 'Numeric') {
+            return ['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'int', 'float'].includes(actual);
+        }
+        // Walk class/unit inheritance & interface baseTypes transitively
+        const visited = new Set();
+        const queue = [actual];
+        while (queue.length > 0) {
+            const cur = queue.shift();
+            if (!cur || visited.has(cur)) continue;
+            visited.add(cur);
+            if (cur === bound) return true;
+            const entry = this.classes.get(cur) || this.units.get(cur);
+            const decl = entry?.node || entry;
+            for (const b of decl?.baseTypes || []) {
+                queue.push(this._stripGenericArgs(b));
+            }
+        }
+        return false;
+    }
+
+    _checkGenericBounds(decl, typeArgs, node, ctx) {
+        if (!decl || !decl.genericBounds || !decl.genericParams) return;
+        const gParams = decl.genericParams;
+        for (let i = 0; i < gParams.length; i++) {
+            const pName = gParams[i];
+            const bound = decl.genericBounds[pName];
+            const actual = typeArgs?.[i];
+            if (bound && actual && !ctx?.genericParams?.includes(actual) && !this._satisfiesGenericBound(actual, bound)) {
+                this.error(`Type argument '${actual}' does not satisfy generic bound '${pName}: ${bound}' on '${decl.name}'`, node, ctx);
+            }
+        }
+    }
+
+    _inferGenericTypeArgs(gParams, params, argTypes) {
+        const inferred = new Map();
+        const unify = (pType, aType) => {
+            if (!pType || !aType || typeof pType !== 'string' || typeof aType !== 'string') return;
+            const pt = pType.trim();
+            const at = aType.trim();
+            if (gParams.includes(pt)) {
+                if (!inferred.has(pt)) inferred.set(pt, at);
+                return;
+            }
+            if (pt.startsWith('[') && pt.endsWith(']') && at.startsWith('[') && at.endsWith(']')) {
+                unify(pt.slice(1, -1), at.slice(1, -1));
+            } else if (pt.startsWith('inlet ') && at.startsWith('inlet ')) {
+                unify(pt.slice(6), at.slice(6));
+            } else if (pt.startsWith('outlet ') && at.startsWith('outlet ')) {
+                unify(pt.slice(7), at.slice(7));
+            }
+        };
+        for (let i = 0; i < Math.min(params.length, argTypes.length); i++) {
+            unify(params[i]?.varType || params[i]?.type, argTypes[i]);
+        }
+        return gParams.map(p => inferred.get(p) || null);
+    }
+
     _substituteGenerics(typeStr, genericParams = [], genericArgs = []) {
         if (!typeStr || typeof typeStr !== 'string' || genericParams.length === 0 || genericArgs.length === 0) {
             return typeStr;
@@ -577,6 +639,9 @@ class SemanticAnalyzer {
         }
         if (node.type === 'MatchExpression') {
             return node._resolvedType || 'void';
+        }
+        if (node.type === 'FunctionCall' && node._resolvedReturnType) {
+            return node._resolvedReturnType;
         }
         if (node.type === 'IndexAccess') {
             const objType = this.resolveType(node.object, ctx);
@@ -2511,20 +2576,52 @@ class SemanticAnalyzer {
                 node.args = this._reorderNamedArgs(node.args || [], targetParams, node, ctx);
             }
 
+            const checkedArgTypes = [];
             for (let i = 0; i < (node.args || []).length; i++) {
                 const arg = node.args[i];
                 const argExpr = arg.value ?? arg;
                 const paramType = targetParams?.[i]?.varType;
                 if (paramType && paramType !== 'auto' && this._coerceAggregate(argExpr, paramType, ctx)) {
+                    checkedArgTypes.push(paramType);
                     continue;
                 }
                 const argType = this.checkNode(argExpr, ctx);
+                checkedArgTypes.push(argType);
                 if (node.callee?._isHzNamespaceAccess && paramType && paramType !== 'auto' && argType && !this.isTypeCompatible(paramType, argType)) {
                     this.error(
                         `Type mismatch for argument '${targetParams[i].name}' in '${node.callee.object.name}.${node.callee.member}': expected '${paramType}', got '${argType}'`,
                         argExpr,
                         ctx
                     );
+                }
+            }
+
+            // Generic function type-argument inference, bound checking & return type substitution
+            if (node.callee.type === 'Identifier') {
+                const fnBase = this._stripGenericArgs(node.callee.name);
+                const fnDecl = this.functions.get(fnBase);
+                if (fnDecl && fnDecl.genericParams && fnDecl.genericParams.length > 0) {
+                    let gArgs = (node.typeArgs && node.typeArgs.length > 0)
+                        ? node.typeArgs
+                        : this._extractGenericArgs(node.callee.name);
+                    if (!gArgs || gArgs.length === 0) {
+                        gArgs = this._inferGenericTypeArgs(fnDecl.genericParams, fnDecl.parameters || [], checkedArgTypes);
+                    }
+                    if (gArgs && gArgs.every(Boolean)) {
+                        node._inferredTypeArgs = gArgs;
+                        this._checkGenericBounds(fnDecl, gArgs, node, ctx);
+                        if (fnDecl.returnType) {
+                            node._resolvedReturnType = this._substituteGenerics(fnDecl.returnType, fnDecl.genericParams, gArgs);
+                        }
+                    }
+                } else if (this.structs.has(fnBase)) {
+                    const stDecl = this.structs.get(fnBase);
+                    const gArgs = (node.typeArgs && node.typeArgs.length > 0)
+                        ? node.typeArgs
+                        : this._extractGenericArgs(node.callee.name);
+                    if (stDecl.genericParams?.length > 0 && gArgs?.length > 0) {
+                        this._checkGenericBounds(stDecl, gArgs, node, ctx);
+                    }
                 }
             }
 
@@ -2541,10 +2638,13 @@ class SemanticAnalyzer {
             const entry = this.units.get(base) || this.classes.get(base);
             const decl = entry?.node || entry;
             if (decl) {
+                const gParams = decl.genericParams || [];
+                const gArgs = this._extractGenericArgs(rawName);
+                if (gParams.length > 0 && gArgs.length > 0) {
+                    this._checkGenericBounds(decl, gArgs, node, ctx);
+                }
                 const ctor = decl.body.find(e => e.type === 'ConstructorDeclaration');
                 if (ctor) {
-                    const gParams = decl.genericParams || [];
-                    const gArgs = this._extractGenericArgs(rawName);
                     targetParams = (ctor.parameters || []).map(p => ({
                         ...p,
                         varType: this._substituteGenerics(p.varType, gParams, gArgs)

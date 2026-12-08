@@ -25,15 +25,15 @@ unit BoolEmitter {
     }
 }
 
-unit SwitchOut3 {
-    input: inlet bool
-    out0: outlet bool
-    out1: outlet bool
-    out2: outlet bool
+unit SwitchOut3<T> {
+    input: inlet T
+    out0: outlet T
+    out1: outlet T
+    out2: outlet T
     channel: int32 = 0
 
     constructor() {
-        this.input.onUpdate = (v: bool) {
+        this.input.onUpdate = (v: T) {
             match (this.channel) {
                 0 => this.out0 = v
                 1 => this.out1 = v
@@ -47,13 +47,13 @@ unit SwitchOut3 {
     }
 }
 
-unit FanOut2 {
-    input: inlet bool
-    out0: outlet bool
-    out1: outlet bool
+unit FanOut2<T> {
+    input: inlet T
+    out0: outlet T
+    out1: outlet T
 
     constructor() {
-        this.input.onUpdate = (v: bool) {
+        this.input.onUpdate = (v: T) {
             this.out0 = v
             this.out1 = v
         }
@@ -108,9 +108,9 @@ unit PipingCircuitDemo {
     // Real Horizon Piping units wired together with `->` and `: exitPort`:
     btnA: BoolEmitter
     btnB: BoolEmitter
-    sw: SwitchOut3
-    dup1: FanOut2
-    dup2: FanOut2
+    sw: SwitchOut3<bool>
+    dup1: FanOut2<bool>
+    dup2: FanOut2<bool>
     andGate: AndGate
     bulb1: LightBulb    // Top bulb (shared by Channel 0 & Channel 1 top branch)
     bulb2: LightBulb    // Mid-upper bulb (Channel 1 -> dup1 -> dup2 top)
@@ -129,9 +129,9 @@ unit PipingCircuitDemo {
         // Instantiate piping circuit nodes
         this.btnA = new BoolEmitter()
         this.btnB = new BoolEmitter()
-        this.sw = new SwitchOut3()
-        this.dup1 = new FanOut2()
-        this.dup2 = new FanOut2()
+        this.sw = new SwitchOut3<bool>()
+        this.dup1 = new FanOut2<bool>()
+        this.dup2 = new FanOut2<bool>()
         this.andGate = new AndGate()
         this.bulb1 = new LightBulb()
         this.bulb2 = new LightBulb()
