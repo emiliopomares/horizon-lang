@@ -1,5 +1,5 @@
 // HORIZON PATH TRACER 3D — WebGPU (@gpu WGSL) + WASM Interactive Showcase
-// Controls: Arrows/WASD or L-Stick = Orbit | Q/E = Zoom | 1/2/3/4 = SPP (4/16/48/128) | Z/X = DoF Bokeh | Space = Toggle GPU/CPU
+// Controls: Arrows/WASD or L-Stick = Orbit | Q/E = Zoom | R/F or +/- = SPP (4..8192) | Z/X = DoF Bokeh
 from Horizon.UI import Window, StackLayout, Label
 from Horizon.UI2D import FrameBufferCanvas
 from Horizon.System.IO import Console
@@ -310,12 +310,14 @@ unit PathTracerWeb {
     root: StackLayout = new StackLayout()
     canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 400)
     hudTop: Label = new Label("Initializing WebGPU Path Tracer...")
-    hudControls: Label = new Label("Orbit: Arrows/WASD or L-Stick | Zoom: Q/E | SPP: 1/2/3/4 (4/16/48/128) | Bokeh: Z/X")
+    hudControls: Label = new Label("Orbit: Arrows/WASD | Zoom: Q/E | SPP (4..8192): R/F or +/- | Bokeh: Z/X")
     gp: Gamepad
 
     w: int32 = 640
     h: int32 = 400
     spp: int32 = 16
+    prevSppUp: bool = false
+    prevSppDown: bool = false
     azimuth: float32 = 0.25
     pitch: float32 = 0.22
     dist: float32 = 4.4
@@ -388,22 +390,20 @@ unit PathTracerWeb {
             if (this.aperture > 0.35) { this.aperture = 0.35 }
             moved = true
         }
-        if (this.win.isKeyDown("1") && this.spp != 4) {
-            this.spp = 4
+        sppUp: bool = this.win.isKeyDown("r") || this.win.isKeyDown("equal") || this.win.isKeyDown("+") || this.gp.buttonNorth()
+        sppDown: bool = this.win.isKeyDown("f") || this.win.isKeyDown("minus") || this.win.isKeyDown("-") || this.gp.buttonWest()
+        if (sppUp && !this.prevSppUp && this.spp < 8192) {
+            this.spp = this.spp * 2
+            if (this.spp > 8192) { this.spp = 8192 }
             moved = true
         }
-        if (this.win.isKeyDown("2") && this.spp != 16) {
-            this.spp = 16
+        if (sppDown && !this.prevSppDown && this.spp > 4) {
+            this.spp = this.spp / 2
+            if (this.spp < 4) { this.spp = 4 }
             moved = true
         }
-        if (this.win.isKeyDown("3") && this.spp != 48) {
-            this.spp = 48
-            moved = true
-        }
-        if (this.win.isKeyDown("4") && this.spp != 128) {
-            this.spp = 128
-            moved = true
-        }
+        this.prevSppUp = sppUp
+        this.prevSppDown = sppDown
 
         if (moved) {
             this.needsRender = true
