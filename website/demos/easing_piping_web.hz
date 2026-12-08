@@ -90,8 +90,8 @@ unit EaseBounceNode {
 
     constructor() {
         this.input.onUpdate = (t: float32) {
-            // Elastic Back-InOut overshoot: dips slightly below 0 and overshoots above 1!
-            c1: float32 = 2.6
+            // Exaggerated Elastic Back-InOut overshoot: deep dip below 0 and big pop past 1!
+            c1: float32 = 6.8
             c3: float32 = c1 + 1.0
             u: float32 = t - 1.0
             if (t <= 0.001) {
