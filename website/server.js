@@ -206,6 +206,7 @@ function compileHorizonToWasm(rawCode) {
 
 const CURATED_REPO_EXAMPLES = [
     { id: 'web:invaders_hurdle', label: 'Invaders Hurdle! (HSM + inherit + InputMapper)', file: 'website/demos/invaders_hurdle.hz' },
+    { id: 'web:pathtracer_gpu',  label: 'Path Tracer 3D (WebGPU @gpu WGSL + DoF Bokeh)', file: 'website/demos/pathtracer_web.hz' },
     { id: 'web:easing_piping',   label: 'Easing & Signal Piping (-> Ramp / In / Out / Bounce)', file: 'website/demos/easing_piping_web.hz' },
     { id: 'web:yoi_synth',       label: 'YOI! Dubstep Synth (Web Audio API + Oscilloscope)', file: 'website/demos/yoi_web.hz' },
     { id: 'web:mandelbrot',      label: 'Mandelbrot C64 (Web 320x240 Explorer)', file: 'website/demos/mandelbrot_web.hz' },

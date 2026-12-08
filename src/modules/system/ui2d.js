@@ -45,7 +45,8 @@ export const UI2DModule = {
                 'drawRect': { kind: 'method', signature: '(x: float32, y: float32, w: float32, h: float32, color: string, fill: int32) -> void', returnType: 'void' },
                 'drawPixel': { kind: 'method', signature: '(x: float, y: float, color: string) -> void' },
                 'setPixel': { kind: 'method', signature: '(x: int32, y: int32, r: int32, g: int32, b: int32) -> void' },
-                'setPixelColor': { kind: 'method', signature: '(x: int32, y: int32, color: ColorRGB) -> void' }
+                'setPixelColor': { kind: 'method', signature: '(x: int32, y: int32, color: ColorRGB) -> void' },
+                'blitArgb': { kind: 'method', signature: '(pixels: [uint32], w: int32, h: int32) -> void' }
             }
         },
     },

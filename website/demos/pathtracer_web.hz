@@ -1,0 +1,449 @@
+// HORIZON PATH TRACER 3D — WebGPU (@gpu WGSL) + WASM Interactive Showcase
+// Controls: Arrows/WASD or L-Stick = Orbit | Q/E = Zoom | 1/2/3/4 = SPP (4/16/48/128) | Z/X = DoF Bokeh | Space = Toggle GPU/CPU
+from Horizon.UI import Window, StackLayout, Label
+from Horizon.UI2D import FrameBufferCanvas
+from Horizon.System.IO import Console
+from Horizon.System import Async
+from Horizon.System.GPU import GPU
+from Horizon.System.Devices.Gamepad import Gamepad
+from Horizon.Math import sqrt, sin, cos, abs
+
+// Deterministic fast xorshift/LCG -> float32 in [0, 1)
+@gpu
+nextRandState(s: uint32): uint32 {
+    x: uint32 = s
+    if (x == 0) { x = 2463534242 }
+    x = x + 1013904223
+    x = x * 1664525 + 1013904223
+    return x
+}
+
+@gpu
+randFloat(s: uint32): float32 {
+    return (1.0 * (s % 16777216)) / 16777216.0
+}
+
+@gpu
+clamp01(v: float32): float32 {
+    if (v < 0.0) { return 0.0 }
+    if (v > 1.0) { return 1.0 }
+    return v
+}
+
+// Ray-sphere intersection returning t > 0.001 or -1.0
+@gpu
+hitSphere(cx: float32, cy: float32, cz: float32, rad: float32, ox: float32, oy: float32, oz: float32, dx: float32, dy: float32, dz: float32): float32 {
+    ocx: float32 = ox - cx
+    ocy: float32 = oy - cy
+    ocz: float32 = oz - cz
+    a: float32 = dx * dx + dy * dy + dz * dz
+    halfB: float32 = ocx * dx + ocy * dy + ocz * dz
+    c: float32 = ocx * ocx + ocy * ocy + ocz * ocz - rad * rad
+    disc: float32 = halfB * halfB - a * c
+    if (disc < 0.0) { return -1.0 }
+    sq: float32 = sqrt(disc)
+    t1: float32 = (-halfB - sq) / a
+    if (t1 > 0.001) { return t1 }
+    t2: float32 = (-halfB + sq) / a
+    if (t2 > 0.001) { return t2 }
+    return -1.0
+}
+
+// Trace a single Monte Carlo path-traced pixel with thin-lens DoF (returns packed 0xFFRRGGBB)
+@gpu
+tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: float32, pitch: float32, dist: float32, fovScale: float32, aperture: float32): uint32 {
+    accR: float32 = 0.0
+    accG: float32 = 0.0
+    accB: float32 = 0.0
+    aspect: float32 = (1.0 * w) / (1.0 * h)
+    rng: uint32 = ((py + 1) * 73856093) + ((px + 1) * 19349663) + 83492791
+
+    sinAz: float32 = sin(azimuth)
+    cosAz: float32 = cos(azimuth)
+    sinPt: float32 = sin(pitch)
+    cosPt: float32 = cos(pitch)
+
+    camX: float32 = dist * cosPt * sinAz
+    camY: float32 = 0.7 + dist * sinPt
+    camZ: float32 = dist * cosPt * cosAz
+
+    fwdX: float32 = -cosPt * sinAz
+    fwdY: float32 = -sinPt
+    fwdZ: float32 = -cosPt * cosAz
+    rightX: float32 = cosAz
+    rightZ: float32 = -sinAz
+    upX: float32 = -sinPt * sinAz
+    upY: float32 = cosPt
+    upZ: float32 = -sinPt * cosAz
+
+    lensRadius: float32 = aperture * 0.5
+    focusDist: float32 = dist
+
+    for sp: int32 in 0..samples {
+        rng = nextRandState(rng)
+        jx: float32 = randFloat(rng)
+        rng = nextRandState(rng)
+        jy: float32 = randFloat(rng)
+
+        u: float32 = ((1.0 * px + jx) / (1.0 * w) - 0.5) * 2.0 * aspect * fovScale
+        v: float32 = (0.5 - (1.0 * py + jy) / (1.0 * h)) * 2.0 * fovScale
+
+        pFocX: float32 = camX + (fwdX + rightX * u + upX * v) * focusDist
+        pFocY: float32 = camY + (fwdY + upY * v) * focusDist
+        pFocZ: float32 = camZ + (fwdZ + rightZ * u + upZ * v) * focusDist
+
+        rng = nextRandState(rng)
+        lensR: float32 = lensRadius * sqrt(randFloat(rng))
+        rng = nextRandState(rng)
+        lensAng: float32 = 6.2831853 * randFloat(rng)
+        offU: float32 = lensR * cos(lensAng)
+        offV: float32 = lensR * sin(lensAng)
+
+        ox: float32 = camX + rightX * offU + upX * offV
+        oy: float32 = camY + upY * offV
+        oz: float32 = camZ + rightZ * offU + upZ * offV
+
+        dx: float32 = pFocX - ox
+        dy: float32 = pFocY - oy
+        dz: float32 = pFocZ - oz
+        invLen: float32 = 1.0 / sqrt(dx * dx + dy * dy + dz * dz)
+        dx = dx * invLen
+        dy = dy * invLen
+        dz = dz * invLen
+
+        thrR: float32 = 1.0
+        thrG: float32 = 1.0
+        thrB: float32 = 1.0
+        radR: float32 = 0.0
+        radG: float32 = 0.0
+        radB: float32 = 0.0
+
+        for bounce: int32 in 0..5 {
+            bestT: float32 = 1000000.0
+            hitId: int32 = -1
+            hx: float32 = 0.0
+            hy: float32 = 0.0
+            hz: float32 = 0.0
+            nx: float32 = 0.0
+            ny: float32 = 1.0
+            nz: float32 = 0.0
+
+            // 0: Ground plane y = 0
+            if (dy < -0.0001 || dy > 0.0001) {
+                tg: float32 = -oy / dy
+                if (tg > 0.001 && tg < bestT) {
+                    bestT = tg
+                    hitId = 0
+                    hx = ox + dx * tg
+                    hy = 0.0
+                    hz = oz + dz * tg
+                    nx = 0.0
+                    ny = 1.0
+                    nz = 0.0
+                }
+            }
+
+            // 1: Center gold metal sphere
+            t1: float32 = hitSphere(0.0, 0.85, -0.2, 0.85, ox, oy, oz, dx, dy, dz)
+            if (t1 > 0.001 && t1 < bestT) {
+                bestT = t1
+                hitId = 1
+                hx = ox + dx * t1
+                hy = oy + dy * t1
+                hz = oz + dz * t1
+                nx = (hx - 0.0) / 0.85
+                ny = (hy - 0.85) / 0.85
+                nz = (hz + 0.2) / 0.85
+            }
+
+            // 2: Left cyan glossy metal sphere
+            t2: float32 = hitSphere(-1.55, 0.65, 0.35, 0.65, ox, oy, oz, dx, dy, dz)
+            if (t2 > 0.001 && t2 < bestT) {
+                bestT = t2
+                hitId = 2
+                hx = ox + dx * t2
+                hy = oy + dy * t2
+                hz = oz + dz * t2
+                nx = (hx + 1.55) / 0.65
+                ny = (hy - 0.65) / 0.65
+                nz = (hz - 0.35) / 0.65
+            }
+
+            // 3: Right crimson diffuse sphere
+            t3: float32 = hitSphere(1.55, 0.65, 0.25, 0.65, ox, oy, oz, dx, dy, dz)
+            if (t3 > 0.001 && t3 < bestT) {
+                bestT = t3
+                hitId = 3
+                hx = ox + dx * t3
+                hy = oy + dy * t3
+                hz = oz + dz * t3
+                nx = (hx - 1.55) / 0.65
+                ny = (hy - 0.65) / 0.65
+                nz = (hz - 0.25) / 0.65
+            }
+
+            // 4: Small front emerald mirror sphere
+            t4: float32 = hitSphere(-0.45, 0.32, 1.25, 0.32, ox, oy, oz, dx, dy, dz)
+            if (t4 > 0.001 && t4 < bestT) {
+                bestT = t4
+                hitId = 4
+                hx = ox + dx * t4
+                hy = oy + dy * t4
+                hz = oz + dz * t4
+                nx = (hx + 0.45) / 0.32
+                ny = (hy - 0.32) / 0.32
+                nz = (hz - 1.25) / 0.32
+            }
+
+            // 5: Overhead warm emissive sun sphere
+            t5: float32 = hitSphere(1.6, 3.2, 1.4, 0.85, ox, oy, oz, dx, dy, dz)
+            if (t5 > 0.001 && t5 < bestT) {
+                bestT = t5
+                hitId = 5
+            }
+
+            if (hitId < 0) {
+                skyT: float32 = 0.5 * (dy + 1.0)
+                skyR: float32 = (1.0 - skyT) * 0.95 + skyT * 0.22
+                skyG: float32 = (1.0 - skyT) * 0.88 + skyT * 0.42
+                skyB: float32 = (1.0 - skyT) * 0.80 + skyT * 0.85
+                radR = radR + thrR * skyR * 0.9
+                radG = radG + thrG * skyG * 0.9
+                radB = radB + thrB * skyB * 0.9
+                break
+            }
+
+            if (hitId == 5) {
+                radR = radR + thrR * 7.5
+                radG = radG + thrG * 6.4
+                radB = radB + thrB * 4.8
+                break
+            }
+
+            rng = nextRandState(rng)
+            zRand: float32 = 2.0 * randFloat(rng) - 1.0
+            rng = nextRandState(rng)
+            phi: float32 = 6.2831853 * randFloat(rng)
+            rXY: float32 = sqrt(clamp01(1.0 - zRand * zRand))
+            rx: float32 = rXY * cos(phi)
+            ry: float32 = rXY * sin(phi)
+            rz: float32 = zRand
+
+            if (hitId == 0) {
+                check: float32 = sin(hx * 3.14159) * sin(hz * 3.14159)
+                if (check >= 0.0) {
+                    thrR = thrR * 0.82
+                    thrG = thrG * 0.84
+                    thrB = thrB * 0.88
+                } else {
+                    thrR = thrR * 0.18
+                    thrG = thrG * 0.22
+                    thrB = thrB * 0.30
+                }
+                dx = nx + rx
+                dy = ny + ry
+                dz = nz + rz
+            } else if (hitId == 1) {
+                thrR = thrR * 0.95
+                thrG = thrG * 0.76
+                thrB = thrB * 0.32
+                dotDN: float32 = dx * nx + dy * ny + dz * nz
+                dx = dx - 2.0 * dotDN * nx + rx * 0.09
+                dy = dy - 2.0 * dotDN * ny + ry * 0.09
+                dz = dz - 2.0 * dotDN * nz + rz * 0.09
+            } else if (hitId == 2) {
+                thrR = thrR * 0.38
+                thrG = thrG * 0.84
+                thrB = thrB * 0.96
+                dotDN: float32 = dx * nx + dy * ny + dz * nz
+                dx = dx - 2.0 * dotDN * nx + rx * 0.04
+                dy = dy - 2.0 * dotDN * ny + ry * 0.04
+                dz = dz - 2.0 * dotDN * nz + rz * 0.04
+            } else if (hitId == 3) {
+                thrR = thrR * 0.90
+                thrG = thrG * 0.28
+                thrB = thrB * 0.34
+                dx = nx + rx
+                dy = ny + ry
+                dz = nz + rz
+            } else {
+                thrR = thrR * 0.45
+                thrG = thrG * 0.95
+                thrB = thrB * 0.62
+                dotDN: float32 = dx * nx + dy * ny + dz * nz
+                dx = dx - 2.0 * dotDN * nx + rx * 0.02
+                dy = dy - 2.0 * dotDN * ny + ry * 0.02
+                dz = dz - 2.0 * dotDN * nz + rz * 0.02
+            }
+
+            dLen: float32 = sqrt(dx * dx + dy * dy + dz * dz)
+            if (dLen < 0.0001) { break }
+            dx = dx / dLen
+            dy = dy / dLen
+            dz = dz / dLen
+            ox = hx + nx * 0.002
+            oy = hy + ny * 0.002
+            oz = hz + nz * 0.002
+        }
+
+        accR = accR + radR
+        accG = accG + radG
+        accB = accB + radB
+    }
+
+    invS: float32 = 1.0 / (1.0 * samples)
+    rVal: float32 = accR * invS
+    gVal: float32 = accG * invS
+    bVal: float32 = accB * invS
+    rVal = sqrt(clamp01(rVal / (1.0 + rVal)))
+    gVal = sqrt(clamp01(gVal / (1.0 + gVal)))
+    bVal = sqrt(clamp01(bVal / (1.0 + bVal)))
+
+    ri: uint32 = rVal * 255.0
+    gi: uint32 = gVal * 255.0
+    bi: uint32 = bVal * 255.0
+    return 4278190080 + ri * 65536 + gi * 256 + bi
+}
+
+unit PathTracerWeb {
+    win: Window = new Window("Horizon Path Tracer 3D — WebGPU (@gpu WGSL)")
+    root: StackLayout = new StackLayout()
+    canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 400)
+    hudTop: Label = new Label("Initializing WebGPU Path Tracer...")
+    hudControls: Label = new Label("Orbit: Arrows/WASD or L-Stick | Zoom: Q/E | SPP: 1/2/3/4 (4/16/48/128) | Bokeh: Z/X")
+    gp: Gamepad
+
+    w: int32 = 640
+    h: int32 = 400
+    spp: int32 = 16
+    azimuth: float32 = 0.25
+    pitch: float32 = 0.22
+    dist: float32 = 4.4
+    fovScale: float32 = 0.46
+    aperture: float32 = 0.08
+    needsRender: bool = true
+    useGpu: bool = true
+    hasWebGpu: bool = false
+    frameCount: int32 = 0
+    outPixels: [uint32] = []
+
+    constructor() {
+        this.gp = new Gamepad(0)
+        this.gp.setDeadzone(0.12)
+        this.outPixels = [uint32].alloc(640 * 400)
+        this.hasWebGpu = GPU.isAvailable()
+        this.useGpu = this.hasWebGpu
+
+        this.hudTop.setPosition(14, 14).setColor(56, 189, 248)
+        this.hudControls.setPosition(14, 380).setColor(203, 213, 225)
+        this.root.add(this.canvas)
+        this.root.add(this.hudTop)
+        this.root.add(this.hudControls)
+        this.win.root = this.root
+
+        if (this.hasWebGpu) {
+            Console.log($"[PathTracer3D] WebGPU active: {GPU.deviceName()} ({GPU.backend()})")
+        } else {
+            this.spp = 2
+            Console.log("[PathTracer3D] WebGPU unavailable — falling back to WASM-CPU (2 SPP)")
+        }
+    }
+
+    pollInput() {
+        moved: bool = false
+        ax: float32 = this.gp.leftX()
+        ay: float32 = this.gp.leftY()
+        if (this.win.isKeyDown("Left") || this.win.isKeyDown("a"))  { ax = -1.0 }
+        if (this.win.isKeyDown("Right") || this.win.isKeyDown("d")) { ax = 1.0 }
+        if (this.win.isKeyDown("Up") || this.win.isKeyDown("w"))    { ay = -1.0 }
+        if (this.win.isKeyDown("Down") || this.win.isKeyDown("s"))  { ay = 1.0 }
+
+        if (ax > 0.15 || ax < -0.15) {
+            this.azimuth = this.azimuth + ax * 0.06
+            moved = true
+        }
+        if (ay > 0.15 || ay < -0.15) {
+            this.pitch = this.pitch - ay * 0.04
+            if (this.pitch < 0.05) { this.pitch = 0.05 }
+            if (this.pitch > 1.25) { this.pitch = 1.25 }
+            moved = true
+        }
+        if (this.win.isKeyDown("q") || this.gp.l1()) {
+            this.dist = this.dist - 0.12
+            if (this.dist < 2.2) { this.dist = 2.2 }
+            moved = true
+        }
+        if (this.win.isKeyDown("e") || this.gp.r1()) {
+            this.dist = this.dist + 0.12
+            if (this.dist > 8.5) { this.dist = 8.5 }
+            moved = true
+        }
+        if (this.win.isKeyDown("z")) {
+            this.aperture = this.aperture - 0.015
+            if (this.aperture < 0.0) { this.aperture = 0.0 }
+            moved = true
+        }
+        if (this.win.isKeyDown("x")) {
+            this.aperture = this.aperture + 0.015
+            if (this.aperture > 0.35) { this.aperture = 0.35 }
+            moved = true
+        }
+        if (this.win.isKeyDown("1") && this.spp != 4) {
+            this.spp = 4
+            moved = true
+        }
+        if (this.win.isKeyDown("2") && this.spp != 16) {
+            this.spp = 16
+            moved = true
+        }
+        if (this.win.isKeyDown("3") && this.spp != 48) {
+            this.spp = 48
+            moved = true
+        }
+        if (this.win.isKeyDown("4") && this.spp != 128) {
+            this.spp = 128
+            moved = true
+        }
+
+        if (moved) {
+            this.needsRender = true
+        }
+    }
+
+    loop {
+        this.pollInput()
+
+        if (this.needsRender) {
+            this.needsRender = false
+            this.frameCount = this.frameCount + 1
+
+            w: int32 = this.w
+            h: int32 = this.h
+            spp: int32 = this.spp
+            az: float32 = this.azimuth
+            pt: float32 = this.pitch
+            dst: float32 = this.dist
+            fov: float32 = this.fovScale
+            ap: float32 = this.aperture
+            outPixels: [uint32] = this.outPixels
+
+            @gpu for y: int32 in 0..h {
+                @gpu for x: int32 in 0..w {
+                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                }
+            }
+
+            this.canvas.blitArgb(this.outPixels, this.w, this.h)
+
+            if (this.hasWebGpu) {
+                this.hudTop.setText($"PATH TRACER 3D  |  WebGPU (@gpu WGSL)  |  {this.w}x{this.h}  |  {this.spp} SPP  |  DoF: {this.aperture}")
+            } else {
+                this.hudTop.setText($"PATH TRACER 3D  |  WASM-CPU Fallback  |  {this.w}x{this.h}  |  {this.spp} SPP")
+            }
+        }
+
+        .= Async.delay(0.016)
+    }
+}
+
+app: PathTracerWeb = new PathTracerWeb()

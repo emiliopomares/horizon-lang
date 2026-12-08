@@ -571,6 +571,23 @@ export class WasmRunner {
     async init() {
         const self = this;
 
+        // Probe browser WebGPU for real @gpu WGSL compute shader execution
+        this.gpuDevice = null;
+        this.gpuAdapterName = 'Browser WebAssembly Sandbox';
+        this.gpuPipelines = new Map();
+        if (typeof navigator !== 'undefined' && navigator.gpu) {
+            try {
+                const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+                if (adapter) {
+                    this.gpuDevice = await adapter.requestDevice();
+                    const info = adapter.info || {};
+                    this.gpuAdapterName = info.description || info.device || info.architecture || 'Browser WebGPU';
+                }
+            } catch (e) {
+                this.gpuDevice = null;
+            }
+        }
+
         const readStr = (ptr, len) => {
             if (!self.memory || !ptr) return '';
             const mem = new Uint8Array(self.memory.buffer);
@@ -1073,6 +1090,24 @@ export class WasmRunner {
                         fbc.ctx.lineWidth = 1;
                         fbc.ctx.strokeRect(rx, ry, rw, rh);
                     }
+                },
+                fbc_blit_argb: (fbcId, listId, w, h) => {
+                    const fbc = self.fbcs.get(fbcId);
+                    const entry = self.collections.get(listId);
+                    if (!fbc || !entry || !entry.data) return;
+                    const pixels = entry.data;
+                    const dst = fbc.imgData.data;
+                    const total = Math.min(w * h, pixels.length, fbc.width * fbc.height);
+                    for (let i = 0; i < total; i++) {
+                        const c = pixels[i] >>> 0;
+                        const o = i << 2;
+                        dst[o]     = (c >> 16) & 255;
+                        dst[o + 1] = (c >> 8) & 255;
+                        dst[o + 2] = c & 255;
+                        dst[o + 3] = 255;
+                    }
+                    fbc.ctx.putImageData(fbc.imgData, 0, 0);
+                    fbc.dirty = false;
                 },
             },
 
@@ -1872,13 +1907,110 @@ export class WasmRunner {
                 };
             })(),
 
+            horizon_gpu: {
+                dispatch: (kernelId, wgslPtr, wgslLen, dimX, dimY, uListId, outListId) => {
+                    if (!self.gpuDevice) return 0; // Graceful CPU WASM fallback
+                    const outEntry = self.collections.get(outListId);
+                    if (!outEntry || !outEntry.data) return 0;
+                    const uEntry = self.collections.get(uListId);
+                    const device = self.gpuDevice;
+
+                    try {
+                        let pipeline = self.gpuPipelines.get(kernelId);
+                        if (!pipeline) {
+                            const wgsl = readStr(wgslPtr, wgslLen);
+                            const mod = device.createShaderModule({ code: wgsl });
+                            pipeline = device.createComputePipeline({
+                                layout: 'auto',
+                                compute: { module: mod, entryPoint: 'main' }
+                            });
+                            self.gpuPipelines.set(kernelId, pipeline);
+                        }
+
+                        const uData = new Uint32Array(32); // 8 x vec4<u32> = 128 bytes
+                        if (uEntry && uEntry.data) {
+                            for (let i = 0; i < Math.min(32, uEntry.data.length); i++) {
+                                uData[i] = uEntry.data[i] >>> 0;
+                            }
+                        }
+                        // Free transient uniform list immediately
+                        self.collections.delete(uListId);
+
+                        const uBuf = device.createBuffer({
+                            size: uData.byteLength,
+                            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+                        });
+                        device.queue.writeBuffer(uBuf, 0, uData);
+
+                        const elemCount = Math.max(1, outEntry.data.length);
+                        const byteSize = elemCount * 4;
+                        const outBuf = device.createBuffer({
+                            size: byteSize,
+                            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+                        });
+                        const readBuf = device.createBuffer({
+                            size: byteSize,
+                            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+                        });
+
+                        const bindGroup = device.createBindGroup({
+                            layout: pipeline.getBindGroupLayout(0),
+                            entries: [
+                                { binding: 0, resource: { buffer: uBuf } },
+                                { binding: 1, resource: { buffer: outBuf } }
+                            ]
+                        });
+
+                        const enc = device.createCommandEncoder();
+                        const pass = enc.beginComputePass();
+                        pass.setPipeline(pipeline);
+                        pass.setBindGroup(0, bindGroup);
+                        if (dimY > 0) {
+                            pass.dispatchWorkgroups(Math.ceil(dimX / 8), Math.ceil(dimY / 8), 1);
+                        } else {
+                            pass.dispatchWorkgroups(Math.ceil(dimX / 64), 1, 1);
+                        }
+                        pass.end();
+                        enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, byteSize);
+                        device.queue.submit([enc.finish()]);
+
+                        const taskId = self.nextTaskId++;
+                        const delayEntry = { endTime: Infinity, resolved: false };
+                        self.activeDelays.set(taskId, delayEntry);
+                        self.currentDelayTaskId = taskId;
+
+                        readBuf.mapAsync(GPUMapMode.READ).then(() => {
+                            const mapped = new Uint32Array(readBuf.getMappedRange());
+                            if (!(outEntry.data instanceof Uint32Array) || outEntry.data.length !== mapped.length) {
+                                outEntry.data = new Uint32Array(mapped.length);
+                            }
+                            outEntry.data.set(mapped);
+                            readBuf.unmap();
+                            uBuf.destroy();
+                            outBuf.destroy();
+                            readBuf.destroy();
+                            delayEntry.resolved = true;
+                        }).catch((err) => {
+                            self.playground.log(`[WebGPU] Dispatch error: ${err.message || err}`, 'error');
+                            try { uBuf.destroy(); outBuf.destroy(); readBuf.destroy(); } catch (_) {}
+                            delayEntry.resolved = true;
+                        });
+
+                        return taskId;
+                    } catch (err) {
+                        self.playground.log(`[WebGPU] Pipeline error: ${err.message || err}`, 'error');
+                        return 0;
+                    }
+                }
+            },
+
             horizon_sys: {
                 info_cores: () => (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
                 info_parallel_workers: () => (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
                 info_summary: () => allocStr(`Browser WASM (${(typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4} threads)`),
-                gpu_is_available: () => 0,
-                gpu_backend: () => allocStr('WASM-CPU'),
-                gpu_device_name: () => allocStr('Browser WebAssembly Sandbox'),
+                gpu_is_available: () => self.gpuDevice ? 1 : 0,
+                gpu_backend: () => allocStr(self.gpuDevice ? 'WebGPU (WGSL)' : 'WASM-CPU'),
+                gpu_device_name: () => allocStr(self.gpuAdapterName || 'Browser WebAssembly Sandbox'),
                 gpu_attach_window: () => 0,
                 gpu_is_zero_copy_active: () => 0,
                 gpu_set_zero_copy: () => {},

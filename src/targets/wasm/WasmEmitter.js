@@ -13,6 +13,7 @@ import { getAllImports, wasmTypeFromString, getImportSignature } from '../../run
 import fs from 'fs';
 import { pluginRegistry } from '../../plugins/registry.js';
 import * as ModuleRegistry from '../../modules/registry.js';
+import { WgslEmitter } from './WgslEmitter.js';
 
 export class WasmEmitter {
     constructor() {
@@ -58,6 +59,8 @@ export class WasmEmitter {
     emit(ast) {
         ast = this._monomorphizeAst(ast);
         this.ast = ast;
+        this.wgslEmitter = new WgslEmitter(ast);
+        this._gpuKernelCounter = 0;
 
         // First pass: collect declarations (unit/class/struct/fn names) and recursively collect string constants
         this._collectDeclarations(ast);
@@ -91,7 +94,43 @@ export class WasmEmitter {
             scanOnUpdate(u.body);
         }
 
-        // Define memory with all string segments populated before compiling any functions
+        // Pre-compile all @gpu ForRangeStatement kernels to WGSL so their shader strings are included in setMemory!
+        this._precompiledGpuKernels = new Map();
+        const precollectGpu = (node, localTypes) => {
+            if (!node || typeof node !== 'object') return;
+            if (Array.isArray(node)) {
+                for (const item of node) precollectGpu(item, localTypes);
+                return;
+            }
+            if (node.type === 'VariableDeclaration' && node.name && node.varType) {
+                localTypes.set(node.name, node.varType);
+            }
+            if (node.type === 'ForRangeStatement' && (node.isGpu || (node.decorators || []).some(d => d.name === 'gpu'))) {
+                const kernel = this.wgslEmitter.emitKernel(node, (n) => localTypes.get(n) || null);
+                if (kernel) {
+                    const kernelId = ++this._gpuKernelCounter;
+                    const { offset: wgslPtr, length: wgslLen } = this.memory.addStringConstant(kernel.wgsl);
+                    this._precompiledGpuKernels.set(node, { kernelId, kernel, wgslPtr, wgslLen });
+                }
+                return;
+            }
+            if (node.type === 'UnitDeclaration' || node.type === 'ClassDeclaration') {
+                const unitTypes = new Map(localTypes);
+                for (const m of (node.body || [])) {
+                    if (m.type === 'VariableDeclaration' && m.name && m.varType) unitTypes.set(m.name, m.varType);
+                }
+                precollectGpu(node.body, unitTypes);
+                return;
+            }
+            for (const k of Object.keys(node)) {
+                if (k === '_sourceFile') continue;
+                const v = node[k];
+                if (v && typeof v === 'object') precollectGpu(v, localTypes);
+            }
+        };
+        precollectGpu(ast.statements, new Map());
+
+        // Define memory with all string segments (including WGSL shaders!) before compiling any functions
         const memCfg = this.memory.getMemoryConfig();
         const segments = this.memory.getDataSegments().map(seg => ({
             offset: this.module.i32.const(seg.offset),
@@ -113,7 +152,7 @@ export class WasmEmitter {
         // Register all host imports
         this._registerImports();
 
-        // Second pass: compile program (generates functions, constructor, top-level, etc.)
+        // Second pass: compile program (generates functions, constructor, top-level, WGSL kernels, etc.)
         this._compileProgram(ast);
 
         // Add helper functions
@@ -2777,6 +2816,12 @@ export class WasmEmitter {
                         this.module.i32.const(255), this.module.i32.const(255), this.module.i32.const(255)
                     ], binaryen.none);
                 }
+                if (methodName === 'blitArgb' || methodName === 'blit_argb') {
+                    const listExpr = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.i32);
+                    const wExpr = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.i32);
+                    const hExpr = this._autoCast(this._compileExpression(node.args[2].value || node.args[2]), binaryen.i32);
+                    return this.module.call('horizon_ui2d.fbc_blit_argb', [objExpr, listExpr, wExpr, hExpr], binaryen.none);
+                }
                 if (methodName === 'drawRect' || methodName === 'draw_rect') {
                     const rx = this._autoCast(this._compileExpression(node.args[0].value || node.args[0]), binaryen.f32);
                     const ry = this._autoCast(this._compileExpression(node.args[1].value || node.args[1]), binaryen.f32);
@@ -4633,6 +4678,74 @@ export class WasmEmitter {
                 // 4. Continue after the loop at endPc
                 this.activeSegmentExprs = [];
                 this.activeSegmentStartPc = endPc;
+
+            } else if (stmt.type === 'ForRangeStatement' && (stmt.isGpu || (stmt.decorators || []).some(d => d.name === 'gpu'))) {
+                const pre = this._precompiledGpuKernels ? this._precompiledGpuKernels.get(stmt) : null;
+                if (pre) {
+                    const { kernelId, kernel, wgslPtr, wgslLen } = pre;
+                    const uListLocal = this._addLocal(`$gpu_u_${kernelId}`, binaryen.i32);
+                    const taskLocal = this._addLocal(`$gpu_task_${kernelId}`, binaryen.i32);
+                    const nextPc = ++this.pcCounter;
+
+                    this.activeSegmentExprs.push(
+                        this.module.local.set(uListLocal, this.module.call('horizon_collections.list_create', [this.module.i32.const(kernel.uniforms.length)], binaryen.i32))
+                    );
+                    for (const u of kernel.uniforms) {
+                        const valExpr = this._compileIdentifier({ type: 'Identifier', name: u.name });
+                        const packed = u.wgslType === 'f32'
+                            ? this.module.i32.reinterpret(this._autoCast(valExpr, binaryen.f32))
+                            : this._autoCast(valExpr, binaryen.i32);
+                        this.activeSegmentExprs.push(
+                            this.module.call('horizon_collections.list_append', [
+                                this.module.local.get(uListLocal, binaryen.i32),
+                                packed
+                            ], binaryen.none)
+                        );
+                    }
+
+                    const dimXExpr = this._autoCast(this._compileExpression(kernel.dimXExpr), binaryen.i32);
+                    const dimYExpr = kernel.is2D
+                        ? this._autoCast(this._compileExpression(kernel.dimYExpr), binaryen.i32)
+                        : this.module.i32.const(0);
+                    const outListExpr = this._autoCast(this._compileIdentifier({ type: 'Identifier', name: kernel.outBufferName }), binaryen.i32);
+
+                    this.activeSegmentExprs.push(
+                        this.module.local.set(taskLocal, this.module.call('horizon_gpu.dispatch', [
+                            this.module.i32.const(kernelId),
+                            this.module.i32.const(wgslPtr),
+                            this.module.i32.const(wgslLen),
+                            dimXExpr,
+                            dimYExpr,
+                            this.module.local.get(uListLocal, binaryen.i32),
+                            outListExpr
+                        ], binaryen.i32))
+                    );
+
+                    // If WebGPU accepted dispatch (taskId != 0), suspend coroutine until GPU finishes!
+                    // Otherwise fall back to synchronous CPU WASM loop.
+                    const cpuFallback = this._compileForRange(stmt) || this.module.nop();
+                    this.activeSegmentExprs.push(
+                        this.module.if(
+                            this.module.i32.ne(this.module.local.get(taskLocal, binaryen.i32), this.module.i32.const(0)),
+                            this.module.return(this.module.i32.const(nextPc)),
+                            this.module.block(null, [
+                                cpuFallback,
+                                this.module.local.set(pcIdx, this.module.i32.const(nextPc)),
+                                this.module.br('machine_loop')
+                            ], binaryen.none)
+                        )
+                    );
+
+                    this.segments.push({
+                        startPc: this.activeSegmentStartPc,
+                        exprs: [...this.activeSegmentExprs]
+                    });
+                    this.activeSegmentExprs = [];
+                    this.activeSegmentStartPc = nextPc;
+                } else {
+                    const expr = this._compileForRange(stmt);
+                    if (expr !== null) this.activeSegmentExprs.push(expr);
+                }
 
             } else if (stmt.type === 'NamedBlockDeclaration') {
                 console.warn(`[WasmEmitter] Nested NamedBlockDeclaration inside behavior: ${stmt.name}`);

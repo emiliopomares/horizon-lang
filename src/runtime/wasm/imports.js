@@ -150,6 +150,7 @@ export const WASM_IMPORTS = {
         fbc_draw_line:       { params: ['i32', 'f32', 'f32', 'f32', 'f32', 'i32', 'i32', 'f32'], result: null, desc: 'Draw line on FBC' },
         fbc_draw_circle:     { params: ['i32', 'f32', 'f32', 'f32', 'i32', 'i32', 'i32'], result: null, desc: 'Draw circle on FBC' },
         fbc_draw_pixel:      { params: ['i32', 'f32', 'f32', 'i32', 'i32'], result: null, desc: 'Draw pixel on FBC' },
+        fbc_blit_argb:       { params: ['i32', 'i32', 'i32', 'i32'], result: null, desc: 'Blit [uint32] 0xFFRRGGBB pixel list onto FBC' },
     },
 
     // ── Gamepad Module (Horizon.System.Devices.Gamepad) ──────────
@@ -182,6 +183,11 @@ export const WASM_IMPORTS = {
         node_set_voice:     { params: ['i32', 'i32', 'f32', 'i32'], result: null, desc: 'Set polyphonic voice (node, idx, freq, gate)' },
         node_render:        { params: ['i32', 'i32'],        result: ['i32'], desc: 'Render N frames -> listHandle' },
         node_get_scope:     { params: ['i32'],               result: ['i32'], desc: 'Get oscilloscope samples -> listHandle' },
+    },
+
+    // ── WebGPU WGSL Compute Dispatch ───────────────────────────────
+    horizon_gpu: {
+        dispatch: { params: ['i32', 'i32', 'i32', 'i32', 'i32', 'i32', 'i32'], result: ['i32'], desc: 'Dispatch WGSL compute kernel (kernelId, wgslPtr, wgslLen, dimX, dimY, uniformsListId, outListId) -> taskId (0 = CPU fallback)' },
     },
 
     // ── System / GPU / Cluster / External Module ─────────────────
