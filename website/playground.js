@@ -274,7 +274,7 @@ class Playground {
 
         // Canvas interaction events for interactive UI controls & horizon_ui mouse/touch API
         this.canvas.style.touchAction = 'none';
-        this.canvas.addEventListener('mousedown', (e) => this.handleMouseDown(e));
+        this.canvas.addEventListener('mousedown', (e) => { this.unlockAudio(); this.handleMouseDown(e); });
         this.canvas.addEventListener('mousemove', (e) => this.handleMouseMove(e));
         this.canvas.addEventListener('mouseup', (e) => this.handleMouseUp(e));
         this.canvas.addEventListener('mouseleave', () => { this.mouseDown = false; });
@@ -295,6 +295,7 @@ class Playground {
         this._touchStartY = 0;
 
         this.canvas.addEventListener('touchstart', (e) => {
+            this.unlockAudio();
             if (!this.currentRunner) return;
             e.preventDefault();
             if (e.touches.length === 1) {
@@ -545,7 +546,36 @@ class Playground {
         this.assetsGrid.appendChild(card);
     }
 
+    unlockAudio() {
+        try {
+            if (typeof navigator !== 'undefined' && navigator.audioSession && navigator.audioSession.type !== 'playback') {
+                navigator.audioSession.type = 'playback';
+            }
+        } catch (_) {}
+        const AC = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+        if (!AC) return null;
+        if (!this.sharedAudioCtx || this.sharedAudioCtx.state === 'closed') {
+            this.sharedAudioCtx = new AC();
+        }
+        if (this.sharedAudioCtx.state === 'suspended') {
+            this.sharedAudioCtx.resume().catch(() => {});
+        }
+        if (!this._audioUnlocked) {
+            try {
+                const buf = this.sharedAudioCtx.createBuffer(1, 1, 22050);
+                const src = this.sharedAudioCtx.createBufferSource();
+                src.buffer = buf;
+                src.connect(this.sharedAudioCtx.destination);
+                src.start(0);
+                this._audioUnlocked = true;
+            } catch (_) {}
+        }
+        return this.sharedAudioCtx;
+    }
+
     async runCode() {
+        // Synchronously unlock Web Audio inside the click gesture (required on iOS Safari)
+        this.unlockAudio();
         const code = this.codeEditor.value;
         this.log('[system] Compiling code...', 'info');
         this.runBtn.disabled = true;
@@ -2013,6 +2043,9 @@ export class WasmRunner {
                 const scopeBuf = new Float32Array(256);
 
                 const ensureAudio = () => {
+                    if (!audioCtx && self.playground && typeof self.playground.unlockAudio === 'function') {
+                        audioCtx = self.playground.sharedAudioCtx || self.playground.unlockAudio();
+                    }
                     if (!audioCtx && typeof window !== 'undefined') {
                         const AC = window.AudioContext || window.webkitAudioContext;
                         if (AC) audioCtx = new AC();
@@ -2150,7 +2183,11 @@ export class WasmRunner {
 
                 const closeAudio = () => {
                     if (scriptNode) { try { scriptNode.disconnect(); } catch (_) {} scriptNode = null; }
-                    if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+                    // Keep playground.sharedAudioCtx open so iOS Safari stays unlocked for the next run
+                    if (audioCtx && (!self.playground || audioCtx !== self.playground.sharedAudioCtx)) {
+                        audioCtx.close().catch(() => {});
+                    }
+                    audioCtx = null;
                     writePos = 0; readPos = 0; primed = false; lastSample = 0;
                 };
                 self._closeAudio = closeAudio;

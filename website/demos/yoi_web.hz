@@ -158,10 +158,11 @@ unit YoiSynthApp {
         }
 
         // Mouse & Touch interaction directly on the drawn pads, keys, and parameter bars
+        // Note: FrameBufferCanvas is 800x500 stretched onto the 800x600 viewport -> scale mouseY by 500/600!
         mDown: bool = this.win.isMouseDown()
         mJust: bool = mDown && !this.prevMouseDown
         mx: int32 = this.win.mouseX()
-        my: int32 = this.win.mouseY()
+        my: int32 = (this.win.mouseY() * 500) / 600
 
         if (mDown) {
             // 1) Oscilloscope panel (y: 48..258) -> tap toggles Drone mode
@@ -200,6 +201,10 @@ unit YoiSynthApp {
             }
             // 4) 8-Voice Polyphonic Note Keys (y: 352..418, kx = 24 + v * 95)
             if (my >= 352 && my <= 418 && mx >= 24 && mx < 784) {
+                if (this.droneMode) {
+                    this.droneMode = false
+                    this.voiceGate[0] = this.input.isDown("note0")
+                }
                 keyIdx: int32 = (mx - 24) / 95
                 if (keyIdx >= 0 && keyIdx < 8) {
                     this.voiceGate[keyIdx] = true
