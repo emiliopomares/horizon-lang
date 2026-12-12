@@ -91,8 +91,8 @@ body {
 }
 
 .brand-mark {
-    width: 60px;
-    height: 24px;
+    width: 76px;
+    height: 30px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -268,12 +268,33 @@ body {
     color: var(--accent);
 }
 
-.hero-lead {
-    font-size: 17px;
-    color: var(--ink-2);
+.hero-lead-wrap {
+    position: relative;
     max-width: 540px;
     margin-bottom: 28px;
+}
+
+.hero-lead-bg {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 460px;
+    max-width: 96%;
+    height: auto;
+    opacity: 0.16;
+    pointer-events: none;
+    user-select: none;
+    z-index: 0;
+}
+
+.hero-lead {
+    position: relative;
+    z-index: 1;
+    font-size: 17px;
+    color: var(--ink-2);
     line-height: 1.65;
+    margin: 0;
 }
 
 .hero-actions {
