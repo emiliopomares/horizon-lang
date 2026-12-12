@@ -49,14 +49,15 @@ hitSphere(cx: float32, cy: float32, cz: float32, rad: float32, ox: float32, oy: 
     return -1.0
 }
 
-// Trace a single Monte Carlo path-traced pixel with thin-lens DoF (returns packed 0xFFRRGGBB)
+// Trace a batch of Monte Carlo path-traced samples with thin-lens DoF and progressive accumulation.
+// Returns packed 0xFFRRGGBB blended with `prevCol` using weights (prevSpp, batchSpp).
 @gpu
-tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: float32, pitch: float32, dist: float32, fovScale: float32, aperture: float32): uint32 {
+tracePixelBatch(px: int32, py: int32, w: int32, h: int32, batchSpp: int32, prevSpp: int32, passSeed: int32, prevCol: uint32, azimuth: float32, pitch: float32, dist: float32, fovScale: float32, aperture: float32): uint32 {
     accR: float32 = 0.0
     accG: float32 = 0.0
     accB: float32 = 0.0
     aspect: float32 = (1.0 * w) / (1.0 * h)
-    rng: uint32 = ((py + 1) * 73856093) + ((px + 1) * 19349663) + 83492791
+    rng: uint32 = ((py + 1) * 73856093) + ((px + 1) * 19349663) + ((passSeed + 1) * 83492791)
 
     sinAz: float32 = sin(azimuth)
     cosAz: float32 = cos(azimuth)
@@ -79,7 +80,7 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
     lensRadius: float32 = aperture * 0.5
     focusDist: float32 = dist
 
-    for sp: int32 in 0..samples {
+    for sp: int32 in 0..batchSpp {
         rng = nextRandState(rng)
         jx: float32 = randFloat(rng)
         rng = nextRandState(rng)
@@ -291,17 +292,34 @@ tracePixel(px: int32, py: int32, w: int32, h: int32, samples: int32, azimuth: fl
         accB = accB + radB
     }
 
-    invS: float32 = 1.0 / (1.0 * samples)
+    invS: float32 = 1.0 / (1.0 * batchSpp)
     rVal: float32 = accR * invS
     gVal: float32 = accG * invS
     bVal: float32 = accB * invS
-    rVal = sqrt(clamp01(rVal / (1.0 + rVal)))
-    gVal = sqrt(clamp01(gVal / (1.0 + gVal)))
-    bVal = sqrt(clamp01(bVal / (1.0 + bVal)))
+    // Reinhard tone map in linear space before gamma
+    rLin: float32 = clamp01(rVal / (1.0 + rVal))
+    gLin: float32 = clamp01(gVal / (1.0 + gVal))
+    bLin: float32 = clamp01(bVal / (1.0 + bVal))
 
-    ri: uint32 = rVal * 255.0
-    gi: uint32 = gVal * 255.0
-    bi: uint32 = bVal * 255.0
+    if (prevSpp > 0) {
+        pr: float32 = (1.0 * ((prevCol / 65536) % 256)) / 255.0
+        pg: float32 = (1.0 * ((prevCol / 256) % 256)) / 255.0
+        pb: float32 = (1.0 * (prevCol % 256)) / 255.0
+        totalS: float32 = 1.0 * (prevSpp + batchSpp)
+        wPrev: float32 = (1.0 * prevSpp) / totalS
+        wCurr: float32 = (1.0 * batchSpp) / totalS
+        rLin = (pr * pr) * wPrev + rLin * wCurr
+        gLin = (pg * pg) * wPrev + gLin * wCurr
+        bLin = (pb * pb) * wPrev + bLin * wCurr
+    }
+
+    rOut: float32 = sqrt(clamp01(rLin))
+    gOut: float32 = sqrt(clamp01(gLin))
+    bOut: float32 = sqrt(clamp01(bLin))
+
+    ri: uint32 = rOut * 255.0
+    gi: uint32 = gOut * 255.0
+    bi: uint32 = bOut * 255.0
     return 4278190080 + ri * 65536 + gi * 256 + bi
 }
 
@@ -315,7 +333,10 @@ unit PathTracerWeb {
 
     w: int32 = 640
     h: int32 = 480
-    spp: int32 = 16
+    spp: int32 = 64
+    doneSpp: int32 = 0
+    batchSpp: int32 = 16
+    passIdx: int32 = 0
     prevSppUp: bool = false
     prevSppDown: bool = false
     azimuth: float32 = 0.25
@@ -323,10 +344,8 @@ unit PathTracerWeb {
     dist: float32 = 4.4
     fovScale: float32 = 0.46
     aperture: float32 = 0.08
-    needsRender: bool = true
     useGpu: bool = true
     hasWebGpu: bool = false
-    frameCount: int32 = 0
     outPixels: [uint32] = []
 
     constructor() {
@@ -344,10 +363,12 @@ unit PathTracerWeb {
         this.win.root = this.root
 
         if (this.hasWebGpu) {
-            Console.log($"[PathTracer3D] WebGPU active: {GPU.deviceName()} ({GPU.backend()})")
+            this.batchSpp = 16
+            Console.log($"[PathTracer3D] WebGPU progressive active: {GPU.deviceName()} ({GPU.backend()})")
         } else {
-            this.spp = 2
-            Console.log("[PathTracer3D] WebGPU unavailable — falling back to WASM-CPU (2 SPP)")
+            this.spp = 8
+            this.batchSpp = 1
+            Console.log("[PathTracer3D] WebGPU unavailable — falling back to progressive WASM-CPU (1 SPP/pass)")
         }
     }
 
@@ -395,7 +416,7 @@ unit PathTracerWeb {
         if (sppUp && !this.prevSppUp && this.spp < 8192) {
             this.spp = this.spp * 2
             if (this.spp > 8192) { this.spp = 8192 }
-            moved = true
+            // Increasing target SPP continues refining seamlessly without throwing away accumulated samples!
         }
         if (sppDown && !this.prevSppDown && this.spp > 4) {
             this.spp = this.spp / 2
@@ -406,20 +427,27 @@ unit PathTracerWeb {
         this.prevSppDown = sppDown
 
         if (moved) {
-            this.needsRender = true
+            // Cancel in-flight progressive accumulation immediately and restart from 0 SPP
+            this.doneSpp = 0
+            this.passIdx = 0
         }
     }
 
     loop {
         this.pollInput()
 
-        if (this.needsRender) {
-            this.needsRender = false
-            this.frameCount = this.frameCount + 1
+        if (this.doneSpp < this.spp) {
+            rem: int32 = this.spp - this.doneSpp
+            stepSpp: int32 = this.batchSpp
+            if (rem < stepSpp) {
+                stepSpp = rem
+            }
+            this.batchSpp = stepSpp
 
             w: int32 = this.w
             h: int32 = this.h
-            spp: int32 = this.spp
+            prevS: int32 = this.doneSpp
+            pSeed: int32 = this.passIdx
             az: float32 = this.azimuth
             pt: float32 = this.pitch
             dst: float32 = this.dist
@@ -429,16 +457,25 @@ unit PathTracerWeb {
 
             @gpu for y: int32 in 0..h {
                 @gpu for x: int32 in 0..w {
-                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                    outPixels[y * w + x] = tracePixelBatch(x, y, w, h, stepSpp, prevS, pSeed, outPixels[y * w + x], az, pt, dst, fov, ap)
                 }
+            }
+
+            // NOTE: @gpu yields the WASM coroutine, so read only unit fields (this.*) below!
+            this.doneSpp = this.doneSpp + this.batchSpp
+            this.passIdx = this.passIdx + 1
+            if (this.hasWebGpu) {
+                this.batchSpp = 16
+            } else {
+                this.batchSpp = 1
             }
 
             this.canvas.blitArgb(this.outPixels, this.w, this.h)
 
             if (this.hasWebGpu) {
-                this.hudTop.setText($"PATH TRACER 3D  |  WebGPU (@gpu WGSL)  |  {this.w}x{this.h}  |  {this.spp} SPP  |  DoF: {this.aperture}")
+                this.hudTop.setText($"PATH TRACER 3D  |  WebGPU (@gpu WGSL)  |  {this.w}x{this.h}  |  {this.doneSpp}/{this.spp} SPP  |  DoF: {this.aperture}")
             } else {
-                this.hudTop.setText($"PATH TRACER 3D  |  WASM-CPU Fallback  |  {this.w}x{this.h}  |  {this.spp} SPP")
+                this.hudTop.setText($"PATH TRACER 3D  |  WASM-CPU Progressive  |  {this.w}x{this.h}  |  {this.doneSpp}/{this.spp} SPP")
             }
         } else {
             .= Async.delay(0.016)
