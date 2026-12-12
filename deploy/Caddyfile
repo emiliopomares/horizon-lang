@@ -1,0 +1,5 @@
+# Replace horizon-lang.example with your actual domain
+horizon-lang.example, www.horizon-lang.example {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080
+}

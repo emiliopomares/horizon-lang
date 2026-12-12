@@ -1,0 +1,21 @@
+[Unit]
+Description=Horizon Language Website & Live WASM Playground
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/horizon-lang
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=8080
+Environment=COMPILE_RATE_LIMIT=30
+ExecStart=/usr/bin/node /opt/horizon-lang/website/server.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

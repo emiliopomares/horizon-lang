@@ -19,6 +19,39 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 const PORT = process.env.PORT || 8080;
+const HOST = process.env.HOST || '0.0.0.0';
+const MAX_COMPILE_BODY_BYTES = 128 * 1024; // 128 KB max source payload
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX = Number(process.env.COMPILE_RATE_LIMIT || 30);
+const compileHitsByIp = new Map(); // ip -> number[] timestamps
+
+function getClientIp(req) {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.length > 0) {
+        return xff.split(',')[0].trim();
+    }
+    return req.socket?.remoteAddress || 'unknown';
+}
+
+function checkCompileRateLimit(ip) {
+    const now = Date.now();
+    const cutoff = now - RATE_LIMIT_WINDOW_MS;
+    let list = compileHitsByIp.get(ip) || [];
+    list = list.filter(ts => ts > cutoff);
+    if (list.length >= RATE_LIMIT_MAX) {
+        const retryAfterSec = Math.max(1, Math.ceil((list[0] + RATE_LIMIT_WINDOW_MS - now) / 1000));
+        compileHitsByIp.set(ip, list);
+        return { allowed: false, retryAfterSec };
+    }
+    list.push(now);
+    compileHitsByIp.set(ip, list);
+    if (compileHitsByIp.size > 2000) {
+        for (const [k, v] of compileHitsByIp) {
+            if (!v.length || v[v.length - 1] <= cutoff) compileHitsByIp.delete(k);
+        }
+    }
+    return { allowed: true, retryAfterSec: 0 };
+}
 
 const IMPORTED_DECLARATION_TYPES = new Set([
     'ImportDeclaration',
@@ -228,14 +261,49 @@ const MIME_TYPES = {
 const server = http.createServer((req, res) => {
     const reqUrl = (req.url || '/').split('?')[0];
 
+    // Standard security headers
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
     // ─── API Routes ──────────────────────────────────────────────────
     if (req.method === 'POST' && reqUrl === '/api/compile') {
+        const ip = getClientIp(req);
+        const rl = checkCompileRateLimit(ip);
+        if (!rl.allowed) {
+            res.writeHead(429, {
+                'Content-Type': 'application/json',
+                'Retry-After': String(rl.retryAfterSec),
+            });
+            res.end(JSON.stringify({
+                success: false,
+                error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.`,
+            }));
+            return;
+        }
+
         let body = '';
-        req.on('data', chunk => { body += chunk; });
+        let byteLen = 0;
+        let tooLarge = false;
+        req.on('data', chunk => {
+            byteLen += chunk.length;
+            if (byteLen > MAX_COMPILE_BODY_BYTES) {
+                tooLarge = true;
+                res.writeHead(413, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    success: false,
+                    error: `Source payload exceeds maximum limit (${MAX_COMPILE_BODY_BYTES / 1024} KB).`,
+                }));
+                req.destroy();
+                return;
+            }
+            body += chunk;
+        });
         req.on('end', () => {
+            if (tooLarge) return;
             try {
                 const { code } = JSON.parse(body);
-                if (!code) {
+                if (!code || typeof code !== 'string') {
                     res.writeHead(400, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ success: false, error: 'Code is required' }));
                     return;
@@ -337,7 +405,7 @@ const server = http.createServer((req, res) => {
     });
 });
 
-server.listen(PORT, () => {
-    console.log(`\n🌅 Horizon Web Server is running locally!`);
+server.listen(PORT, HOST, () => {
+    console.log(`\n🌅 Horizon Web Server is running on http://${HOST}:${PORT}`);
     console.log(`👉 Open http://localhost:${PORT} in your web browser.\n`);
 });
