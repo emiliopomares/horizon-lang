@@ -302,6 +302,11 @@ class SemanticAnalyzer {
 
     _resolveElementMember(elemType, memberName, ctx) {
         if (!elemType || typeof elemType !== 'string') return null;
+        if (elemType.startsWith('Future<') && elemType.endsWith('>')) {
+            if (memberName === 'cancel') return { exists: true, isMethod: true, returnType: 'void', params: [] };
+            if (memberName === 'isDone' || memberName === 'isCancelled') return { exists: true, isMethod: true, returnType: 'bool', params: [] };
+            return null;
+        }
         const base = this._stripGenericArgs(elemType);
         const genericArgs = this._extractGenericArgs(elemType);
 
@@ -931,6 +936,10 @@ class SemanticAnalyzer {
                         if (node.callee.member === 'isOpen') return 'bool';
                     }
                     const base = this._stripGenericArgs(objType);
+                    if (objType.startsWith('Future<') && objType.endsWith('>')) {
+                        if (node.callee.member === 'cancel') return 'void';
+                        if (node.callee.member === 'isDone' || node.callee.member === 'isCancelled') return 'bool';
+                    }
                     if (BUILTIN_EXCEPTION_TYPES.includes(base)) {
                         if (node.callee.member === 'toString' || node.callee.member === 'get_message' || node.callee.member === 'getMessage') {
                             return 'string';
@@ -973,6 +982,9 @@ class SemanticAnalyzer {
         }
         if (node.type === 'NewExpression') {
             return typeof node.callee === 'string' ? node.callee : (node.callee.name || node.callee);
+        }
+        if (node.type === 'AsyncBlockExpression') {
+            return `Future<${node.inferredInnerType || 'void'}>`;
         }
         if (node.type === 'AwaitExpression') {
             const inner = this.resolveType(node.expression, ctx);
@@ -2447,6 +2459,8 @@ class SemanticAnalyzer {
                         builtins.push('onUpdate', 'next', 'pending', 'close', 'isOpen');
                     } else if (resolvedObjType.startsWith('outlet ')) {
                         builtins.push('onUpdate');
+                    } else if (resolvedObjType === 'Future' || resolvedObjType.startsWith('Future<')) {
+                        builtins.push('cancel', 'isDone', 'isCancelled', 'valid');
                     }
                     if (!builtins.includes(node.member)) {
                         this.error(`Member '${node.member}' does not exist on type '${resolvedObjType}'`, node, ctx);
@@ -2679,6 +2693,29 @@ class SemanticAnalyzer {
             this.checkNode(node.expression, ctx);
             if (ctx.currentMethod) ctx.currentMethod.isAsync = true;
             return this.resolveType(node, ctx);
+        } else if (node.type === 'AsyncBlockExpression') {
+            const innerScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope || null };
+            const innerCtx = { ...ctx, lexicalScope: innerScope, expectedReturnType: null, currentMethod: null };
+            for (const s of node.body || []) {
+                this.checkNode(s, innerCtx);
+            }
+            let inferredRet = 'void';
+            const scanReturns = (stmts) => {
+                for (const s of stmts || []) {
+                    if (!s || typeof s !== 'object') continue;
+                    if (s.type === 'ReturnStatement' && s.argument) {
+                        const t = this.resolveType(s.argument, innerCtx);
+                        if (t && t !== 'void' && t !== 'auto') inferredRet = t;
+                    }
+                    if (Array.isArray(s.body)) scanReturns(s.body);
+                    if (Array.isArray(s.consequent)) scanReturns(s.consequent);
+                    if (Array.isArray(s.alternate)) scanReturns(s.alternate);
+                    else if (s.alternate) scanReturns([s.alternate]);
+                }
+            };
+            scanReturns(node.body || []);
+            node.inferredInnerType = inferredRet;
+            return `Future<${inferredRet}>`;
         } else if (node.type === 'AwaitParallelExpression') {
             for (const e of node.expressions || []) this.checkNode(e, ctx);
             if (ctx.currentMethod) ctx.currentMethod.isAsync = true;

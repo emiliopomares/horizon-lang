@@ -1043,6 +1043,13 @@ namespace Horizon {
             return cores;
         }
 
+        // Thread-local cooperative cancellation flag (inherited by @parallel / @distributed workers)
+        inline thread_local std::atomic<bool>* current_abort_flag = nullptr;
+
+        inline bool is_current_task_aborted() {
+            return current_abort_flag && current_abort_flag->load(std::memory_order_relaxed);
+        }
+
         template<typename IndexType, typename BodyFn>
         inline void parallel_for_range(IndexType start, IndexType end, bool inclusive, const std::vector<int32_t>& affinityCores, BodyFn&& body) {
             long long s = static_cast<long long>(start);
@@ -1050,6 +1057,7 @@ namespace Horizon {
             long long total = e - s;
             if (total <= 0) return;
 
+            std::atomic<bool>* parentAbort = current_abort_flag;
             long long maxWorkers = affinityCores.empty()
                 ? 1LL
                 : static_cast<long long>(affinityCores.size());
@@ -1058,12 +1066,20 @@ namespace Horizon {
             if (numWorkers <= 1) {
                 if (affinityCores.size() == 1) {
                     std::thread single([&]() {
+                        current_abort_flag = parentAbort;
                         pin_current_thread_to_core(affinityCores[0]);
-                        for (long long i = s; i < e; ++i) body(static_cast<IndexType>(i));
+                        for (long long i = s; i < e; ++i) {
+                            if (parentAbort && parentAbort->load(std::memory_order_relaxed)) break;
+                            body(static_cast<IndexType>(i));
+                        }
+                        current_abort_flag = nullptr;
                     });
                     single.join();
                 } else {
-                    for (long long i = s; i < e; ++i) body(static_cast<IndexType>(i));
+                    for (long long i = s; i < e; ++i) {
+                        if (parentAbort && parentAbort->load(std::memory_order_relaxed)) break;
+                        body(static_cast<IndexType>(i));
+                    }
                 }
                 return;
             }
@@ -1074,12 +1090,15 @@ namespace Horizon {
             for (long long w = 0; w < numWorkers; ++w) {
                 int32_t coreId = affinityCores[static_cast<size_t>(w)];
                 workers.emplace_back([&, coreId]() {
+                    current_abort_flag = parentAbort;
                     pin_current_thread_to_core(coreId);
                     while (true) {
+                        if (parentAbort && parentAbort->load(std::memory_order_relaxed)) break;
                         long long idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
                         if (idx >= e) break;
                         body(static_cast<IndexType>(idx));
                     }
+                    current_abort_flag = nullptr;
                 });
             }
             for (auto& t : workers) {
@@ -1093,11 +1112,15 @@ namespace Horizon {
             long long e = static_cast<long long>(end) + (inclusive ? 1LL : 0LL);
             long long total = e - s;
             if (total <= 0) return;
+            std::atomic<bool>* parentAbort = current_abort_flag;
             unsigned int hw = std::thread::hardware_concurrency();
             if (hw == 0) hw = 4;
             long long numWorkers = std::min<long long>(total, static_cast<long long>(hw));
             if (numWorkers <= 1) {
-                for (long long i = s; i < e; ++i) body(static_cast<IndexType>(i));
+                for (long long i = s; i < e; ++i) {
+                    if (parentAbort && parentAbort->load(std::memory_order_relaxed)) break;
+                    body(static_cast<IndexType>(i));
+                }
                 return;
             }
             std::atomic<long long> nextIdx{s};
@@ -1105,11 +1128,14 @@ namespace Horizon {
             workers.reserve(static_cast<size_t>(numWorkers));
             for (long long w = 0; w < numWorkers; ++w) {
                 workers.emplace_back([&]() {
+                    current_abort_flag = parentAbort;
                     while (true) {
+                        if (parentAbort && parentAbort->load(std::memory_order_relaxed)) break;
                         long long idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
                         if (idx >= e) break;
                         body(static_cast<IndexType>(idx));
                     }
+                    current_abort_flag = nullptr;
                 });
             }
             for (auto& t : workers) {
@@ -1143,9 +1169,13 @@ namespace Horizon {
             long long e = static_cast<long long>(end) + (inclusive ? 1LL : 0LL);
             long long total = e - s;
             if (total <= 0) return;
+            std::atomic<bool>* parentAbort = current_abort_flag;
             long long numWorkers = std::min<long long>(total, static_cast<long long>(std::max<int32_t>(1, maxThreads)));
             if (numWorkers <= 1) {
-                for (long long i = s; i < e; ++i) body(static_cast<IndexType>(i));
+                for (long long i = s; i < e; ++i) {
+                    if (parentAbort && parentAbort->load(std::memory_order_relaxed)) break;
+                    body(static_cast<IndexType>(i));
+                }
                 return;
             }
             std::atomic<long long> nextIdx{s};
@@ -1153,11 +1183,14 @@ namespace Horizon {
             workers.reserve(static_cast<size_t>(numWorkers));
             for (long long w = 0; w < numWorkers; ++w) {
                 workers.emplace_back([&]() {
+                    current_abort_flag = parentAbort;
                     while (true) {
+                        if (parentAbort && parentAbort->load(std::memory_order_relaxed)) break;
                         long long idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
                         if (idx >= e) break;
                         body(static_cast<IndexType>(idx));
                     }
+                    current_abort_flag = nullptr;
                 });
             }
             for (auto& t : workers) {
@@ -1222,7 +1255,7 @@ namespace Horizon {
 
         struct Signal {};
 
-        inline thread_local std::atomic<bool>* current_abort_flag = nullptr;
+        // (current_abort_flag declared above parallel_for_range)
 
         template<typename T>
         inline T* check_null(T* ptr, const std::string& memberName) {
@@ -1422,6 +1455,97 @@ namespace Horizon {
         // ─── Async Join (&&) ────────────────────────────────────────────────────
         // Polls all futures concurrently until ALL are ready, then returns a tuple.
         // Respects unit kill/state-change interrupts.
+
+        // ─── Cancelable TaskFuture<T> (created by `.{ ... }` async blocks) ───────
+        template<typename T = void>
+        struct TaskFuture {
+            std::shared_future<T> fut;
+            std::shared_ptr<std::atomic<bool>> abort_flag;
+
+            TaskFuture() = default;
+            TaskFuture(std::shared_future<T> f, std::shared_ptr<std::atomic<bool>> af)
+                : fut(std::move(f)), abort_flag(std::move(af)) {}
+            TaskFuture(std::future<T> f)
+                : fut(f.share()), abort_flag(std::make_shared<std::atomic<bool>>(false)) {}
+
+            void cancel() const {
+                if (abort_flag) abort_flag->store(true, std::memory_order_relaxed);
+            }
+            bool isCancelled() const {
+                return abort_flag && abort_flag->load(std::memory_order_relaxed);
+            }
+            bool isDone() const {
+                return !fut.valid() || fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+            }
+            bool valid() const { return fut.valid(); }
+            T get() const {
+                if (!fut.valid()) {
+                    if constexpr (!std::is_void_v<T>) return T{};
+                    else return;
+                }
+                return fut.get();
+            }
+        };
+
+        template<typename Fn>
+        inline auto spawn_task(Fn&& fn) {
+            using R = std::invoke_result_t<std::decay_t<Fn>>;
+            auto abortFlag = std::make_shared<std::atomic<bool>>(false);
+            auto prom = std::make_shared<std::promise<R>>();
+            auto sfut = prom->get_future().share();
+            std::thread([f = std::forward<Fn>(fn), prom, abortFlag]() mutable {
+                current_abort_flag = abortFlag.get();
+                try {
+                    if constexpr (std::is_void_v<R>) {
+                        f();
+                        prom->set_value();
+                    } else {
+                        prom->set_value(f());
+                    }
+                } catch (...) {
+                    try { prom->set_exception(std::current_exception()); } catch (...) {}
+                }
+                current_abort_flag = nullptr;
+            }).detach();
+            return TaskFuture<R>(std::move(sfut), std::move(abortFlag));
+        }
+
+        template<typename T, typename U, typename S>
+        auto await_future(TaskFuture<T> tf, U* unit, const S& requested_state) {
+            if (!tf.valid()) {
+                if constexpr (!std::is_void_v<T>) return T{};
+                else return;
+            }
+            while (tf.fut.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+                if (unit && (unit->_is_killed || !requested_state.empty())) {
+                    tf.cancel();
+                    if (unit->_is_killed) throw KilledException();
+                    throw StateChangeException();
+                }
+                if (current_abort_flag && current_abort_flag->load(std::memory_order_relaxed)) {
+                    tf.cancel();
+                    if constexpr (!std::is_void_v<T>) return T{};
+                    else return;
+                }
+            }
+            return tf.get();
+        }
+
+        template<typename T>
+        auto await_future(TaskFuture<T> tf) {
+            if (!tf.valid()) {
+                if constexpr (!std::is_void_v<T>) return T{};
+                else return;
+            }
+            while (tf.fut.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+                if (current_abort_flag && current_abort_flag->load(std::memory_order_relaxed)) {
+                    tf.cancel();
+                    if constexpr (!std::is_void_v<T>) return T{};
+                    else return;
+                }
+            }
+            return tf.get();
+        }
 
         namespace _detail {
             // Check if all futures in a tuple are ready

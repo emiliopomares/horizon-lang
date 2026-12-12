@@ -321,6 +321,7 @@ expression
     | AWAIT expression                                                                 # AwaitExpr
     | AWAIT_ASSIGN expression                                                          # AwaitAssignExpr
     | AWAIT LBRACE nl* expression (nl+ expression)* nl* RBRACE                         # AwaitParallelExpr
+    | DOT LBRACE nl* (statement nl*)* RBRACE                                           # AsyncBlockExpr
     | LBRACKET nl* (expression (nl* COMMA nl* expression)* (nl* COMMA)?)? nl* RBRACKET # ListLiteral
     | LBRACE nl* (braceItem (nl* COMMA nl* braceItem)* (nl* COMMA)?)? nl* RBRACE       # BraceLiteral
     | (MINUS | NOT) expression                                                         # UnaryExpr

@@ -1113,6 +1113,11 @@ class ASTBuilder extends HorizonParserVisitor {
         return AST.AwaitParallelExpression(expressions);
     }
 
+    visitAsyncBlockExpr(ctx) {
+        const stmts = (ctx.statement() || []).map(s => this.visit(s)).filter(Boolean);
+        return this._attachLoc(AST.AsyncBlockExpression(stmts), ctx);
+    }
+
     visitListLiteral(ctx) {
         const elements = ctx.expression().map(e => this.visit(e));
         return AST.ListLiteral(elements);

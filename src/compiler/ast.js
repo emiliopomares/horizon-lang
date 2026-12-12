@@ -118,6 +118,10 @@ function AwaitParallelExpression(expressions) {
     return { type: 'AwaitParallelExpression', expressions };
 }
 
+function AsyncBlockExpression(body) {
+    return { type: 'AsyncBlockExpression', body };
+}
+
 function InterpolatedStringLiteral(parts) {
     return { type: 'InterpolatedStringLiteral', parts };
 }
@@ -434,6 +438,7 @@ export {
     CatchFallbackExpression,
     AwaitExpression,
     AwaitParallelExpression,
+    AsyncBlockExpression,
     InterpolatedStringLiteral,
     ListLiteral,
     DictLiteral,

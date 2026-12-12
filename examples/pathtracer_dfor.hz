@@ -385,6 +385,13 @@ unit PathTracerApp {
     pixels: [uint32] = []
     rowOwners: [int32] = []
 
+    // Cancelable async render job state (.{ ... } -> Future<int64>)
+    renderJob: Future<int64>
+    renderGen: int32 = 0
+    rendering: bool = false
+    activeMode: int32 = 0
+    activeSpp: int32 = 1024
+
     // Orbit camera rig state (randomized on every shot, or orbited smoothly in Orbit mode)
     camRng: uint32 = 1337
     camAzDeg: float64 = 0.0
@@ -524,7 +531,22 @@ unit PathTracerApp {
         this.canvas.present()
     }
 
-    runRenderTask(): Future<int64> {
+    startRender(keepCamera: bool = false) {
+        // Cancel any in-flight render immediately — chunks stop dispatching at boundaries
+        if (this.rendering) {
+            this.renderJob.cancel()
+            this.rendering = false
+        }
+
+        this.renderGen = this.renderGen + 1
+        myGen: int32 = this.renderGen
+
+        if (!keepCamera) {
+            this.randomizeCamera()
+        } else {
+            this.updateCamDesc()
+        }
+
         w: int32 = this.width
         h: int32 = this.height
         spp: int32 = this.samples
@@ -534,88 +556,94 @@ unit PathTracerApp {
         dst: float32 = this.camDist
         fov: float32 = this.camFovScale
         ap: float32 = this.camAperture
-        outPixels: [uint32] = this.pixels
-        owners: [int32] = this.rowOwners
+        needDiscover: bool = (mode == 2 || mode == 3) && (!keepCamera || !this.clusterReady)
 
-        Cluster.bindRowOwners(owners)
-        t0: int64 = getTimestamp()
+        this.activeMode = mode
+        this.activeSpp = spp
 
-        if (mode == 0) {
-            // Mode 0: LOCAL CPU (@parallel)
-            for r: int32 in 0..h { owners[r] = 0 }
-            @parallel for y: int32 in 0..h {
-                for x: int32 in 0..w {
-                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
-                }
-            }
-        } else if (mode == 1) {
-            // Mode 1: LOCAL GPU (@gpu 2D auto-collapsed)
-            for r: int32 in 0..h { owners[r] = 0 }
-            @gpu for y: int32 in 0..h {
-                @gpu for x: int32 in 0..w {
-                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
-                }
-            }
-        } else if (mode == 2) {
-            // Mode 2: DISTRIBUTED CPU (@distributed)
-            @distributed for y: int32 in 0..h {
-                for x: int32 in 0..w {
-                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
-                }
-            }
+        if (mode == 2) {
+            this.hudLabel.setColor(56, 189, 248)
+            this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
+            this.spinner.start($"Rendering DISTRIBUTED CPU ({spp} spp | Nodes={Cluster.nodeCount()} Cores={Cluster.totalCores()})")
+        } else if (mode == 3) {
+            this.hudLabel.setColor(74, 222, 128)
+            this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
+            this.spinner.start($"Rendering DISTRIBUTED GPU ({spp} spp | Nodes={Cluster.nodeCount()} GPUs={Cluster.totalGpus()})")
+        } else if (mode == 0) {
+            this.hudLabel.setColor(251, 191, 36)
+            this.clusterLabel.setText($"Local CPU ({Info.parallelWorkers()} cores) | {this.camDesc}")
+            this.spinner.start($"Rendering LOCAL CPU ({spp} spp | Cores={Info.parallelWorkers()})")
         } else {
-            // Mode 3: DISTRIBUTED GPU (@distributed @gpu 2D auto-collapsed)
-            @distributed @gpu for y: int32 in 0..h {
-                @gpu for x: int32 in 0..w {
-                    outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
-                }
-            }
+            this.hudLabel.setColor(192, 132, 252)
+            this.clusterLabel.setText($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) | {this.camDesc}")
+            this.spinner.start($"Rendering LOCAL GPU ({spp} spp | {GPU.deviceName()})")
         }
 
-        dt: int64 = getTimestamp() - t0
-        this.pixels = outPixels
-        this.rowOwners = owners
-        return dt
+        // Spawn cancelable background render task via `.{ ... }`
+        // Each job uses its own pixel/owner buffers so cancelled in-flight chunks never corrupt a newer render.
+        this.renderJob = .{
+            outPixels: [uint32] = [uint32].alloc(w * h)
+            owners: [int32] = [int32].alloc(h)
+
+            if (mode == 2 || mode == 3) {
+                if (needDiscover) {
+                    Cluster.discover()
+                    this.clusterReady = true
+                }
+                Cluster.setDistributedEnabled(true)
+            } else {
+                Cluster.setDistributedEnabled(false)
+            }
+
+            Cluster.bindRowOwners(owners)
+            t0: int64 = getTimestamp()
+
+            if (mode == 0) {
+                // Mode 0: LOCAL CPU (@parallel)
+                for r: int32 in 0..h { owners[r] = 0 }
+                @parallel for y: int32 in 0..h {
+                    for x: int32 in 0..w {
+                        outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                    }
+                }
+            } else if (mode == 1) {
+                // Mode 1: LOCAL GPU (@gpu 2D auto-collapsed)
+                for r: int32 in 0..h { owners[r] = 0 }
+                @gpu for y: int32 in 0..h {
+                    @gpu for x: int32 in 0..w {
+                        outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                    }
+                }
+            } else if (mode == 2) {
+                // Mode 2: DISTRIBUTED CPU (@distributed)
+                @distributed for y: int32 in 0..h {
+                    for x: int32 in 0..w {
+                        outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                    }
+                }
+            } else {
+                // Mode 3: DISTRIBUTED GPU (@distributed @gpu 2D auto-collapsed)
+                @distributed @gpu for y: int32 in 0..h {
+                    @gpu for x: int32 in 0..w {
+                        outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
+                    }
+                }
+            }
+
+            dt: int64 = getTimestamp() - t0
+            if (myGen == this.renderGen) {
+                this.pixels = outPixels
+                this.rowOwners = owners
+            }
+            return dt
+        }
+        this.rendering = true
     }
 
-    renderScene(keepCamera: bool = false) {
-        if (!keepCamera) {
-            this.randomizeCamera()
-        } else {
-            this.updateCamDesc()
-        }
-        spp: int32 = this.samples
-        mode: int32 = this.renderMode
+    finishRender(dt: int64) {
+        mode: int32 = this.activeMode
+        spp: int32 = this.activeSpp
 
-        if (mode == 2 || mode == 3) {
-            if (!keepCamera || !this.clusterReady) {
-                Cluster.discover()
-                this.clusterReady = true
-            }
-            Cluster.setDistributedEnabled(true)
-            if (mode == 2) {
-                this.hudLabel.setColor(56, 189, 248)
-                this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
-                this.spinner.start($"Rendering DISTRIBUTED CPU ({spp} spp | Nodes={Cluster.nodeCount()} Cores={Cluster.totalCores()})")
-            } else {
-                this.hudLabel.setColor(74, 222, 128)
-                this.clusterLabel.setText($"{Cluster.summary()} | {this.camDesc}")
-                this.spinner.start($"Rendering DISTRIBUTED GPU ({spp} spp | Nodes={Cluster.nodeCount()} GPUs={Cluster.totalGpus()})")
-            }
-        } else {
-            Cluster.setDistributedEnabled(false)
-            if (mode == 0) {
-                this.hudLabel.setColor(251, 191, 36)
-                this.clusterLabel.setText($"Local CPU ({Info.parallelWorkers()} cores) | {this.camDesc}")
-                this.spinner.start($"Rendering LOCAL CPU ({spp} spp | Cores={Info.parallelWorkers()})")
-            } else {
-                this.hudLabel.setColor(192, 132, 252)
-                this.clusterLabel.setText($"Local GPU: {GPU.deviceName()} ({GPU.backend()}) | {this.camDesc}")
-                this.spinner.start($"Rendering LOCAL GPU ({spp} spp | {GPU.deviceName()})")
-            }
-        }
-
-        dt: int64 .= this.runRenderTask()
         this.spinner.stop()
         this.presentBuffer()
 
@@ -655,12 +683,15 @@ unit PathTracerApp {
 
     behavior {
         // First render automatically on Mode 0 (LOCAL CPU) to establish baseline
-        this.renderScene(false)
+        this.startRender(false)
 
         loop {
             this.input.poll()
 
             if (this.input.isDown("quit")) {
+                if (this.rendering) {
+                    this.renderJob.cancel()
+                }
                 this.gp.kill()
                 this.kill()
                 break
@@ -669,36 +700,50 @@ unit PathTracerApp {
             if (this.input.justPressed("changeMode")) {
                 this.renderMode = (this.renderMode + 1) % 4
                 this.clusterReady = false
-                this.renderScene(this.orbitMode)
+                this.startRender(this.orbitMode)
             }
 
             if (this.input.justPressed("orbit")) {
                 this.orbitMode = !this.orbitMode
                 this.updateCamDesc()
                 Console.log($"Orbit mode: {this.orbitMode}")
+                if (this.orbitMode && !this.rendering) {
+                    this.stepOrbit(12.0)
+                    this.startRender(true)
+                }
             }
 
             if (this.input.justPressed("reshoot")) {
-                this.renderScene(false)
+                this.startRender(false)
             }
 
             if (this.input.justPressed("lessSpp") && this.samples > 64) {
                 this.samples = this.samples / 2
-                this.renderScene(this.orbitMode)
+                this.startRender(true)
             }
             if (this.input.justPressed("moreSpp") && this.samples < 65536) {
                 this.samples = this.samples * 2
-                this.renderScene(this.orbitMode)
+                this.startRender(true)
             }
 
-            if (this.orbitMode) {
-                this.stepOrbit(12.0)
-                this.renderScene(true)
-            } else {
-                .= this.win.frameManager.waitNextFrame()
+            if (this.rendering && this.renderJob.isDone()) {
+                this.rendering = false
+                if (!this.renderJob.isCancelled()) {
+                    dt: int64 .= this.renderJob
+                    this.finishRender(dt)
+                    if (this.orbitMode) {
+                        this.stepOrbit(12.0)
+                        this.startRender(true)
+                    }
+                }
             }
+
+            .= this.win.frameManager.waitNextFrame()
         }
     } catch (KilledException) {
+        if (this.rendering) {
+            this.renderJob.cancel()
+        }
         this.gp.kill()
     }
 }
