@@ -644,6 +644,10 @@ export class WasmEmitter {
                 const exprs = (node.connections || []).map(c => this._asVoidStmt(this._compileConnection(c))).filter(Boolean);
                 return exprs.length > 0 ? this.module.block(null, exprs) : this.module.nop();
             }
+            case 'NotifyStatement':
+                return this._compileNotifyStatement(node);
+            case 'BroadcastStatement':
+                return this._compileBroadcastStatement(node);
             case 'VariableDeclaration':
                 return this._asVoidStmt(this._compileVarDecl(node));
             case 'Assignment':
@@ -733,6 +737,131 @@ export class WasmEmitter {
             ], binaryen.none);
         }
         return this.module.nop();
+    }
+
+    _compileNotifyStatement(node) {
+        const objType = this._inferType(node.object);
+        if (!objType || !this.unitNames.has(objType)) {
+            return this.module.nop();
+        }
+        const methodName = node.method;
+        const resolvedFunc = this._resolveUnitMethod(objType, methodName);
+        if (!this.unitMethods.has(resolvedFunc)) {
+            return this.module.nop();
+        }
+        const methodNode = this._getUnitMethodNode(objType, methodName);
+        const retType = this._getUnitMethodReturnType(objType, methodName);
+        const objTmp = this._addLocal(`$ntf_obj_${this._tempCounter++}`, binaryen.i32);
+        const objExpr = this._compileExpression(node.object);
+
+        const exprs = [this.module.local.set(objTmp, this._autoCast(objExpr, binaryen.i32))];
+        const callArgs = [this.module.local.get(objTmp, binaryen.i32)];
+        const params = methodNode ? (methodNode.parameters || []) : [];
+        const rawArgs = node.args || [];
+        for (let i = 0; i < params.length; i++) {
+            const pType = this._horizonTypeToBinaryen(params[i].varType || params[i].type);
+            if (i < rawArgs.length) {
+                const aExpr = this._compileExpression(rawArgs[i].value ?? rawArgs[i]);
+                callArgs.push(this._autoCast(aExpr, pType));
+            } else if (params[i].defaultValue) {
+                const dExpr = this._compileExpression(params[i].defaultValue);
+                callArgs.push(this._autoCast(dExpr, pType));
+            } else {
+                callArgs.push(this._defaultValueForType(pType));
+            }
+        }
+        let callExpr = this.module.call(resolvedFunc, callArgs, retType);
+        if (retType !== binaryen.none) callExpr = this.module.drop(callExpr);
+        exprs.push(
+            this.module.if(
+                this.module.i32.ne(this.module.local.get(objTmp, binaryen.i32), this.module.i32.const(0)),
+                callExpr
+            )
+        );
+        return this.module.block(null, exprs, binaryen.none);
+    }
+
+    _compileBroadcastStatement(node) {
+        const unitTypeName = node.unitName || node.unitType || node.object?.name;
+        const methodName = node.method;
+        if (!unitTypeName || !this.unitNames.has(unitTypeName)) {
+            return this.module.nop();
+        }
+        const resolvedFunc = this._resolveUnitMethod(unitTypeName, methodName);
+        if (!this.unitMethods.has(resolvedFunc)) {
+            return this.module.nop();
+        }
+        const methodNode = this._getUnitMethodNode(unitTypeName, methodName);
+        const retType = this._getUnitMethodReturnType(unitTypeName, methodName);
+        const params = methodNode ? (methodNode.parameters || []) : [];
+        const rawArgs = node.args || [];
+
+        const exprs = [];
+        // Evaluate broadcast arguments once into typed locals
+        const argLocals = [];
+        for (let i = 0; i < params.length; i++) {
+            const pType = this._horizonTypeToBinaryen(params[i].varType || params[i].type);
+            const argLocal = this._addLocal(`$bc_arg_${this._tempCounter++}`, pType);
+            let valExpr;
+            if (i < rawArgs.length) {
+                valExpr = this._autoCast(this._compileExpression(rawArgs[i].value ?? rawArgs[i]), pType);
+            } else if (params[i].defaultValue) {
+                valExpr = this._autoCast(this._compileExpression(params[i].defaultValue), pType);
+            } else {
+                valExpr = this._defaultValueForType(pType);
+            }
+            exprs.push(this.module.local.set(argLocal, valExpr));
+            argLocals.push({ idx: argLocal, type: pType });
+        }
+
+        const { offset, length } = this.memory.addStringConstant(unitTypeName);
+        const countTmp = this._addLocal(`$bc_n_${this._tempCounter++}`, binaryen.i32);
+        const idxTmp   = this._addLocal(`$bc_i_${this._tempCounter++}`, binaryen.i32);
+        const ptrTmp   = this._addLocal(`$bc_p_${this._tempCounter++}`, binaryen.i32);
+        const brkLbl   = `bc_brk_${this._tempCounter}`;
+        const cntLbl   = `bc_cnt_${this._tempCounter++}`;
+
+        exprs.push(
+            this.module.local.set(countTmp, this.module.call('horizon_rt.bus_get_count', [
+                this.module.i32.const(offset),
+                this.module.i32.const(length)
+            ], binaryen.i32))
+        );
+        exprs.push(this.module.local.set(idxTmp, this.module.i32.const(0)));
+
+        const callArgs = [
+            this.module.local.get(ptrTmp, binaryen.i32),
+            ...argLocals.map(a => this.module.local.get(a.idx, a.type))
+        ];
+        let callExpr = this.module.call(resolvedFunc, callArgs, retType);
+        if (retType !== binaryen.none) callExpr = this.module.drop(callExpr);
+
+        exprs.push(
+            this.module.block(brkLbl, [
+                this.module.loop(cntLbl, this.module.block(null, [
+                    this.module.br_if(brkLbl, this.module.i32.ge_s(
+                        this.module.local.get(idxTmp, binaryen.i32),
+                        this.module.local.get(countTmp, binaryen.i32)
+                    )),
+                    this.module.local.set(ptrTmp, this.module.call('horizon_rt.bus_get_instance', [
+                        this.module.i32.const(offset),
+                        this.module.i32.const(length),
+                        this.module.local.get(idxTmp, binaryen.i32)
+                    ], binaryen.i32)),
+                    this.module.if(
+                        this.module.i32.ne(this.module.local.get(ptrTmp, binaryen.i32), this.module.i32.const(0)),
+                        callExpr
+                    ),
+                    this.module.local.set(idxTmp, this.module.i32.add(
+                        this.module.local.get(idxTmp, binaryen.i32),
+                        this.module.i32.const(1)
+                    )),
+                    this.module.br(cntLbl)
+                ]))
+            ])
+        );
+
+        return this.module.block(null, exprs, binaryen.none);
     }
 
     _getUnitPtrAndOffset(node, role = 'src') {
@@ -1725,8 +1854,24 @@ export class WasmEmitter {
                 );
             }
 
-            // 3.5. Call _start_behaviors helper if this unit has behaviors or init statements
+            // 3.4. Register live active unit instance in the global bus registry (supports `broadcast Unit.method(...)`)
             const unitNode = this._findUnitNode(unitName);
+            if (unitNode && unitNode.type === 'UnitDeclaration') {
+                let regName = unitName;
+                while (regName) {
+                    const { offset, length } = this.memory.addStringConstant(regName);
+                    instExprs.push(
+                        this.module.call('horizon_rt.register_unit', [
+                            this.module.local.get(tempIdx, binaryen.i32),
+                            this.module.i32.const(offset),
+                            this.module.i32.const(length)
+                        ], binaryen.none)
+                    );
+                    regName = this.unitParents.get(regName);
+                }
+            }
+
+            // 3.5. Call _start_behaviors helper if this unit has behaviors or init statements
             if (unitNode) {
                 const hasBehaviors = this._getUnitBehaviors(unitNode).length > 0;
                 const hasOtherStmts = unitNode.body.some(e => 

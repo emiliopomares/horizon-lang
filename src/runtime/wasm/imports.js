@@ -30,6 +30,10 @@ export const WASM_IMPORTS = {
         await_task:     { params: ['i32'],     result: null,    desc: 'Await existing task id (sets current delay gate)' },
         // Scheduler: register a unit behavior
         register_behavior:{ params: ['i32', 'i32', 'i32'], result: null, desc: 'Register a unit behavior (unitPtr, namePtr, nameLen)' },
+        // Global Event Bus / Unit Registry (supports BroadcastStatement & NotifyStatement)
+        register_unit:    { params: ['i32', 'i32', 'i32'], result: null,    desc: 'Register live unit instance in global bus (unitPtr, typePtr, typeLen)' },
+        bus_get_count:    { params: ['i32', 'i32'],        result: ['i32'], desc: 'Snapshot & return count of live instances for type (typePtr, typeLen)' },
+        bus_get_instance: { params: ['i32', 'i32', 'i32'], result: ['i32'], desc: 'Get live unitPtr at snapshot index (typePtr, typeLen, idx) -> unitPtr or 0' },
         // Scheduler: terminate all behaviors for a unit
         kill_unit:      { params: ['i32'],     result: null,    desc: 'Terminate all behaviors for a unit (unitPtr)' },
         // Print debug (dev-only)

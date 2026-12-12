@@ -641,7 +641,39 @@ export class WasmRunner {
                         state: 'active'
                     });
                 },
+                register_unit: (unitPtr, typePtr, typeLen) => {
+                    const typeName = readStr(typePtr, typeLen);
+                    if (!self._unitRegistry) self._unitRegistry = new Map();
+                    if (!self._killedUnits) self._killedUnits = new Set();
+                    self._killedUnits.delete(unitPtr);
+                    let list = self._unitRegistry.get(typeName);
+                    if (!list) { list = []; self._unitRegistry.set(typeName, list); }
+                    if (!list.includes(unitPtr)) list.push(unitPtr);
+                },
+                bus_get_count: (typePtr, typeLen) => {
+                    const typeName = readStr(typePtr, typeLen);
+                    if (!self._busSnapshots) self._busSnapshots = new Map();
+                    const list = self._unitRegistry ? self._unitRegistry.get(typeName) : null;
+                    const snap = list ? list.filter(p => !(self._killedUnits && self._killedUnits.has(p))) : [];
+                    self._busSnapshots.set(typeName, snap);
+                    return snap.length;
+                },
+                bus_get_instance: (typePtr, typeLen, idx) => {
+                    const typeName = readStr(typePtr, typeLen);
+                    const snap = self._busSnapshots ? self._busSnapshots.get(typeName) : null;
+                    if (!snap || idx < 0 || idx >= snap.length) return 0;
+                    const ptr = snap[idx];
+                    return (self._killedUnits && self._killedUnits.has(ptr)) ? 0 : ptr;
+                },
                 kill_unit: (unitPtr) => {
+                    if (!self._killedUnits) self._killedUnits = new Set();
+                    self._killedUnits.add(unitPtr);
+                    if (self._unitRegistry) {
+                        for (const list of self._unitRegistry.values()) {
+                            const i = list.indexOf(unitPtr);
+                            if (i !== -1) list.splice(i, 1);
+                        }
+                    }
                     self.tasks = self.tasks.filter(t => t.unitPtr !== unitPtr);
                 },
                 await_task: () => {},

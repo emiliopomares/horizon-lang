@@ -70,6 +70,17 @@ export class NodeWasmRuntime {
         return ptr;
     }
 
+    readString(ptr, len = -1) {
+        if (!this.memory || !ptr) return '';
+        const mem = new Uint8Array(this.memory.buffer);
+        if (len !== undefined && len >= 0) {
+            return new TextDecoder().decode(mem.subarray(ptr, ptr + len));
+        }
+        let end = ptr;
+        while (end < mem.length && mem[end] !== 0) end++;
+        return new TextDecoder().decode(mem.subarray(ptr, end));
+    }
+
     /**
      * Build the importObject for WebAssembly.instantiate().
      * Must be called before instantiation.
@@ -98,10 +109,10 @@ export class NodeWasmRuntime {
                     if (!task) return 1;
                     return (Date.now() - task.start >= task.durationMs) ? 1 : 0;
                 },
-                str_concat: (aPtr, bPtr) => self._allocString(self._readString(aPtr, -1) + self._readString(bPtr, -1)),
-                int_to_str: (v) => self._allocString(String(v | 0)),
-                float_to_str: (v) => self._allocString(Number.isFinite(v) ? (Math.abs(v - Math.round(v)) < 1e-4 ? String(Math.round(v)) : v.toFixed(2)) : '0'),
-                bool_to_str: (v) => self._allocString(v ? 'true' : 'false'),
+                str_concat: (aPtr, bPtr) => self.allocString(self.readString(aPtr, -1) + self.readString(bPtr, -1)),
+                int_to_str: (v) => self.allocString(String(v | 0)),
+                float_to_str: (v) => self.allocString(Number.isFinite(v) ? (Math.abs(v - Math.round(v)) < 1e-4 ? String(Math.round(v)) : v.toFixed(2)) : '0'),
+                bool_to_str: (v) => self.allocString(v ? 'true' : 'false'),
                 await_task: (taskId) => {
                     // Re-register an existing task id as the current delay gate so the
                     // scheduler parks this behavior until the original delay expires.
@@ -133,8 +144,36 @@ export class NodeWasmRuntime {
                         delayTaskId: null,
                     });
                 },
+                register_unit: (unitPtr, typePtr, typeLen) => {
+                    const typeName = self.readString(typePtr, typeLen);
+                    if (!self._unitRegistry) self._unitRegistry = new Map();
+                    let list = self._unitRegistry.get(typeName);
+                    if (!list) { list = []; self._unitRegistry.set(typeName, list); }
+                    if (!list.includes(unitPtr)) list.push(unitPtr);
+                },
+                bus_get_count: (typePtr, typeLen) => {
+                    const typeName = self.readString(typePtr, typeLen);
+                    if (!self._busSnapshots) self._busSnapshots = new Map();
+                    const list = self._unitRegistry ? self._unitRegistry.get(typeName) : null;
+                    const snap = list ? list.filter(p => !self.killedUnits.has(p)) : [];
+                    self._busSnapshots.set(typeName, snap);
+                    return snap.length;
+                },
+                bus_get_instance: (typePtr, typeLen, idx) => {
+                    const typeName = self.readString(typePtr, typeLen);
+                    const snap = self._busSnapshots ? self._busSnapshots.get(typeName) : null;
+                    if (!snap || idx < 0 || idx >= snap.length) return 0;
+                    const ptr = snap[idx];
+                    return self.killedUnits.has(ptr) ? 0 : ptr;
+                },
                 kill_unit: (unitPtr) => {
                     self.killedUnits.add(unitPtr);
+                    if (self._unitRegistry) {
+                        for (const list of self._unitRegistry.values()) {
+                            const i = list.indexOf(unitPtr);
+                            if (i !== -1) list.splice(i, 1);
+                        }
+                    }
                 },
                 debug_i32: (val) => {
                     process.stderr.write(`[debug] i32: ${val}\n`);

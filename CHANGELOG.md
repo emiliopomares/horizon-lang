@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Global Event Bus (`BroadcastStatement` `Unit.*^method(...)` & `NotifyStatement` `obj^method(...)`) in WebAssembly (`WasmEmitter`, `node_runtime.js`, `playground.js`)**:
+  - Added `horizon_rt.register_unit`, `bus_get_count`, and `bus_get_instance` host imports (`src/runtime/wasm/imports.js`), automatically registering live active `unit` instances (including `extends` base unit chains) and unregistering them on `kill()`.
+  - Implemented typed, zero-serialization WASM dispatch for `BroadcastStatement` (`Unit.*^method(...)`) with re-entrant snapshot iteration and `NotifyStatement` (`obj^method(...)`) in `src/targets/wasm/WasmEmitter.js`, `src/runtime/wasm/node_runtime.js`, and `website/playground.js`.
+  - Also fixed `readString`/`allocString` helper wiring for WASM string interpolation in `src/runtime/wasm/node_runtime.js`.
 - **Reactive Signal Piping & Easing Curves (`->`) Showcase Demo (`website/demos/easing_piping_web.hz`, `examples/easing_piping_demo.hz`)**:
   - Demonstrates Horizon's reactive `inlet`/`outlet` `->` piping operator visually in both Web Playground (WASM) and Native C++20: a binary 0/1 button (`Space`/`Enter`/Gamepad `A`) drives a configurable `LinearRamp` (speed adjustable with `Up`/`Down`/Stick Y), which fans out via `->` to `EaseInNode` (cubic), `EaseOutNode` (cubic), and `EaseBounceNode` (overshoot `<0` / `>1`), feeding 5 `ReactiveSprite`s on the right whose scale `[minScale, maxScale]` responds in real time (Row 1 direct 0/1 step, Row 2 linear, Row 3 ease-in, Row 4 ease-out, Row 5 bounce/overshoot) with live signal meters and wiring diagram.
   - Registered in `website/server.js` (`web:easing_piping`) alongside `web:gamepad`.
