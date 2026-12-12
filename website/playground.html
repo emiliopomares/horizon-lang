@@ -112,7 +112,7 @@
                 .then(r => r.ok ? r.json() : Promise.reject())
                 .then(d => apply(d.display || formatVer(d.version)))
                 .catch(() => {
-                    fetch('https://raw.githubusercontent.com/emiliopomares/horizon-lang-claude/main/package.json', { cache: 'no-store' })
+                    fetch('https://raw.githubusercontent.com/emiliopomares/horizon-lang/main/package.json', { cache: 'no-store' })
                         .then(r => r.ok ? r.json() : Promise.reject())
                         .then(pkg => apply(formatVer(pkg.version)))
                         .catch(() => {});

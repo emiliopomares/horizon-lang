@@ -447,7 +447,7 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
     <footer class="footer">
         <div class="footer-inner">
             <div>Horizon Language · <span data-horizon-version>v0.1 alpha</span> · <span data-i18n="footer.license">Licencia MIT</span></div>
-            <a href="https://github.com/emiliopomares/horizon-lang-claude" target="_blank" rel="noopener noreferrer" class="footer-cmd" style="text-decoration:none;">git clone https://github.com/emiliopomares/horizon-lang-claude.git</a>
+            <a href="https://github.com/emiliopomares/horizon-lang" target="_blank" rel="noopener noreferrer" class="footer-cmd" style="text-decoration:none;">git clone https://github.com/emiliopomares/horizon-lang.git</a>
             <div><a href="/playground.html" class="code-link" data-i18n="footer.cta">Abrir Playground →</a></div>
         </div>
     </footer>
@@ -525,7 +525,7 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
                 .then(r => r.ok ? r.json() : Promise.reject())
                 .then(d => apply(d.display || formatVer(d.version)))
                 .catch(() => {
-                    fetch('https://raw.githubusercontent.com/emiliopomares/horizon-lang-claude/main/package.json', { cache: 'no-store' })
+                    fetch('https://raw.githubusercontent.com/emiliopomares/horizon-lang/main/package.json', { cache: 'no-store' })
                         .then(r => r.ok ? r.json() : Promise.reject())
                         .then(pkg => apply(formatVer(pkg.version)))
                         .catch(() => {});

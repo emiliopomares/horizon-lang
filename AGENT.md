@@ -10,7 +10,7 @@ The toolchain runs on **Node.js** and targets:
 ## Architecture
 
 ```
-horizon-lang-claude/
+horizon-lang/
 ├── grammar/                    # ANTLR4 grammar files
 │   ├── HorizonLexer.g4         # Lexer grammar (tokens)
 │   └── HorizonParser.g4        # Parser grammar (rules)
