@@ -25,11 +25,20 @@
                 <span class="version-badge" data-horizon-version>v0.1 alpha</span>
             </a>
             <div class="nav-links">
-                <a href="#activos">Características</a>
-                <a href="#rpc">Distribuido</a>
-                <a href="#paralelo">CPU y GPU</a>
-                <a href="#detalles">Más detalles</a>
-                <a href="/playground.html" class="nav-cta">Abrir Playground</a>
+                <a href="#activos" data-i18n="nav.features">Características</a>
+                <a href="#rpc" data-i18n="nav.distributed">Distribuido</a>
+                <a href="#paralelo" data-i18n="nav.compute">CPU y GPU</a>
+                <a href="#detalles" data-i18n="nav.more">Más detalles</a>
+                <select id="lang-select" class="lang-select" aria-label="Language">
+                    <option value="en">EN</option>
+                    <option value="es">ES</option>
+                    <option value="it">IT</option>
+                    <option value="fr">FR</option>
+                    <option value="de">DE</option>
+                    <option value="nl">NL</option>
+                    <option value="ja">日本語</option>
+                </select>
+                <a href="/playground.html" class="nav-cta" data-i18n="nav.cta">Abrir Playground</a>
             </div>
         </div>
     </nav>
@@ -40,15 +49,15 @@
             <div>
                 <div class="hero-eyebrow">
                     <span class="hero-dot"></span>
-                    <span>Open Source · paralelo, distribuido y en GPU</span>
+                    <span data-i18n="hero.eyebrow">Open Source · paralelo, distribuido y en GPU</span>
                 </div>
-                <h1>Un lenguaje pensado para sistemas <span>vivos</span>, no solo funciones.</h1>
-                <p class="hero-lead">
+                <h1 data-i18n-html="hero.title">Un lenguaje pensado para sistemas <span>vivos</span>, no solo funciones.</h1>
+                <p class="hero-lead" data-i18n="hero.lead">
                     Horizon nace para construir simulaciones, robótica, videojuegos y herramientas reactivas sin pegar cinco frameworks distintos: objetos activos con máquinas de estados, árboles de ciclo de vida, eventos, red y cómputo en GPU viven en el propio lenguaje.
                 </p>
                 <div class="hero-actions">
-                    <a href="/playground.html" class="btn btn-primary">Probar en el navegador</a>
-                    <a href="#activos" class="btn btn-outline">Recorrer el lenguaje</a>
+                    <a href="/playground.html" class="btn btn-primary" data-i18n="hero.ctaPrimary">Probar en el navegador</a>
+                    <a href="#activos" class="btn btn-outline" data-i18n="hero.ctaSecondary">Recorrer el lenguaje</a>
                 </div>
 
                 <!-- Decorative Game Boy LCD dot-matrix syntax marquee -->
@@ -80,17 +89,17 @@
             <!-- Subtle Live Architectural Diagram: Concrete Autonomous Robot Example -->
             <div class="diagram-card">
                 <div class="diagram-header">
-                    <span>ejemplo // robot_autonomo.hz</span>
+                    <span data-i18n="graph.header">ejemplo // robot_autonomo.hz</span>
                     <span class="diagram-status">
                         <span class="pulse-dot"></span>
                         <span id="diag-state">Piloto: explorar</span>
                     </span>
                 </div>
-                <canvas id="arch-canvas" width="440" height="290" aria-label="Grafo animado de un robot en Horizon: árbol de unidades, sensores en paralelo, piloto con estados, planificador en GPU por RPC y actuadores por eventos"></canvas>
+                <canvas id="arch-canvas" width="440" height="290" aria-label="Grafo animado de un robot en Horizon"></canvas>
                 <div class="diagram-legend">
-                    <span>── flujo (-&gt;)</span>
-                    <span>- - árbol (inherit)</span>
-                    <span>◎ + RPC / @gpu</span>
+                    <span data-i18n="graph.legendStream">── flujo (-&gt;)</span>
+                    <span data-i18n="graph.legendTree">- - árbol (inherit)</span>
+                    <span data-i18n="graph.legendRpc">◎ + RPC / @gpu</span>
                 </div>
             </div>
         </div>
@@ -101,18 +110,18 @@
         <section class="section">
             <div class="feature-grid reveal">
                 <div class="feature-copy">
-                    <div class="section-kicker">Objetos activos</div>
-                    <h2>Clases con vida propia y máquinas de estados integradas</h2>
-                    <p>
+                    <div class="section-kicker" data-i18n="f1.kicker">Objetos activos</div>
+                    <h2 data-i18n="f1.title">Clases con vida propia y máquinas de estados integradas</h2>
+                    <p data-i18n-html="f1.p1">
                         En sistemas interactivos o de control, el comportamiento de una entidad acaba fragmentado en docenas de flags booleanos (<code>isPaused</code>, <code>isAttacking</code>, <code>isRecovering</code>) dentro de un bucle gigante difícil de razonar.
                     </p>
-                    <p>
+                    <p data-i18n-html="f1.p2">
                         En Horizon, además de clases pasivas, existen los <code>unit</code>: objetos activos que ejecutan su propio comportamiento concurrente estructurado como una <strong>máquina de estados jerárquica</strong> nativa, con estados anidados, transiciones declarativas y estados en paralelo.
                     </p>
                     <ul class="feature-points">
-                        <li>Estados y subestados directos en la sintaxis, sin librerías externas.</li>
-                        <li>Transiciones declarativas <code>[ condicion -&gt; destino ]</code> que evitan código repetitivo.</li>
-                        <li>Ganchos <code>onEnter</code> / <code>onExit</code> y regiones ortogonales para estados simultáneos.</li>
+                        <li data-i18n-html="f1.b1">Estados y subestados directos en la sintaxis, sin librerías externas.</li>
+                        <li data-i18n-html="f1.b2">Transiciones declarativas <code>[ condicion -&gt; destino ]</code> que evitan código repetitivo.</li>
+                        <li data-i18n-html="f1.b3">Ganchos <code>onEnter</code> / <code>onExit</code> y regiones ortogonales para estados simultáneos.</li>
                     </ul>
                 </div>
 
@@ -120,8 +129,8 @@
                     <div class="code-header">
                         <span>autonomous_drone.hz</span>
                         <div class="code-header-right">
-                            <span>Objetos activos · HSM</span>
-                            <a href="/playground.html" class="code-link">Probar →</a>
+                            <span data-i18n="f1.tag">Objetos activos · HSM</span>
+                            <a href="/playground.html" class="code-link" data-i18n="f1.tryLink">Probar →</a>
                         </div>
                     </div>
                     <div class="code-body">
@@ -163,18 +172,18 @@
         <section class="section">
             <div class="feature-grid reveal">
                 <div class="feature-copy">
-                    <div class="section-kicker">Composición en árbol</div>
-                    <h2>Jerarquía real: contexto compartido y ciclo de vida en cascada</h2>
-                    <p>
+                    <div class="section-kicker" data-i18n="f2.kicker">Composición en árbol</div>
+                    <h2 data-i18n="f2.title">Jerarquía real: contexto compartido y ciclo de vida en cascada</h2>
+                    <p data-i18n-html="f2.p1">
                         En videojuegos, interfaces gráficas o robótica los componentes siempre forman árboles (una partida contiene escuadrones y naves; un robot contiene subsistemas). Sin soporte del lenguaje, acabas pasando referencias por cinco constructores (<em>prop-drilling</em>) o recurriendo a singletons globales imposibles de aislar.
                     </p>
-                    <p>
+                    <p data-i18n-html="f2.p2">
                         En Horizon la jerarquía es parte del modelo de ejecución: un hijo declara con <code>inherit</code> qué recursos o comandos espera recibir de su ancestro, y destruir un nodo padre con <code>kill()</code> limpia automáticamente todo su subárbol sin dejar hilos ni objetos huérfanos.
                     </p>
                     <ul class="feature-points">
-                        <li>Sin cascadas de parámetros en constructores ni estado global oculto.</li>
-                        <li>Órdenes jerárquicas: pausar o escalar el tiempo de un padre se propaga a todos sus hijos.</li>
-                        <li>Aislamiento real: puedes virtualizar ventana, audio o entrada por rama sin tocar los hijos.</li>
+                        <li data-i18n-html="f2.b1">Sin cascadas de parámetros en constructores ni estado global oculto.</li>
+                        <li data-i18n-html="f2.b2">Órdenes jerárquicas: pausar o escalar el tiempo de un padre se propaga a todos sus hijos.</li>
+                        <li data-i18n-html="f2.b3">Aislamiento real: puedes virtualizar ventana, audio o entrada por rama sin tocar los hijos.</li>
                     </ul>
                 </div>
 
@@ -182,8 +191,8 @@
                     <div class="code-header">
                         <span>game_session.hz</span>
                         <div class="code-header-right">
-                            <span>Árbol · inherit · kill()</span>
-                            <a href="/playground.html" class="code-link">Probar →</a>
+                            <span data-i18n="f2.tag">Árbol · inherit · kill()</span>
+                            <a href="/playground.html" class="code-link" data-i18n="f2.tryLink">Probar →</a>
                         </div>
                     </div>
                     <div class="code-body">
@@ -220,18 +229,18 @@ session.kill()</code></pre>
         <section class="section">
             <div class="feature-grid reveal">
                 <div class="feature-copy">
-                    <div class="section-kicker">Eventos y señales</div>
-                    <h2>Comunicación desacoplada sin buses manuales</h2>
-                    <p>
+                    <div class="section-kicker" data-i18n="f3.kicker">Eventos y señales</div>
+                    <h2 data-i18n="f3.title">Comunicación desacoplada sin buses manuales</h2>
+                    <p data-i18n-html="f3.p1">
                         Conectar módulos sin acoplarlos suele obligar a escribir listas de observadores, suscripciones que olvidarás liberar y código pegamento para mover valores de un sitio a otro.
                     </p>
-                    <p>
+                    <p data-i18n-html="f3.p2">
                         Horizon integra dos mecanismos complementarios: <strong>tuberías reactivas</strong> (<code>-&gt;</code>) para encadenar puertos tipados de datos (audio, sensores, animaciones), y <strong>eventos nativos</strong> que permiten notificar a un objeto concreto o difundir un aviso a todas las instancias vivas de un tipo en un bus compartido.
                     </p>
                     <ul class="feature-points">
-                        <li>Flujo continuo tipado: <code>boton -&gt; rampa -&gt; easing -&gt; sprite</code> comprobado en compilación.</li>
-                        <li>Difusión nativa sin referencias directas: <code>Sensor.*^recalibrar()</code> llega a todos los sensores activos.</li>
-                        <li>Notificaciones asíncronas <code>obj^aviso(valor)</code> que nunca bloquean al emisor.</li>
+                        <li data-i18n-html="f3.b1">Flujo continuo tipado: <code>boton -&gt; rampa -&gt; easing -&gt; sprite</code> comprobado en compilación.</li>
+                        <li data-i18n-html="f3.b2">Difusión nativa sin referencias directas: <code>Sensor.*^recalibrar()</code> llega a todos los sensores activos.</li>
+                        <li data-i18n-html="f3.b3">Notificaciones asíncronas <code>obj^aviso(valor)</code> que nunca bloquean al emisor.</li>
                     </ul>
                 </div>
 
@@ -239,8 +248,8 @@ session.kill()</code></pre>
                     <div class="code-header">
                         <span>signals_and_events.hz</span>
                         <div class="code-header-right">
-                            <span>Streams -&gt; · Bus nativo</span>
-                            <a href="/playground.html" class="code-link">Probar →</a>
+                            <span data-i18n="f3.tag">Streams -&gt; · Bus nativo</span>
+                            <a href="/playground.html" class="code-link" data-i18n="f3.tryLink">Probar →</a>
                         </div>
                     </div>
                     <div class="code-body">
@@ -273,18 +282,18 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
         <section class="section">
             <div class="feature-grid reveal">
                 <div class="feature-copy">
-                    <div class="section-kicker">Distribuido de serie</div>
-                    <h2>RPC como primitiva del lenguaje, al estilo ROS pero sin ceremonia</h2>
-                    <p>
+                    <div class="section-kicker" data-i18n="f4.kicker">Distribuido de serie</div>
+                    <h2 data-i18n="f4.title">RPC como primitiva del lenguaje, al estilo ROS pero sin ceremonia</h2>
+                    <p data-i18n-html="f4.p1">
                         En robótica o arquitecturas de nodos distribuidos (como ROS), repartir sensores, planificación y control entre varios procesos o máquinas implica mantener archivos de interfaz externos, generadores de código y capas de serialización.
                     </p>
-                    <p>
+                    <p data-i18n-html="f4.p2">
                         En Horizon, exponer un método por red es añadir un <code>+</code> delante de su firma. Otro nodo puede localizar el servicio e invocarlo de forma asíncrona con <code>.=</code> igual que una llamada local, manteniendo el tipado estático de extremo a extremo.
                     </p>
                     <ul class="feature-points">
-                        <li>Cero archivos <code>.proto</code> / <code>.msg</code> ni serialización escrita a mano.</li>
-                        <li>Descubrimiento de nodos integrado para repartir carga entre equipos en red local.</li>
-                        <li>Llamadas cooperativas con <code>.=</code> que no congelan el resto de estados ni la interfaz.</li>
+                        <li data-i18n-html="f4.b1">Cero archivos <code>.proto</code> / <code>.msg</code> ni serialización escrita a mano.</li>
+                        <li data-i18n-html="f4.b2">Descubrimiento de nodos integrado para repartir carga entre equipos en red local.</li>
+                        <li data-i18n-html="f4.b3">Llamadas cooperativas con <code>.=</code> que no congelan el resto de estados ni la interfaz.</li>
                     </ul>
                 </div>
 
@@ -292,8 +301,8 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
                     <div class="code-header">
                         <span>ros_style_rpc.hz</span>
                         <div class="code-header-right">
-                            <span>RPC nativo (+)</span>
-                            <a href="/playground.html" class="code-link">Probar →</a>
+                            <span data-i18n="f4.tag">RPC nativo (+)</span>
+                            <a href="/playground.html" class="code-link" data-i18n="f4.tryLink">Probar →</a>
                         </div>
                     </div>
                     <div class="code-body">
@@ -328,18 +337,18 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
         <section class="section">
             <div class="feature-grid reveal">
                 <div class="feature-copy">
-                    <div class="section-kicker">Cómputo escalable</div>
-                    <h2>Del bucle local a multinúcleo, GPU y clúster sin reescribir la lógica</h2>
-                    <p>
+                    <div class="section-kicker" data-i18n="f5.kicker">Cómputo escalable</div>
+                    <h2 data-i18n="f5.title">Del bucle local a multinúcleo, GPU y clúster sin reescribir la lógica</h2>
+                    <p data-i18n-html="f5.p1">
                         Aprovechar todos los núcleos del procesador, una GPU o varios ordenadores en red suele obligar a reescribir el mismo algoritmo en tres lenguajes distintos (C++, shaders/CUDA y sockets).
                     </p>
-                    <p>
+                    <p data-i18n-html="f5.p2">
                         Horizon permite decorar un bucle <code>for</code> estándar con <code>@parallel</code>, <code>@gpu</code> (OpenCL/Metal/CUDA en nativo, WebGPU/WGSL en navegador) o <code>@distributed</code>. El compilador verifica en estático que no hay carreras de datos, y con bloques <code>.{ ... }</code> puedes lanzar renders o cálculos pesados en segundo plano y cancelarlos al instante si el usuario cambia un parámetro.
                     </p>
                     <ul class="feature-points">
-                        <li>Verificación estática de carreras de datos y afinidad de núcleos (<code>@parallel(cores=0.5)</code>).</li>
-                        <li>El mismo kernel corre en GPU nativa, WebGPU en el navegador o repartido en clúster LAN.</li>
-                        <li>Tareas cancelables <code>job = .{ ... }</code> + <code>job.cancel()</code> sin coste en el bucle interno.</li>
+                        <li data-i18n-html="f5.b1">Verificación estática de carreras de datos y afinidad de núcleos (<code>@parallel(cores=0.5)</code>).</li>
+                        <li data-i18n-html="f5.b2">El mismo kernel corre en GPU nativa, WebGPU en el navegador o repartido en clúster LAN.</li>
+                        <li data-i18n-html="f5.b3">Tareas cancelables <code>job = .{ ... }</code> + <code>job.cancel()</code> sin coste en el bucle interno.</li>
                     </ul>
                 </div>
 
@@ -347,8 +356,8 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
                     <div class="code-header">
                         <span>pathtracer_compute.hz</span>
                         <div class="code-header-right">
-                            <span>@parallel · @gpu · @distributed</span>
-                            <a href="/playground.html" class="code-link">Probar en WebGPU →</a>
+                            <span data-i18n="f5.tag">@parallel · @gpu · @distributed</span>
+                            <a href="/playground.html" class="code-link" data-i18n="f5.tryLink">Probar en WebGPU →</a>
                         </div>
                     </div>
                     <div class="code-body">
@@ -379,51 +388,51 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
     <!-- Closing 6-Card Grid: Everything else that matters -->
     <div id="detalles" class="section-alt">
         <section class="section">
-            <div class="section-kicker">Y además</div>
-            <h2 class="section-title">Diseñado para ser ligero, seguro y práctico</h2>
-            <p class="section-desc">
+            <div class="section-kicker" data-i18n="more.kicker">Y además</div>
+            <h2 class="section-title" data-i18n="more.title">Diseñado para ser ligero, seguro y práctico</h2>
+            <p class="section-desc" data-i18n="more.desc">
                 Más allá de las cinco ideas principales, Horizon cuida los fundamentos del día a día para que el código sea portable, legible y rápido desde el primer día.
             </p>
 
             <div class="extras-grid">
                 <article class="extra-card reveal">
-                    <h4>Nativo y portable</h4>
-                    <p>
+                    <h4 data-i18n="more.c1t">Nativo y portable</h4>
+                    <p data-i18n-html="more.c1p">
                         Un mismo código compila a binario nativo de alto rendimiento y a WebAssembly para ejecutarse directamente en el navegador o en cualquier plataforma.
                     </p>
                 </article>
 
                 <article class="extra-card reveal">
-                    <h4>Concurrencia ligera</h4>
-                    <p>
+                    <h4 data-i18n="more.c2t">Concurrencia ligera</h4>
+                    <p data-i18n-html="more.c2p">
                         Cientos o miles de <code>unit</code>s activos corriendo de forma cooperativa sobre un planificador ligero, sin pagar el coste de un hilo del sistema operativo por cada objeto.
                     </p>
                 </article>
 
                 <article class="extra-card reveal">
-                    <h4>Verificación estática</h4>
-                    <p>
+                    <h4 data-i18n="more.c3t">Verificación estática</h4>
+                    <p data-i18n-html="more.c3p">
                         Tipado fuerte con genéricos, comprobación de conexiones <code>-&gt;</code> y detección en compilación de carreras de datos en bucles <code>@parallel</code>.
                     </p>
                 </article>
 
                 <article class="extra-card reveal">
-                    <h4>Expresivo y legible</h4>
-                    <p>
+                    <h4 data-i18n="more.c4t">Expresivo y legible</h4>
+                    <p data-i18n-html="more.c4p">
                         <em>Pattern matching</em> (<code>match</code> con rangos, guardas y tipos), inferencia de tipos, interpolación de cadenas y sintaxis limpia sin ceremonia innecesaria.
                     </p>
                 </article>
 
                 <article class="extra-card reveal">
-                    <h4>Runtime ligero</h4>
-                    <p>
+                    <h4 data-i18n="more.c5t">Runtime ligero</h4>
+                    <p data-i18n-html="more.c5p">
                         Tu programa solo enlaza y carga las capacidades que utiliza de verdad (gráficos, audio, GPU, red), manteniendo binarios compactos y arranque instantáneo.
                     </p>
                 </article>
 
                 <article class="extra-card reveal">
-                    <h4>Licencia MIT y extensible</h4>
-                    <p>
+                    <h4 data-i18n="more.c6t">Licencia MIT y extensible</h4>
+                    <p data-i18n-html="more.c6p">
                         Código abierto bajo licencia MIT, con arquitectura modular de capacidades pensada para integrarse fácilmente con librerías y hardware existentes.
                     </p>
                 </article>
@@ -434,13 +443,68 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
     <!-- Footer -->
     <footer class="footer">
         <div class="footer-inner">
-            <div>Horizon Language · <span data-horizon-version>v0.1 alpha</span> · Licencia MIT</div>
+            <div>Horizon Language · <span data-horizon-version>v0.1 alpha</span> · <span data-i18n="footer.license">Licencia MIT</span></div>
             <div class="footer-cmd">hzc compile-wasm app.hz -o app.hzc &amp;&amp; hzc run app.hzc</div>
-            <div><a href="/playground.html" class="code-link">Abrir Playground →</a></div>
+            <div><a href="/playground.html" class="code-link" data-i18n="footer.cta">Abrir Playground →</a></div>
         </div>
     </footer>
 
+    <script src="i18n.js"></script>
     <script>
+        // ─── Multilingual Controller (EN, ES, IT, FR, DE, NL, JA) ──────
+        let activeGraphI18n = null;
+        (function initI18n() {
+            const dict = window.HORIZON_I18N || {};
+            const supported = ['en', 'es', 'it', 'fr', 'de', 'nl', 'ja'];
+            const sel = document.getElementById('lang-select');
+
+            const lookup = (obj, path) => path.split('.').reduce((a, k) => (a && a[k] !== undefined ? a[k] : null), obj);
+
+            function detectLang() {
+                const qp = new URLSearchParams(window.location.search).get('lang');
+                if (qp && supported.includes(qp.toLowerCase())) return qp.toLowerCase();
+                try {
+                    const saved = localStorage.getItem('horizon_lang');
+                    if (saved && supported.includes(saved)) return saved;
+                } catch (_) {}
+                const nav = (navigator.language || 'en').slice(0, 2).toLowerCase();
+                return supported.includes(nav) ? nav : 'en';
+            }
+
+            function applyLang(code, persist = false) {
+                const lang = supported.includes(code) ? code : 'en';
+                const pack = dict[lang] || dict.en;
+                if (!pack) return;
+
+                document.documentElement.lang = lang;
+                if (pack.meta?.title) document.title = pack.meta.title;
+                const descEl = document.querySelector('meta[name="description"]');
+                if (descEl && pack.meta?.desc) descEl.setAttribute('content', pack.meta.desc);
+
+                document.querySelectorAll('[data-i18n]').forEach(el => {
+                    const v = lookup(pack, el.getAttribute('data-i18n'));
+                    if (v !== null) el.textContent = v;
+                });
+                document.querySelectorAll('[data-i18n-html]').forEach(el => {
+                    const v = lookup(pack, el.getAttribute('data-i18n-html'));
+                    if (v !== null) el.innerHTML = v;
+                });
+
+                activeGraphI18n = pack.graph || null;
+                if (typeof window.__horizonRefreshGraph === 'function') {
+                    window.__horizonRefreshGraph();
+                }
+                if (sel) sel.value = lang;
+                if (persist) {
+                    try { localStorage.setItem('horizon_lang', lang); } catch (_) {}
+                }
+            }
+
+            if (sel) {
+                sel.addEventListener('change', (e) => applyLang(e.target.value, true));
+            }
+            applyLang(detectLang(), false);
+        })();
         // ─── Live Language Version Loader (/api/version -> GitHub raw fallback) ──
         (function loadHorizonVersion() {
             const els = document.querySelectorAll('[data-horizon-version]');
@@ -495,7 +559,7 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
 
             const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
             const stateEl = document.getElementById('diag-state');
-            const states = [
+            let states = [
                 'Piloto: explorar',
                 'Sensores: @parallel',
                 'Planificador: @gpu ok',
@@ -511,6 +575,26 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
             ];
             const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
 
+            let t = 0;
+            let lastStateIdx = -1;
+
+            function syncGraphI18n() {
+                if (!activeGraphI18n) return;
+                if (Array.isArray(activeGraphI18n.states)) states = activeGraphI18n.states;
+                if (activeGraphI18n.nodes) {
+                    nodes.forEach(n => {
+                        const tr = activeGraphI18n.nodes[n.id];
+                        if (tr) {
+                            n.label = tr.label;
+                            n.sub = tr.sub;
+                        }
+                    });
+                }
+                lastStateIdx = -1;
+            }
+            window.__horizonRefreshGraph = syncGraphI18n;
+            syncGraphI18n();
+
             const edges = [
                 { from: 'robot',   to: 'sensors', kind: 'inherit' },
                 { from: 'robot',   to: 'pilot',   kind: 'inherit' },
@@ -520,9 +604,6 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
                 { from: 'pilot',   to: 'motors',  kind: 'stream'  },
                 { from: 'planner', to: 'motors',  kind: 'rpc'     },
             ];
-
-            let t = 0;
-            let lastStateIdx = -1;
 
             function draw() {
                 ctx.clearRect(0, 0, W, H);
