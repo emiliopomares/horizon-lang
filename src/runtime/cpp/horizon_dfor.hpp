@@ -1351,6 +1351,12 @@ public:
             }
         };
 
+        std::atomic<bool>* parentAbort = Horizon::System::current_abort_flag;
+        auto isAborted = [&]() -> bool {
+            return allDone.load(std::memory_order_acquire) ||
+                   (parentAbort && parentAbort->load(std::memory_order_relaxed));
+        };
+
         std::vector<std::thread> threads;
 
         // Remote worker threads (nodeIdx = 1..R): sync binary in parallel & steal PENDING chunks
@@ -1358,22 +1364,22 @@ public:
             const int32_t nodeIdx = static_cast<int32_t>(idx + 1);
             threads.emplace_back([&, idx, nodeIdx]() {
 #ifndef _WIN32
-                if (allDone.load(std::memory_order_acquire)) return;
+                if (isAborted()) return;
                 if (!ensureBinarySynced(activeRemotes[idx])) return;
-                if (allDone.load(std::memory_order_acquire)) return;
+                if (isAborted()) return;
 
                 int fd = connectTcpWithTimeout(activeRemotes[idx].host, activeRemotes[idx].port, 1500, 30000);
                 if (fd < 0) return;
                 {
                     std::lock_guard<std::mutex> sl(sockMtx);
-                    if (allDone.load(std::memory_order_acquire)) {
+                    if (isAborted()) {
                         ::close(fd);
                         return;
                     }
                     activeFds[idx] = fd;
                 }
 
-                while (!allDone.load(std::memory_order_acquire)) {
+                while (!isAborted()) {
                     size_t claimed = totalChunks;
                     for (size_t i = 0; i < totalChunks; ++i) {
                         int expected = 0; // PENDING
@@ -1417,7 +1423,8 @@ public:
         // Local worker thread (nodeIdx = 0): runs PENDING chunks first, then speculatively steals IN_FLIGHT_REMOTE tails!
         if (useLocal) {
             threads.emplace_back([&]() {
-                while (!allDone.load(std::memory_order_acquire)) {
+                Horizon::System::current_abort_flag = parentAbort;
+                while (!isAborted()) {
                     size_t claimed = totalChunks;
                     bool wasSpeculative = false;
 
@@ -1454,6 +1461,7 @@ public:
                     }
                     markCompleted();
                 }
+                Horizon::System::current_abort_flag = nullptr;
             });
         }
 
@@ -1469,13 +1477,17 @@ public:
             }
         }
 
-        // Drain any remaining unfinished chunks locally (e.g. if local was disabled and all remotes failed)
-        for (size_t i = 0; i < totalChunks; ++i) {
-            if (chunkStates[i].load(std::memory_order_acquire) != 2) {
-                localRangeFn(chunks[i].first, chunks[i].second);
-                chunkStates[i].store(2, std::memory_order_release);
-                chunksDone[0]++;
-                fillOwners(chunks[i].first, chunks[i].second, 0);
+        // Drain any remaining unfinished chunks locally (e.g. if local was disabled and all remotes failed),
+        // unless the parent async task was cancelled.
+        if (!isAborted()) {
+            for (size_t i = 0; i < totalChunks; ++i) {
+                if (isAborted()) break;
+                if (chunkStates[i].load(std::memory_order_acquire) != 2) {
+                    localRangeFn(chunks[i].first, chunks[i].second);
+                    chunkStates[i].store(2, std::memory_order_release);
+                    chunksDone[0]++;
+                    fillOwners(chunks[i].first, chunks[i].second, 0);
+                }
             }
         }
 

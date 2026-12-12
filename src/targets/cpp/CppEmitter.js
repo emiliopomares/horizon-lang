@@ -384,6 +384,20 @@ export class CppEmitter {
         if (expr.type === 'SliceExpression') {
             return this.getExpressionType(expr.object);
         }
+        if (expr.type === 'AsyncBlockExpression') {
+            const inner = expr.inferredInnerType || 'void';
+            const mapped = (inner === 'void') ? 'void' : this.mapType(inner);
+            return `Horizon::System::TaskFuture<${mapped}>`;
+        }
+        if (expr.type === 'AwaitExpression') {
+            const innerType = this.getExpressionType(expr.expression);
+            if (innerType && innerType.startsWith('Horizon::System::TaskFuture<') && innerType.endsWith('>')) {
+                return innerType.slice(28, -1);
+            }
+            if (innerType && innerType.startsWith('std::future<') && innerType.endsWith('>')) {
+                return innerType.slice(12, -1);
+            }
+        }
         if (expr.type === 'ListAllocExpression') {
             return `Horizon::HorizonList<${this.mapType(expr.elementType)}>`;
         }
@@ -407,8 +421,8 @@ export class CppEmitter {
                     const isVoid = !fnDecl.returnType || fnDecl.returnType === 'void' || fnDecl.returnType?.type === 'VoidType';
                     const innerRet = isVoid ? 'void' : this.mapType(fnDecl.returnType);
                     const isAsync = fnDecl.isAsync || (typeof fnDecl.returnType === 'string' && fnDecl.returnType.startsWith('Future<'));
-                    if (isAsync && !innerRet.startsWith('std::future<')) {
-                        return `std::future<${innerRet}>`;
+                    if (isAsync && !innerRet.startsWith('Horizon::System::TaskFuture<') && !innerRet.startsWith('std::future<')) {
+                        return `Horizon::System::TaskFuture<${innerRet}>`;
                     }
                     return innerRet;
                 }
@@ -544,7 +558,7 @@ export class CppEmitter {
             if (t.startsWith('Future<') && t.endsWith('>')) {
                 const inner = t.slice(7, -1);
                 const mappedInner = (inner === 'void') ? 'void' : this.mapType(inner);
-                return `std::future<${mappedInner}>`;
+                return `Horizon::System::TaskFuture<${mappedInner}>`;
             }
 
             if (t.startsWith('[') && t.endsWith(']')) {
@@ -1349,16 +1363,19 @@ export class CppEmitter {
                 let innerRet = isVoid ? 'void' : this.mapType(node.returnType);
                 const isAsync = node.isAsync || (typeof node.returnType === 'string' && node.returnType.startsWith('Future<'));
                 let sigRet = innerRet;
-                if (isAsync && !sigRet.startsWith('std::future<')) {
-                    sigRet = `std::future<${innerRet}>`;
+                if (isAsync && !sigRet.startsWith('Horizon::System::TaskFuture<') && !sigRet.startsWith('std::future<')) {
+                    sigRet = `Horizon::System::TaskFuture<${innerRet}>`;
                 }
+                const lambdaRet = (sigRet.startsWith('Horizon::System::TaskFuture<') && sigRet.endsWith('>'))
+                    ? sigRet.slice(28, -1)
+                    : (sigRet.startsWith('std::future<') && sigRet.endsWith('>') ? sigRet.slice(12, -1) : innerRet);
 
-                this.currentReturnType = sigRet;
+                this.currentReturnType = isAsync ? lambdaRet : sigRet;
                 this.output += `${sigRet} ${node.name}(${params}) {\n`;
                 this.indentLevel++;
 
                 if (isAsync) {
-                    this.output += `${this.indent()}return std::async(std::launch::async, [=]() mutable -> ${innerRet} {\n`;
+                    this.output += `${this.indent()}return Horizon::System::spawn_task([=]() mutable -> ${lambdaRet} {\n`;
                     this.indentLevel++;
                     const rawBody = this._emitGuardStmt(node, node.name) + this.visit(node.body);
                     this.output += this._emitCatchWrapper(rawBody, node.catchClauses);
@@ -2416,6 +2433,31 @@ export class CppEmitter {
                 return code;
             }
 
+            case 'AsyncBlockExpression': {
+                const capture = this.currentUnitName ? '[=, this]' : '[=]';
+                const oldRetType = this.currentReturnType;
+                const oldDeclared = new Set(this.declaredVars);
+                const innerType = node.inferredInnerType && node.inferredInnerType !== 'void'
+                    ? this.mapType(node.inferredInnerType)
+                    : 'void';
+                this.currentReturnType = innerType;
+                let code = `Horizon::System::spawn_task(${capture}() mutable -> ${innerType} {\n`;
+                this.indentLevel++;
+                if (this.currentOwnerKind === 'unit' && this.currentUnitName) {
+                    const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
+                    code += this.indent() + `Horizon::System::HierarchyNode::OwnerScope _owner_scope(${prefix});\n`;
+                }
+                code += this.visit(node.body);
+                if (innerType !== 'void' && !this._endsInJump(node.body)) {
+                    code += this.indent() + 'return {};\n';
+                }
+                this.indentLevel--;
+                code += this.indent() + '})';
+                this.currentReturnType = oldRetType;
+                this.declaredVars = oldDeclared;
+                return code;
+            }
+
             case 'AwaitExpression': {
                 const threadName = this._currentThreadName;
                 const prefix = (this._inBehavior === true) ? '_self_ptr' : 'this';
@@ -2829,28 +2871,30 @@ export class CppEmitter {
         const isVoid = !m.returnType || m.returnType === 'void' || m.returnType?.type === 'VoidType';
         const isAsync = m.isAsync || (m.returnType && (m.returnType === 'Future' || (typeof m.returnType === 'string' && m.returnType.startsWith('Future<'))));
 
-        if (isAsync && !retType.startsWith('std::future<')) {
+        if (isAsync && !retType.startsWith('Horizon::System::TaskFuture<') && !retType.startsWith('std::future<')) {
             const inner = isVoid ? 'void' : retType;
-            retType = `std::future<${inner}>`;
+            retType = `Horizon::System::TaskFuture<${inner}>`;
         }
 
-        this.currentReturnType = retType;
+        const asyncInner = isAsync
+            ? (retType.startsWith('Horizon::System::TaskFuture<') && retType.endsWith('>')
+                ? retType.slice(28, -1)
+                : (retType.startsWith('std::future<') && retType.endsWith('>') ? retType.slice(12, -1) : (isVoid ? 'void' : retType)))
+            : retType;
+
+        this.currentReturnType = isAsync ? asyncInner : retType;
         const virtualKw = (allowVirtual && !isAsync && !m.isOverride) ? 'virtual ' : '';
         const overrideKeyword = (m.isOverride && !isAsync) ? ' override' : '';
         this.output += `    ${virtualKw}${retType} ${m.name}(${params})${overrideKeyword} {\n`;
         this.indentLevel++;
 
         if (isAsync) {
-            const mappedRet = isVoid ? 'void' : this.mapType(m.returnType);
-            const inner = mappedRet.startsWith('std::future<') && mappedRet.endsWith('>')
-                ? mappedRet.slice(12, -1)
-                : mappedRet;
-            this.output += this.indent() + `return std::async(std::launch::async, [=, this]() mutable -> ${inner} {\n`;
+            this.output += this.indent() + `return Horizon::System::spawn_task([=, this]() mutable -> ${asyncInner} {\n`;
             this.indentLevel++;
             this.output += this.indent() + `Horizon::System::HierarchyNode::OwnerScope _owner_scope(this);\n`;
             const rawBody = this._emitGuardStmt(m, m.name) + this.visit(m.body);
             this.output += this._emitCatchWrapper(rawBody, m.catchClauses);
-            if (isVoid) {
+            if (isVoid || asyncInner === 'void') {
                 this.output += this.indent() + 'return;\n';
             }
             this.indentLevel--;

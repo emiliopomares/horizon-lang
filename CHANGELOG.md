@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Cancelable Async Task Blocks (`.{ ... }`) & Chunk-Boundary Cancellation for `@parallel` / `@distributed`**:
+  - Added `.{ ... }` expression syntax (`AsyncBlockExpression` in `grammar/HorizonParser.g4`, regenerated ANTLR 4.13.1 parser, `src/compiler/ast.js`, `ASTBuilder.js`, `SemanticAnalyzer.js`) — spawns a background task returning `Future<T>` with automatic inner return-type inference, composable with `.= job` and inline `.= .{ ... }`.
+  - Added `Future<T>` task control methods: `.cancel()`, `.isDone()`, `.isCancelled()` (and `.valid()`), backed by `Horizon::System::TaskFuture<T>` and `Horizon::System::spawn_task(...)` in `src/runtime/cpp/horizon_runtime.hpp` (and synchronous single-threaded fallback in `src/targets/wasm/WasmEmitter.js`).
+  - Propagated `thread_local std::atomic<bool>* current_abort_flag` into all `parallel_for_range` / `parallel_for_range_cores` workers (`horizon_runtime.hpp`) and `DforRunner::dispatch` remote/local chunk-stealing loops (`horizon_dfor.hpp`) — zero inner-loop overhead, stopping chunk dispatch immediately at chunk/row boundaries while letting in-flight chunks finish cleanly.
+  - Upgraded `examples/pathtracer_dfor.hz` and `examples/mandelbrot_c64.hz` to launch heavy renders via `this.renderJob = .{ ... }` with per-job output buffers and `this.renderJob.cancel()` on mode/parameter/camera changes, keeping UI input responsive at 60 Hz without waiting for slow renders to finish.
 - **Global Event Bus (`BroadcastStatement` `Unit.*^method(...)` & `NotifyStatement` `obj^method(...)`) in WebAssembly (`WasmEmitter`, `node_runtime.js`, `playground.js`)**:
   - Added `horizon_rt.register_unit`, `bus_get_count`, and `bus_get_instance` host imports (`src/runtime/wasm/imports.js`), automatically registering live active `unit` instances (including `extends` base unit chains) and unregistering them on `kill()`.
   - Implemented typed, zero-serialization WASM dispatch for `BroadcastStatement` (`Unit.*^method(...)`) with re-entrant snapshot iteration and `NotifyStatement` (`obj^method(...)`) in `src/targets/wasm/WasmEmitter.js`, `src/runtime/wasm/node_runtime.js`, and `website/playground.js`.

@@ -594,6 +594,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#AsyncBlockExpr.
+	visitAsyncBlockExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#UntypedLambdaExpression.
 	visitUntypedLambdaExpression(ctx) {
 	  return this.visitChildren(ctx);

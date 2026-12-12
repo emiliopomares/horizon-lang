@@ -1454,6 +1454,31 @@ export class WasmEmitter {
             case 'NewExpression':
                 return this._compileNewExpression(node);
 
+            case 'AsyncBlockExpression': {
+                // WASM single-threaded fallback: execute body synchronously.
+                // Handle trailing ReturnStatement without returning from the enclosing function.
+                const stmts = node.body || [];
+                const compiled = [];
+                let resultExpr = null;
+                for (let i = 0; i < stmts.length; i++) {
+                    const s = stmts[i];
+                    if (s.type === 'ReturnStatement') {
+                        if (s.argument) {
+                            resultExpr = this._compileExpression(s.argument);
+                        }
+                        break;
+                    }
+                    const c = this._compileStatement(s);
+                    if (c) compiled.push(c);
+                }
+                if (resultExpr) {
+                    compiled.push(resultExpr);
+                    return compiled.length === 1 ? compiled[0] : this.module.block(null, compiled, binaryen.auto);
+                }
+                compiled.push(this.module.i32.const(0));
+                return compiled.length === 1 ? compiled[0] : this.module.block(null, compiled, binaryen.i32);
+            }
+
             case 'AwaitExpression':
                 return this._compileExpression(node.expression);
 
@@ -2230,6 +2255,12 @@ export class WasmEmitter {
             let objType = this._inferType(node.callee.object);
             if (node.callee.object.type === 'Identifier' && node.callee.object.name === 'this') {
                 objType = this.currentUnitName;
+            }
+            if (objType && (objType === 'Future' || objType.startsWith('Future<'))) {
+                const methodName = node.callee.member;
+                if (methodName === 'cancel') return this.module.nop();
+                if (methodName === 'isDone') return this.module.i32.const(1);
+                if (methodName === 'isCancelled') return this.module.i32.const(0);
             }
             if (objType === 'Matrix') {
                 const methodName = node.callee.member;
