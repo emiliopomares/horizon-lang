@@ -328,7 +328,7 @@ unit PathTracerWeb {
     root: StackLayout = new StackLayout()
     canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 480)
     hudTop: Label = new Label("Initializing WebGPU Path Tracer...")
-    hudControls: Label = new Label("Orbit: Arrows/WASD | Zoom: Q/E | SPP (4..8192): R/F or +/- | Bokeh: Z/X")
+    hudControls: Label = new Label("Drag/Arrows: Orbit | Wheel/Pinch/Q/E: Zoom | R/F: SPP (4..8192) | Z/X: Bokeh")
     gp: Gamepad
 
     w: int32 = 640
@@ -339,6 +339,9 @@ unit PathTracerWeb {
     passIdx: int32 = 0
     prevSppUp: bool = false
     prevSppDown: bool = false
+    prevMouseDown: bool = false
+    lastMouseX: int32 = 0
+    lastMouseY: int32 = 0
     azimuth: float32 = 0.25
     pitch: float32 = 0.22
     dist: float32 = 4.4
@@ -425,6 +428,35 @@ unit PathTracerWeb {
         }
         this.prevSppUp = sppUp
         this.prevSppDown = sppDown
+
+        // Mouse & Touch drag-to-orbit + wheel/pinch-to-zoom
+        mDown: bool = this.win.isMouseDown()
+        mx: int32 = this.win.mouseX()
+        my: int32 = this.win.mouseY()
+        if (mDown) {
+            if (this.prevMouseDown) {
+                mdx: int32 = mx - this.lastMouseX
+                mdy: int32 = my - this.lastMouseY
+                if (mdx != 0 || mdy != 0) {
+                    this.azimuth = this.azimuth - mdx * 0.008
+                    this.pitch = this.pitch + mdy * 0.006
+                    if (this.pitch < 0.05) { this.pitch = 0.05 }
+                    if (this.pitch > 1.25) { this.pitch = 1.25 }
+                    moved = true
+                }
+            }
+            this.lastMouseX = mx
+            this.lastMouseY = my
+        }
+        this.prevMouseDown = mDown
+
+        wheel: int32 = this.win.consumeWheelDelta()
+        if (wheel != 0) {
+            this.dist = this.dist - wheel * 0.35
+            if (this.dist < 2.2) { this.dist = 2.2 }
+            if (this.dist > 8.5) { this.dist = 8.5 }
+            moved = true
+        }
 
         if (moved) {
             // Cancel in-flight progressive accumulation immediately and restart from 0 SPP

@@ -48,6 +48,17 @@ unit YoiSynthApp {
     yoiCrunch: float32 = 1.0
     anyNoteActive: bool = false
 
+    // Mouse / Touch interactive widget state
+    prevMouseDown: bool = false
+    touchVowel: float32 = 0.5
+    touchGrowl: float32 = 0.5
+    touchWobble: float32 = 0.0
+    touchCrunch: float32 = 0.0
+    useTouchVowel: bool = false
+    useTouchGrowl: bool = false
+    useTouchWobble: bool = false
+    useTouchCrunch: bool = false
+
     constructor() {
         this.win.setBackground(10, 12, 22)
         this.gp = new Gamepad(0)
@@ -145,6 +156,68 @@ unit YoiSynthApp {
             this.snareNode.trigger()
             this.snareFlash = 1.0
         }
+
+        // Mouse & Touch interaction directly on the drawn pads, keys, and parameter bars
+        mDown: bool = this.win.isMouseDown()
+        mJust: bool = mDown && !this.prevMouseDown
+        mx: int32 = this.win.mouseX()
+        my: int32 = this.win.mouseY()
+
+        if (mDown) {
+            // 1) Oscilloscope panel (y: 48..258) -> tap toggles Drone mode
+            if (mJust && my >= 48 && my <= 258) {
+                this.droneMode = !this.droneMode
+            }
+            // 2) Vowel Formant Morph bar (y: 266..310, x: 24..776)
+            if (my >= 266 && my <= 310) {
+                tv: float32 = (1.0 * (mx - 24)) / 752.0
+                if (tv < 0.0) { tv = 0.0 }
+                if (tv > 1.0) { tv = 1.0 }
+                this.touchVowel = tv
+                this.useTouchVowel = true
+            }
+            // 3) 3 Parameter bars (y: 312..350): FM Growl | LFO Wobble | YOI Crunch
+            if (my >= 312 && my <= 350) {
+                if (mx >= 20 && mx <= 264) {
+                    tg: float32 = (1.0 * (mx - 24)) / 236.0
+                    if (tg < 0.0) { tg = 0.0 }
+                    if (tg > 1.0) { tg = 1.0 }
+                    this.touchGrowl = tg
+                    this.useTouchGrowl = true
+                } else if (mx >= 278 && mx <= 522) {
+                    tw: float32 = (1.0 * (mx - 282)) / 236.0
+                    if (tw < 0.0) { tw = 0.0 }
+                    if (tw > 1.0) { tw = 1.0 }
+                    this.touchWobble = tw
+                    this.useTouchWobble = true
+                } else if (mx >= 536 && mx <= 780) {
+                    tc: float32 = (1.0 * (mx - 540)) / 236.0
+                    if (tc < 0.0) { tc = 0.0 }
+                    if (tc > 1.0) { tc = 1.0 }
+                    this.touchCrunch = tc
+                    this.useTouchCrunch = true
+                }
+            }
+            // 4) 8-Voice Polyphonic Note Keys (y: 352..418, kx = 24 + v * 95)
+            if (my >= 352 && my <= 418 && mx >= 24 && mx < 784) {
+                keyIdx: int32 = (mx - 24) / 95
+                if (keyIdx >= 0 && keyIdx < 8) {
+                    this.voiceGate[keyIdx] = true
+                }
+            }
+            // 5) Drum Pads (y: 420..456): Left = Kick, Right = Snare
+            if (mJust && my >= 420 && my <= 460) {
+                if (mx >= 24 && mx <= 392) {
+                    this.kickNode.trigger()
+                    this.kickFlash = 1.0
+                } else if (mx >= 408 && mx <= 776) {
+                    this.snareNode.trigger()
+                    this.snareFlash = 1.0
+                }
+            }
+        }
+        this.prevMouseDown = mDown
+
         this.kickFlash = this.kickFlash * 0.82
         this.snareFlash = this.snareFlash * 0.82
 
@@ -154,13 +227,21 @@ unit YoiSynthApp {
         rx: float32 = this.input.axis("wobble")
         ry: float32 = this.input.axis("crunch")
 
+        if (lx > 0.1 || lx < -0.1) { this.useTouchVowel = false }
+        if (ly > 0.1 || ly < -0.1) { this.useTouchGrowl = false }
+        if (rx > 0.1 || rx < -0.1) { this.useTouchWobble = false }
+        if (ry > 0.1 || ry < -0.1) { this.useTouchCrunch = false }
+
         baseVowel: float32 = (lx + 1.0) * 0.5
+        if (this.useTouchVowel) { baseVowel = this.touchVowel }
         growlNorm: float32 = (-ly + 1.0) * 0.5
+        if (this.useTouchGrowl) { growlNorm = this.touchGrowl }
         manualFm: float32 = 0.8 + growlNorm * 9.5
 
-        // Right Stick X: smooth quadratic LFO Wobble rate (0.5..8.0 Hz) with pop-free deadzone crossfade
+        // Right Stick X or Touch Wobble bar: smooth quadratic LFO Wobble rate (0.5..8.0 Hz)
         rxAbs: float32 = rx
         if (rxAbs < 0.0) { rxAbs = -rxAbs }
+        if (this.useTouchWobble) { rxAbs = this.touchWobble }
         targetDepth: float32 = 0.0
         targetRate: float32 = 0.0
         if (rxAbs > 0.10) {
@@ -197,12 +278,13 @@ unit YoiSynthApp {
         this.vowelMorph = this.vowelMorph + (targetVowel - this.vowelMorph) * 0.35
         this.fmIndex = this.fmIndex + (targetFm - this.fmIndex) * 0.35
 
-        // Right Stick Y: "YOI" sample-rate reduction
+        // Right Stick Y or Touch Crunch bar: "YOI" sample-rate reduction
         crunchNorm: float32 = (-ry + 1.0) * 0.5
-        if (crunchNorm < 0.25) {
+        if (this.useTouchCrunch) { crunchNorm = this.touchCrunch }
+        if (crunchNorm < 0.15) {
             this.yoiCrunch = 1.0
         } else {
-            this.yoiCrunch = 1.0 + (crunchNorm - 0.25) * 18.0
+            this.yoiCrunch = 1.0 + (crunchNorm - 0.15) * 16.5
         }
 
         // Update polyphonic voice states

@@ -272,7 +272,8 @@ class Playground {
         this.uploadTrigger.addEventListener('click', () => this.uploadInput.click());
         this.uploadInput.addEventListener('change', (e) => this.handleImageUpload(e));
 
-        // Canvas interaction events for interactive UI controls & horizon_ui mouse API
+        // Canvas interaction events for interactive UI controls & horizon_ui mouse/touch API
+        this.canvas.style.touchAction = 'none';
         this.canvas.addEventListener('mousedown', (e) => this.handleMouseDown(e));
         this.canvas.addEventListener('mousemove', (e) => this.handleMouseMove(e));
         this.canvas.addEventListener('mouseup', (e) => this.handleMouseUp(e));
@@ -282,6 +283,57 @@ class Playground {
             e.preventDefault();
             this.wheelDelta += (e.deltaY < 0 ? 1 : -1);
         }, { passive: false });
+
+        // Touch support: 1-finger tap/drag maps to mouseX/mouseY/mouseDown + sliders; 2-finger pinch maps to wheelDelta
+        this._pinchDist = 0;
+        this.canvas.addEventListener('touchstart', (e) => {
+            if (!this.currentRunner) return;
+            e.preventDefault();
+            if (e.touches.length === 1) {
+                this._pinchDist = 0;
+                this.handleMouseDown(e.touches[0]);
+            } else if (e.touches.length >= 2) {
+                this.mouseDown = false;
+                const dx = e.touches[0].clientX - e.touches[1].clientX;
+                const dy = e.touches[0].clientY - e.touches[1].clientY;
+                this._pinchDist = Math.hypot(dx, dy);
+            }
+        }, { passive: false });
+
+        this.canvas.addEventListener('touchmove', (e) => {
+            if (!this.currentRunner) return;
+            e.preventDefault();
+            if (e.touches.length === 1) {
+                this.handleMouseMove(e.touches[0]);
+            } else if (e.touches.length >= 2) {
+                const dx = e.touches[0].clientX - e.touches[1].clientX;
+                const dy = e.touches[0].clientY - e.touches[1].clientY;
+                const dist = Math.hypot(dx, dy);
+                if (this._pinchDist > 0) {
+                    const delta = dist - this._pinchDist;
+                    if (Math.abs(delta) > 10) {
+                        this.wheelDelta += (delta > 0 ? 1 : -1);
+                        this._pinchDist = dist;
+                    }
+                } else {
+                    this._pinchDist = dist;
+                }
+            }
+        }, { passive: false });
+
+        const endTouch = (e) => {
+            if (!this.currentRunner) return;
+            e.preventDefault();
+            if (e.touches.length === 0) {
+                this._pinchDist = 0;
+                this.handleMouseUp();
+            } else if (e.touches.length === 1) {
+                this._pinchDist = 0;
+                this.handleMouseDown(e.touches[0]);
+            }
+        };
+        this.canvas.addEventListener('touchend', endTouch, { passive: false });
+        this.canvas.addEventListener('touchcancel', endTouch, { passive: false });
 
         // Keyboard input when code editor is not focused
         window.addEventListener('keydown', (e) => {

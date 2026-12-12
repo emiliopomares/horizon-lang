@@ -837,6 +837,7 @@ unit PowerUpDrop {
 
 // ── PlayerShip — Orthogonal Harel Statechart (`flight` || `shield`) + Double Shot ──
 unit PlayerShip {
+    inherit win: Window
     inherit canvas: FrameBufferCanvas
     inherit ctx: SessionContext
     inherit input: InputMapper
@@ -904,8 +905,21 @@ unit PlayerShip {
 
     stepFlight() {
         this.mx = 0.0
+        touchActive: bool = false
         if (this.inputSwitch) {
             this.mx = this.input.axis("move_x")
+            if (this.win.isMouseDown()) {
+                touchActive = true
+                targetX: float32 = this.win.mouseX()
+                diffX: float32 = targetX - this.ctx.playerX
+                if (diffX > 12.0) {
+                    this.mx = 1.0
+                } else if (diffX < -12.0) {
+                    this.mx = -1.0
+                } else {
+                    this.mx = diffX / 12.0
+                }
+            }
             this.ctx.playerX = this.ctx.playerX + this.mx * 5.8
             if (this.ctx.playerX < 42.0)  { this.ctx.playerX = 42.0 }
             if (this.ctx.playerX > 758.0) { this.ctx.playerX = 758.0 }
@@ -913,7 +927,7 @@ unit PlayerShip {
         this.shipSprite.setPosition(this.ctx.playerX, this.ctx.playerY)
 
         if (this.cooldown > 0) { this.cooldown = this.cooldown - 1 }
-        if (this.inputSwitch && this.input.isDown("fire") && this.cooldown == 0) {
+        if (this.inputSwitch && (this.input.isDown("fire") || touchActive) && this.cooldown == 0) {
             if (this.ctx.doubleShot) {
                 if (!this.ctx.laserActive && !this.ctx.laser2Active) {
                     this.ctx.laserId = this.ctx.laserId + 1
@@ -2175,7 +2189,7 @@ unit MasterController {
                     this.showTitleMain()
                 }
             }
-            if (this.input.justPressed("start")) {
+            if (this.input.justPressed("start") || this.win.isMouseDown()) {
                 this.wantStart = true
             }
         }

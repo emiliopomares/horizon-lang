@@ -237,7 +237,14 @@ unit EasingPipingDemo {
             if (this.ramp.speed > 5.0) { this.ramp.speed = 5.0 }
         }
 
-        pressed: bool = this.input.isDown("trigger")
+        wheel: int32 = this.win.consumeWheelDelta()
+        if (wheel != 0) {
+            this.ramp.speed = this.ramp.speed + wheel * 0.25
+            if (this.ramp.speed < 0.3) { this.ramp.speed = 0.3 }
+            if (this.ramp.speed > 5.0) { this.ramp.speed = 5.0 }
+        }
+
+        pressed: bool = this.input.isDown("trigger") || this.win.isMouseDown()
         this.btn.setPressed(pressed)
         this.ramp.step(0.016)
 
