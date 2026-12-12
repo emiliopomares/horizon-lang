@@ -339,6 +339,7 @@ unit PathTracerWeb {
     passIdx: int32 = 0
     prevSppUp: bool = false
     prevSppDown: bool = false
+    prevSpace: bool = false
     prevMouseDown: bool = false
     lastMouseX: int32 = 0
     lastMouseY: int32 = 0
@@ -428,6 +429,22 @@ unit PathTracerWeb {
         }
         this.prevSppUp = sppUp
         this.prevSppDown = sppDown
+
+        // Space / Mobile Double-Tap cycles target SPP (16 -> 64 -> 256 -> 1024 -> 16)
+        spaceNow: bool = this.win.isKeyDown("Space")
+        if (spaceNow && !this.prevSpace) {
+            if (this.spp < 64) {
+                this.spp = 64
+            } else if (this.spp < 256) {
+                this.spp = 256
+            } else if (this.spp < 1024) {
+                this.spp = 1024
+            } else {
+                this.spp = 16
+                moved = true
+            }
+        }
+        this.prevSpace = spaceNow
 
         // Mouse & Touch drag-to-orbit + wheel/pinch-to-zoom
         mDown: bool = this.win.isMouseDown()

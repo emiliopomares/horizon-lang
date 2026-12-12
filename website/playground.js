@@ -284,14 +284,26 @@ class Playground {
             this.wheelDelta += (e.deltaY < 0 ? 1 : -1);
         }, { passive: false });
 
-        // Touch support: 1-finger tap/drag maps to mouseX/mouseY/mouseDown + sliders; 2-finger pinch maps to wheelDelta
+        // Touch support: 1-finger tap/drag maps to mouseX/mouseY/mouseDown + sliders;
+        // 2-finger pinch maps to wheelDelta; quick double-tap pulses 'Space' (cycle mode!)
         this._pinchDist = 0;
+        this._lastTapTime = 0;
+        this._lastTapX = 0;
+        this._lastTapY = 0;
+        this._touchStartTime = 0;
+        this._touchStartX = 0;
+        this._touchStartY = 0;
+
         this.canvas.addEventListener('touchstart', (e) => {
             if (!this.currentRunner) return;
             e.preventDefault();
             if (e.touches.length === 1) {
                 this._pinchDist = 0;
-                this.handleMouseDown(e.touches[0]);
+                const t = e.touches[0];
+                this._touchStartTime = performance.now();
+                this._touchStartX = t.clientX;
+                this._touchStartY = t.clientY;
+                this.handleMouseDown(t);
             } else if (e.touches.length >= 2) {
                 this.mouseDown = false;
                 const dx = e.touches[0].clientX - e.touches[1].clientX;
@@ -327,6 +339,31 @@ class Playground {
             if (e.touches.length === 0) {
                 this._pinchDist = 0;
                 this.handleMouseUp();
+
+                // Detect quick double-tap (not a drag) and pulse Space key
+                const ct = e.changedTouches && e.changedTouches[0];
+                if (ct) {
+                    const now = performance.now();
+                    const holdMs = now - this._touchStartTime;
+                    const moveDist = Math.hypot(ct.clientX - this._touchStartX, ct.clientY - this._touchStartY);
+                    if (holdMs < 260 && moveDist < 24) {
+                        const dt = now - this._lastTapTime;
+                        const tapDist = Math.hypot(ct.clientX - this._lastTapX, ct.clientY - this._lastTapY);
+                        if (dt > 40 && dt < 340 && tapDist < 48) {
+                            this._lastTapTime = 0;
+                            this.keysDown.add('Space');
+                            this.keysDown.add(' ');
+                            setTimeout(() => {
+                                this.keysDown.delete('Space');
+                                this.keysDown.delete(' ');
+                            }, 110);
+                        } else {
+                            this._lastTapTime = now;
+                            this._lastTapX = ct.clientX;
+                            this._lastTapY = ct.clientY;
+                        }
+                    }
+                }
             } else if (e.touches.length === 1) {
                 this._pinchDist = 0;
                 this.handleMouseDown(e.touches[0]);
