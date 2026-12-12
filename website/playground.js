@@ -36,7 +36,7 @@ unit TennisBall {
         this.canvas = canvas
         img: Image = Image.load("tennis-ball.png")
         this.sprite.setImage(img)
-        this.sprite.setScale(0.75, 0.75)
+        this.sprite.setScale(1.32, 1.32)
         this.canvas.add(this.sprite)
     }
 
@@ -47,10 +47,10 @@ unit TennisBall {
         this.sprite.setPosition(this.posX, this.posY)
         this.sprite.setRotation(this.rot)
 
-        if (this.posX > 728.0 || this.posX < 72.0) {
+        if (this.posX > 685.0 || this.posX < 115.0) {
             this.velX = -this.velX
         }
-        if (this.posY > 528.0 || this.posY < 72.0) {
+        if (this.posY > 485.0 || this.posY < 115.0) {
             this.velY = -this.velY
         }
 
