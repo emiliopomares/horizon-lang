@@ -191,9 +191,14 @@ body {
     margin: 0 auto;
     padding: 84px 24px 76px;
     display: grid;
-    grid-template-columns: 1.15fr 0.85fr;
-    gap: 56px;
+    grid-template-columns: 1.12fr 0.88fr;
+    gap: 48px;
     align-items: center;
+}
+
+.hero-inner > *,
+.feature-grid > * {
+    min-width: 0;
 }
 
 .hero-eyebrow {
@@ -264,6 +269,152 @@ body {
 
 .hero-meta span:first-child::before {
     display: none;
+}
+
+/* ─── Hero Decorative Game Boy LCD Dot-Matrix Marquee ─────────────── */
+.hero-ornaments {
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+    max-width: 540px;
+}
+
+.lcd-bezel {
+    padding: 5px;
+    border-radius: 7px;
+    background: linear-gradient(180deg, #cbd5e1 0%, #94a3b8 100%);
+    border: 1px solid #94a3b8;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.syntax-dotmatrix {
+    position: relative;
+    width: 100%;
+    height: 36px;
+    border-radius: 4px;
+    background: linear-gradient(180deg, #98b44c 0%, #a5c058 55%, #94b047 100%);
+    border: 1px solid #536624;
+    box-shadow:
+        inset 0 2px 5px rgba(15, 56, 15, 0.32),
+        inset 0 -1px 2px rgba(255, 255, 255, 0.25);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+}
+
+/* Subtle LCD dot-matrix pixel grid overlay */
+.syntax-dotmatrix::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image:
+        linear-gradient(to right, rgba(15, 56, 15, 0.10) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(15, 56, 15, 0.10) 1px, transparent 1px);
+    background-size: 3px 3px;
+    pointer-events: none;
+    z-index: 2;
+}
+
+/* Soft recessed edge vignette */
+.syntax-dotmatrix::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(139, 168, 66, 0.95) 0%, transparent 9%, transparent 91%, rgba(139, 168, 66, 0.95) 100%);
+    pointer-events: none;
+    z-index: 3;
+}
+
+.dotmatrix-track {
+    display: inline-flex;
+    align-items: center;
+    gap: 28px;
+    white-space: nowrap;
+    padding-left: 14px;
+    font-family: 'Silkscreen', 'Press Start 2P', monospace;
+    font-size: 12px;
+    font-weight: 400;
+    letter-spacing: 0.06em;
+    color: #163010;
+    text-shadow: 1px 1px 0 rgba(15, 56, 15, 0.18);
+    animation: dotMarquee 26s linear infinite;
+    z-index: 1;
+}
+
+.dotmatrix-track .dm-dim {
+    color: #25471a;
+}
+
+.dotmatrix-track .dm-dot {
+    color: rgba(22, 48, 16, 0.35);
+    text-shadow: none;
+}
+
+@keyframes dotMarquee {
+    0%   { transform: translateX(0); }
+    100% { transform: translateX(-50%); }
+}
+
+/* ─── 5 Narrative Feature Blocks (Text + Real Code) ───────────────── */
+.feature-grid {
+    display: grid;
+    grid-template-columns: 0.92fr 1.08fr;
+    gap: 44px;
+    align-items: center;
+}
+
+.feature-copy h2 {
+    font-size: clamp(1.45rem, 2.5vw, 1.95rem);
+    font-weight: 800;
+    letter-spacing: -0.028em;
+    line-height: 1.2;
+    color: var(--ink);
+    margin-bottom: 14px;
+}
+
+.feature-copy p {
+    font-size: 15px;
+    color: var(--ink-2);
+    line-height: 1.7;
+    margin-bottom: 14px;
+}
+
+.feature-copy code {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    background: var(--bg-muted);
+    color: var(--ink);
+    padding: 1px 6px;
+    border-radius: 4px;
+}
+
+.feature-points {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+}
+
+.feature-points li {
+    font-size: 14px;
+    color: var(--ink-2);
+    padding-left: 18px;
+    position: relative;
+}
+
+.feature-points li::before {
+    content: '—';
+    position: absolute;
+    left: 0;
+    color: var(--accent);
+    font-weight: 700;
+}
+
+.feature-band .section {
+    padding-top: 68px;
+    padding-bottom: 68px;
 }
 
 /* ─── Hero Live Architectural Diagram ─────────────────────────────── */
@@ -593,6 +744,49 @@ body {
     color: var(--ink);
 }
 
+/* ─── Closing 6-Card Grid ("Y además...") ─────────────────────────── */
+.extras-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+}
+
+.extra-card {
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 24px;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.extra-card:hover {
+    border-color: var(--line-strong);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);
+}
+
+.extra-card h4 {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.015em;
+    margin-bottom: 8px;
+}
+
+.extra-card p {
+    font-size: 14px;
+    color: var(--ink-2);
+    line-height: 1.62;
+}
+
+.extra-card code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    background: var(--bg-muted);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--ink);
+}
+
 /* ─── Pay-For-What-You-Use Strip ──────────────────────────────────── */
 .pfwyu-box {
     display: grid;
@@ -687,11 +881,14 @@ body {
 @media (prefers-reduced-motion: reduce) {
     .reveal { opacity: 1; transform: none; transition: none; }
     .pulse-dot { animation: none; }
+    .dotmatrix-track { animation: none; }
 }
 
 /* ─── Responsive ──────────────────────────────────────────────────── */
 @media (max-width: 900px) {
     .hero-inner,
+    .feature-grid,
+    .extras-grid,
     .pillars-grid,
     .inherit-grid,
     .pfwyu-box {
@@ -700,6 +897,11 @@ body {
     .hero-inner {
         padding: 52px 20px;
         gap: 36px;
+    }
+    .ornament-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
     }
     .nav-links a:not(.nav-cta) {
         display: none;

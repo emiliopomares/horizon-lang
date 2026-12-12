@@ -36,7 +36,7 @@ unit TennisBall {
         this.canvas = canvas
         img: Image = Image.load("tennis-ball.png")
         this.sprite.setImage(img)
-        this.sprite.setScale(0.25, 0.25)
+        this.sprite.setScale(0.75, 0.75)
         this.canvas.add(this.sprite)
     }
 
@@ -47,10 +47,10 @@ unit TennisBall {
         this.sprite.setPosition(this.posX, this.posY)
         this.sprite.setRotation(this.rot)
 
-        if (this.posX > 760.0 || this.posX < 40.0) {
+        if (this.posX > 728.0 || this.posX < 72.0) {
             this.velX = -this.velX
         }
-        if (this.posY > 560.0 || this.posY < 40.0) {
+        if (this.posY > 528.0 || this.posY < 72.0) {
             this.velY = -this.velY
         }
 
@@ -114,8 +114,8 @@ unit PlasmaDemo {
             }
         }
         this.canvas.present()
-        this.t = this.t + 0.12
-        .= Async.delay(0.033)
+        this.t = this.t + 0.06
+        .= Async.delay(0.016)
     }
 }
 
@@ -260,6 +260,7 @@ class Playground {
 
     initEvents() {
         this.exampleSelect.addEventListener('change', (e) => {
+            this.stopCode();
             this.loadExample(e.target.value);
         });
 

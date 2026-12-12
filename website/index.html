@@ -3,12 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Horizon — Lenguaje de sistemas reactivo, paralelo y jerárquico</title>
+    <title>Horizon — Lenguaje para sistemas concurrentes, jerárquicos y distribuidos</title>
     <link rel="icon" type="image/svg+xml" href="/logo.svg">
-    <meta name="description" content="Horizon es un lenguaje de sistemas con streams y eventos tipados, RPC nativo, paralelismo CPU/GPU/clúster componible y máquinas de estados jerárquicas con inyección inherit.">
+    <meta name="description" content="Horizon es un lenguaje compilado a C++20 y WebAssembly con objetos activos y máquinas de estados integradas, jerarquías con ciclo de vida en árbol, eventos nativos, RPC y paralelismo CPU/GPU/clúster.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="landing.css">
 </head>
 <body>
@@ -24,9 +24,10 @@
                 <span>Horizon</span>
             </a>
             <div class="nav-links">
-                <a href="#pilares">Arquitectura</a>
-                <a href="#codigo">Código</a>
-                <a href="#inherit">Jerarquía e inherit</a>
+                <a href="#activos">Características</a>
+                <a href="#rpc">Distribuido</a>
+                <a href="#paralelo">CPU y GPU</a>
+                <a href="#detalles">Más detalles</a>
                 <a href="/playground.html" class="nav-cta">Abrir Playground</a>
             </div>
         </div>
@@ -38,298 +39,393 @@
             <div>
                 <div class="hero-eyebrow">
                     <span class="hero-dot"></span>
-                    <span>C++20 nativo · WebAssembly (.hzc)</span>
+                    <span>Open Source · paralelo, distribuido y en GPU</span>
                 </div>
-                <h1>Concurrencia, streams y <span>jerarquías</span> como primitivas del lenguaje.</h1>
+                <h1>Un lenguaje pensado para sistemas <span>vivos</span>, no solo funciones.</h1>
                 <p class="hero-lead">
-                    Horizon integra flujo de eventos tipado, RPC nativo, cómputo paralelo/distribuido en CPU y GPU, y máquinas de estados jerárquicas sin arrastrar frameworks externos.
+                    Horizon nace para construir simulaciones, robótica, videojuegos y herramientas reactivas sin pegar cinco frameworks distintos: objetos activos con máquinas de estados, árboles de ciclo de vida, eventos, red y cómputo en GPU viven en el propio lenguaje.
                 </p>
                 <div class="hero-actions">
                     <a href="/playground.html" class="btn btn-primary">Probar en el navegador</a>
-                    <a href="#codigo" class="btn btn-outline">Ver ejemplos de código</a>
+                    <a href="#activos" class="btn btn-outline">Recorrer el lenguaje</a>
                 </div>
-                <div class="hero-meta">
-                    <span>inlet / outlet →</span>
-                    <span>+ RPC nativo</span>
-                    <span>@parallel · @gpu · @distributed</span>
-                    <span>HSM + inherit</span>
+
+                <!-- Decorative Game Boy LCD dot-matrix syntax marquee -->
+                <div class="hero-ornaments" aria-label="Marquesina decorativa de primitivas del lenguaje">
+                    <div class="lcd-bezel">
+                        <div class="syntax-dotmatrix">
+                            <div class="dotmatrix-track">
+                                <span>unit · behavior · goto</span><span class="dm-dot">■</span>
+                                <span class="dm-dim">inlet / outlet -&gt;</span><span class="dm-dot">■</span>
+                                <span>+ RPC · .= await</span><span class="dm-dot">■</span>
+                                <span class="dm-dim">@parallel · @gpu · @distributed</span><span class="dm-dot">■</span>
+                                <span>inherit · kill()</span><span class="dm-dot">■</span>
+                                <span class="dm-dim">.{ task.cancel() }</span><span class="dm-dot">■</span>
+                                <span>obj^event() · Unit.*^broadcast()</span><span class="dm-dot">■</span>
+                                <!-- Duplicate for seamless infinite loop -->
+                                <span>unit · behavior · goto</span><span class="dm-dot">■</span>
+                                <span class="dm-dim">inlet / outlet -&gt;</span><span class="dm-dot">■</span>
+                                <span>+ RPC · .= await</span><span class="dm-dot">■</span>
+                                <span class="dm-dim">@parallel · @gpu · @distributed</span><span class="dm-dot">■</span>
+                                <span>inherit · kill()</span><span class="dm-dot">■</span>
+                                <span class="dm-dim">.{ task.cancel() }</span><span class="dm-dot">■</span>
+                                <span>obj^event() · Unit.*^broadcast()</span><span class="dm-dot">■</span>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
-            <!-- Subtle Live Architectural Diagram -->
+            <!-- Subtle Live Architectural Diagram: Concrete Autonomous Robot Example -->
             <div class="diagram-card">
                 <div class="diagram-header">
-                    <span>horizon.runtime // grafo vivo</span>
+                    <span>ejemplo // robot_autonomo.hz</span>
                     <span class="diagram-status">
                         <span class="pulse-dot"></span>
-                        <span id="diag-state">state: running</span>
+                        <span id="diag-state">Piloto: explorar</span>
                     </span>
                 </div>
-                <canvas id="arch-canvas" width="440" height="290" aria-label="Diagrama animado de flujo de eventos, RPC y propagación inherit"></canvas>
+                <canvas id="arch-canvas" width="440" height="290" aria-label="Grafo animado de un robot en Horizon: árbol de unidades, sensores en paralelo, piloto con estados, planificador en GPU por RPC y actuadores por eventos"></canvas>
                 <div class="diagram-legend">
-                    <span>── stream (-&gt;)</span>
-                    <span>- - inherit (árbol)</span>
-                    <span>◎ RPC / @distributed</span>
+                    <span>── flujo (-&gt;)</span>
+                    <span>- - árbol (inherit)</span>
+                    <span>◎ + RPC / @gpu</span>
                 </div>
             </div>
         </div>
     </header>
 
-    <!-- 4 Architectural Pillars -->
-    <section id="pilares" class="section">
-        <div class="section-kicker">Arquitectura</div>
-        <h2 class="section-title">Cuatro primitivas diseñadas para trabajar juntas</h2>
-        <p class="section-desc">
-            En lugar de pegar librerías incompatibles para eventos, red, paralelismo y ciclo de vida, Horizon los unifica en el compilador con verificación estática.
-        </p>
+    <!-- 01 · Active Objects & Integrated HSM -->
+    <div id="activos" class="feature-band">
+        <section class="section">
+            <div class="feature-grid reveal">
+                <div class="feature-copy">
+                    <div class="section-kicker">Objetos activos</div>
+                    <h2>Clases con vida propia y máquinas de estados integradas</h2>
+                    <p>
+                        En sistemas interactivos o de control, el comportamiento de una entidad acaba fragmentado en docenas de flags booleanos (<code>isPaused</code>, <code>isAttacking</code>, <code>isRecovering</code>) dentro de un bucle gigante difícil de razonar.
+                    </p>
+                    <p>
+                        En Horizon, además de clases pasivas, existen los <code>unit</code>: objetos activos que ejecutan su propio comportamiento concurrente estructurado como una <strong>máquina de estados jerárquica</strong> nativa, con estados anidados, transiciones declarativas y estados en paralelo.
+                    </p>
+                    <ul class="feature-points">
+                        <li>Estados y subestados directos en la sintaxis, sin librerías externas.</li>
+                        <li>Transiciones declarativas <code>[ condicion -&gt; destino ]</code> que evitan código repetitivo.</li>
+                        <li>Ganchos <code>onEnter</code> / <code>onExit</code> y regiones ortogonales para estados simultáneos.</li>
+                    </ul>
+                </div>
 
-        <div class="pillars-grid">
-            <article class="pillar-card reveal">
-                <div class="pillar-top">
-                    <span class="pillar-num">01</span>
-                    <span class="pillar-tag">Eventos y Streams</span>
-                </div>
-                <h3>Flujo reactivo con <code>inlet</code> / <code>outlet</code></h3>
-                <p>
-                    Los <code>unit</code>s exponen puertos tipados conectados declarativamente con <code>-&gt;</code>. Los cambios se propagan hacia <code>onUpdate</code> sin código pegamento, tanto en memoria local como emitiendo eventos a través de la red.
-                </p>
-                <div class="pillar-chips">
-                    <span class="chip">inlet / outlet</span>
-                    <span class="chip">a.out -&gt; b.in</span>
-                    <span class="chip">onUpdate</span>
-                    <span class="chip">eventos en red</span>
-                </div>
-            </article>
-
-            <article class="pillar-card reveal">
-                <div class="pillar-top">
-                    <span class="pillar-num">02</span>
-                    <span class="pillar-tag">Comunicación</span>
-                </div>
-                <h3>RPC nativo de primera clase</h3>
-                <p>
-                    Marca un método remoto con <code>+</code> en un <code>unit</code> activo e invócalo de forma asíncrona con <code>.=</code>. Sin esquemas externos, sin serialización manual y con tipos comprobados en compilación.
-                </p>
-                <div class="pillar-chips">
-                    <span class="chip">+ método remoto</span>
-                    <span class="chip">.= llamada async</span>
-                    <span class="chip">tipado estático</span>
-                </div>
-            </article>
-
-            <article class="pillar-card reveal">
-                <div class="pillar-top">
-                    <span class="pillar-num">03</span>
-                    <span class="pillar-tag">Cómputo</span>
-                </div>
-                <h3>Paralelo y distribuido componible</h3>
-                <p>
-                    Decora bucles <code>for</code> estándar con <code>@parallel</code>, <code>@gpu</code> o <code>@distributed</code>. Controla fracción o afinidad de núcleos, colapsa bucles 2D en GPU (OpenCL / Metal / CUDA) o reparte trabajo en un clúster LAN heterogéneo.
-                </p>
-                <div class="pillar-chips">
-                    <span class="chip">@parallel(cores=0.5)</span>
-                    <span class="chip">@parallel[0:4]</span>
-                    <span class="chip">@gpu</span>
-                    <span class="chip">@distributed @gpu</span>
-                </div>
-            </article>
-
-            <article class="pillar-card reveal">
-                <div class="pillar-top">
-                    <span class="pillar-num">04</span>
-                    <span class="pillar-tag">Control de estado</span>
-                </div>
-                <h3>HSM y composición jerárquica (<code>inherit</code>)</h3>
-                <p>
-                    Estados anidados nativos (<code>goto</code>, <code>onEnter</code>, <code>onExit</code>, <code>afterUpdate</code>) combinados con <code>inherit</code> para propagar contexto por la jerarquía de <code>unit</code>s sin acoplamiento ni estado global.
-                </p>
-                <div class="pillar-chips">
-                    <span class="chip">behavior / goto</span>
-                    <span class="chip">afterUpdate</span>
-                    <span class="chip">inherit</span>
-                    <span class="chip">subárboles aislados</span>
-                </div>
-            </article>
-        </div>
-    </section>
-
-    <!-- Interactive Code Showcase -->
-    <div class="section-alt">
-        <section id="codigo" class="section">
-            <div class="section-kicker">Sintaxis real</div>
-            <h2 class="section-title">Legible, tipado y directo al grano</h2>
-            <p class="section-desc">
-                Los cuatro pilares expresados en Horizon real, sin macros crípticas ni ceremonia innecesaria.
-            </p>
-
-            <div class="tabs-bar" role="tablist">
-                <button class="tab-btn active" role="tab" onclick="switchTab('streams', this)">01 · Eventos y Streams</button>
-                <button class="tab-btn" role="tab" onclick="switchTab('rpc', this)">02 · RPC Nativo</button>
-                <button class="tab-btn" role="tab" onclick="switchTab('parallel', this)">03 · Paralelo y Distribuido</button>
-                <button class="tab-btn" role="tab" onclick="switchTab('hsm', this)">04 · HSM + inherit</button>
-            </div>
-
-            <div class="code-frame">
-                <div class="code-header">
-                    <span id="code-filename">streams_network.hz</span>
-                    <div class="code-header-right">
-                        <span id="code-target">C++20 / WASM</span>
-                        <a href="/playground.html" class="code-link">Abrir en Playground →</a>
+                <div class="code-frame">
+                    <div class="code-header">
+                        <span>autonomous_drone.hz</span>
+                        <div class="code-header-right">
+                            <span>Objetos activos · HSM</span>
+                            <a href="/playground.html" class="code-link">Probar →</a>
+                        </div>
                     </div>
-                </div>
-                <div class="code-body">
-                    <pre class="code-block" id="tab-streams"><code><span class="kw">unit</span> <span class="ty">TelemetryFilter</span> {
-    raw: <span class="kw">inlet</span> <span class="ty">float32</span>
-    alert: <span class="kw">outlet</span> <span class="ty">float32</span>
-    threshold: <span class="ty">float32</span> = 85.0
-
-    <span class="kw">constructor</span>() {
-        <span class="kw">this</span>.raw.onUpdate = (sample: <span class="ty">float32</span>) {
-            <span class="kw">if</span> (sample &gt; <span class="kw">this</span>.threshold) {
-                <span class="kw">this</span>.alert = sample   <span class="cm">// emite evento al grafo local o remoto</span>
-            }
-        }
-    }
-}
-
-<span class="cm">// Cableado declarativo de streams (local o across the network):</span>
-<span class="cm">// sensor.reading -&gt; filter.raw</span>
-<span class="cm">// filter.alert   -&gt; remoteDashboard.onAlert</span></code></pre>
-
-                    <pre class="code-block hidden" id="tab-rpc"><code><span class="kw">unit</span> <span class="ty">SimWorker</span> {
-    <span class="cm">// '+' expone el método como RPC nativo tipado</span>
-    + <span class="fn">computeStep</span>(seed: <span class="ty">int32</span>, sweeps: <span class="ty">int32</span>): <span class="ty">float64</span> {
-        energy: <span class="ty">float64</span> = <span class="kw">this</span>.runMonteCarlo(seed, sweeps)
-        <span class="kw">return</span> energy
-    }
-}
-
-<span class="kw">unit</span> <span class="ty">Coordinator</span> {
-    worker: <span class="ty">SimWorker</span> = <span class="kw">new</span> <span class="ty">SimWorker</span>()
-
-    <span class="kw">behavior</span> {
-        <span class="cm">// Invocación RPC asíncrona sin bloquear la UI ni escribir serialización</span>
-        e: <span class="ty">float64</span> = .= <span class="kw">this</span>.worker.computeStep(42, 500)
-        Console.log(<span class="str">$"Energía recibida por RPC: {e}"</span>)
-    }
-}</code></pre>
-
-                    <pre class="code-block hidden" id="tab-parallel"><code><span class="cm">// El mismo bucle for escala de 1 core a GPU local o clúster LAN multi-GPU</span>
-<span class="dec">@distributed</span> <span class="dec">@gpu</span>
-<span class="kw">for</span> y: <span class="ty">int32</span> <span class="kw">in</span> 0..height {
-    <span class="dec">@gpu</span>
-    <span class="kw">for</span> x: <span class="ty">int32</span> <span class="kw">in</span> 0..width {
-        pixels[y * width + x] = <span class="fn">tracePath</span>(x, y, spp)
-    }
-}
-
-<span class="cm">// Control fino en CPU cuando importa la topología:</span>
-<span class="dec">@parallel</span>(cores = 0.5)
-<span class="kw">for</span> i: <span class="ty">int32</span> <span class="kw">in</span> 0..n {
-    out[i] = <span class="fn">integrate</span>(state[i], dt)
-}</code></pre>
-
-                    <pre class="code-block hidden" id="tab-hsm"><code><span class="kw">unit</span> <span class="ty">EnemyDrone</span> {
-    <span class="cm">// Recibe dependencias del unit padre sin pasarlas por constructores</span>
-    <span class="kw">inherit</span> canvas: <span class="ty">FrameBufferCanvas</span>
-    <span class="kw">inherit</span> audio: <span class="ty">AudioOut</span>
+                    <div class="code-body">
+                        <pre class="code-block"><code><span class="kw">unit</span> <span class="ty">PatrolDrone</span> {
+    battery: <span class="ty">float32</span> = 100.0
+    targetInSight: <span class="ty">bool</span> = <span class="kw">false</span>
 
     <span class="kw">behavior</span> {
         <span class="kw">goto</span> patrol
 
-        patrol: {
+        patrol: [ <span class="kw">this</span>.targetInSight -&gt; track, <span class="kw">this</span>.battery &lt; 15.0 -&gt; returnBase ] {
             <span class="kw">loop</span> {
-                <span class="kw">if</span> (<span class="kw">this</span>.targetVisible()) { <span class="kw">goto</span> parent.engage }
-                <span class="kw">this</span>.stepPatrol()
+                <span class="kw">this</span>.advanceWaypoint()
+                .= Async.delay(0.05)
             }
         }
-        patrol.afterUpdate() { .= <span class="kw">this</span>.win.frameManager.waitNextFrame() }
 
-        engage: {
-            <span class="kw">this</span>.audio.triggerAlert()
-            .= Async.delay(0.5)
-            <span class="kw">goto</span> parent.patrol
+        track: [ !<span class="kw">this</span>.targetInSight -&gt; patrol ] {
+            <span class="kw">loop</span> {
+                <span class="kw">this</span>.followTarget()
+                .= Async.delay(0.016)
+            }
+        }
+        track.onEnter() { Console.log(<span class="str">"Objetivo fijado"</span>) }
+
+        returnBase: {
+            <span class="kw">this</span>.flyHome()
         }
     }
 }</code></pre>
-                </div>
-                <div class="code-caption" id="code-caption">
-                    El operador <code>-&gt;</code> conecta puertos tipados en compilación. Cada actualización en un <code>outlet</code> dispara reactivamente los <code>inlet</code>s suscritos.
+                    </div>
                 </div>
             </div>
         </section>
     </div>
 
-    <!-- Inherit Deep Dive -->
-    <section id="inherit" class="section">
-        <div class="section-kicker">Patrones jerárquicos</div>
-        <h2 class="section-title">¿Qué problemas evita la palabra clave <code>inherit</code>?</h2>
-        <p class="section-desc">
-            En sistemas reales (motores de juegos, interfaces, robótica o aplicaciones multi-módulo) los componentes forman árboles. <code>inherit</code> convierte la jerarquía en el canal natural de contexto.
-        </p>
-
-        <div class="inherit-grid">
-            <div class="inherit-card reveal">
-                <div class="inherit-label">Evita el prop-drilling</div>
-                <h4>Sin cascadas de parámetros en constructores</h4>
-                <p>
-                    No hace falta pasar <code>canvas</code>, <code>gamepad</code>, <code>audio</code> o <code>bus</code> por cinco capas intermedias solo para que los use un nodo hoja. El hijo declara <code>inherit</code> y el compilador resuelve el ancestro más cercano.
-                </p>
-            </div>
-            <div class="inherit-card reveal">
-                <div class="inherit-label">Evita singletons ocultos</div>
-                <h4>Dependencias explícitas y acotadas al subárbol</h4>
-                <p>
-                    Frente a las variables globales o singletons mágicos, <code>inherit</code> mantiene un contrato tipado visible en la declaración del <code>unit</code> y restringe el alcance estrictamente a su rama de la jerarquía.
-                </p>
-            </div>
-            <div class="inherit-card reveal">
-                <div class="inherit-label">Permite virtualizar subárboles</div>
-                <h4>Aislamiento real sin cambiar el código hijo</h4>
-                <p>
-                    Un host puede inyectar un <code>VirtualWindow</code>, <code>VirtualGamepad</code> y <code>VirtualAudioOut</code> en cada rama: varios módulos o juegos corren en paralelo dentro de la misma app sin interferirse ni enterarse.
-                </p>
-            </div>
-        </div>
-    </section>
-
-    <!-- Pay-for-what-you-use Strip -->
-    <div class="section-alt">
+    <!-- 02 · Hierarchical Tree, Context Sharing & Cascade Lifecycle -->
+    <div id="jerarquia" class="section-alt feature-band">
         <section class="section">
-            <div class="pfwyu-box reveal">
-                <div>
-                    <div class="section-kicker">Compilación selectiva</div>
-                    <h3>Pay-for-what-you-use en nativo y en WASM</h3>
+            <div class="feature-grid reveal">
+                <div class="feature-copy">
+                    <div class="section-kicker">Composición en árbol</div>
+                    <h2>Jerarquía real: contexto compartido y ciclo de vida en cascada</h2>
                     <p>
-                        El compilador solo enlaza y solicita las capacidades que tu programa utiliza realmente. En WebAssembly (<code>.hzc</code>), el optimizador elimina los imports no usados y el runtime inspecciona <code>WebAssembly.Module.imports</code> para cargar únicamente los namespaces declarados.
+                        En videojuegos, interfaces gráficas o robótica los componentes siempre forman árboles (una partida contiene escuadrones y naves; un robot contiene subsistemas). Sin soporte del lenguaje, acabas pasando referencias por cinco constructores (<em>prop-drilling</em>) o recurriendo a singletons globales imposibles de aislar.
                     </p>
+                    <p>
+                        En Horizon la jerarquía es parte del modelo de ejecución: un hijo declara con <code>inherit</code> qué recursos o comandos espera recibir de su ancestro, y destruir un nodo padre con <code>kill()</code> limpia automáticamente todo su subárbol sin dejar hilos ni objetos huérfanos.
+                    </p>
+                    <ul class="feature-points">
+                        <li>Sin cascadas de parámetros en constructores ni estado global oculto.</li>
+                        <li>Órdenes jerárquicas: pausar o escalar el tiempo de un padre se propaga a todos sus hijos.</li>
+                        <li>Aislamiento real: puedes virtualizar ventana, audio o entrada por rama sin tocar los hijos.</li>
+                    </ul>
                 </div>
-                <table class="pfwyu-table">
-                    <thead>
-                        <tr>
-                            <th>Programa</th>
-                            <th>.hzc</th>
-                            <th>Imports cargados</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr>
-                            <td>hello.hz</td>
-                            <td>0.1 KB</td>
-                            <td>horizon_io</td>
-                        </tr>
-                        <tr>
-                            <td>modules.hz</td>
-                            <td>0.3 KB</td>
-                            <td>horizon_io, horizon_math</td>
-                        </tr>
-                        <tr>
-                            <td>mandelbrot_c64.hz</td>
-                            <td>6.7 KB</td>
-                            <td>rt, ui, ui2d, gamepad, sys…</td>
-                        </tr>
-                    </tbody>
-                </table>
+
+                <div class="code-frame">
+                    <div class="code-header">
+                        <span>game_session.hz</span>
+                        <div class="code-header-right">
+                            <span>Árbol · inherit · kill()</span>
+                            <a href="/playground.html" class="code-link">Probar →</a>
+                        </div>
+                    </div>
+                    <div class="code-body">
+                        <pre class="code-block"><code><span class="kw">unit</span> <span class="ty">AlienSquadron</span> {
+    <span class="kw">inherit</span> canvas: <span class="ty">FrameBufferCanvas</span>  <span class="cm">// resuelto desde el padre</span>
+    <span class="kw">inherit</span> audio: <span class="ty">AudioEngine</span>
+
+    <span class="kw">inherit</span> <span class="fn">pause</span>()  { <span class="kw">this</span>.paused = <span class="kw">true</span> }   <span class="cm">// se propaga a los hijos</span>
+    <span class="kw">inherit</span> <span class="fn">resume</span>() { <span class="kw">this</span>.paused = <span class="kw">false</span> }
+}
+
+<span class="kw">unit</span> <span class="ty">GameSession</span> {
+    canvas: <span class="ty">FrameBufferCanvas</span>
+    audio: <span class="ty">AudioEngine</span>
+    squadron: <span class="ty">AlienSquadron</span>
+
+    <span class="kw">constructor</span>(c: <span class="ty">FrameBufferCanvas</span>, a: <span class="ty">AudioEngine</span>) {
+        <span class="kw">this</span>.canvas = c
+        <span class="kw">this</span>.audio = a
+        <span class="kw">this</span>.squadron = <span class="kw">new</span> <span class="ty">AlienSquadron</span>()  <span class="cm">// nace colgado de GameSession</span>
+    }
+}
+
+<span class="cm">// Al terminar la partida, una sola llamada barre toda la jerarquía:</span>
+session.kill()</code></pre>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- 03 · Native Signals & Events -->
+    <div id="eventos" class="feature-band">
+        <section class="section">
+            <div class="feature-grid reveal">
+                <div class="feature-copy">
+                    <div class="section-kicker">Eventos y señales</div>
+                    <h2>Comunicación desacoplada sin buses manuales</h2>
+                    <p>
+                        Conectar módulos sin acoplarlos suele obligar a escribir listas de observadores, suscripciones que olvidarás liberar y código pegamento para mover valores de un sitio a otro.
+                    </p>
+                    <p>
+                        Horizon integra dos mecanismos complementarios: <strong>tuberías reactivas</strong> (<code>-&gt;</code>) para encadenar puertos tipados de datos (audio, sensores, animaciones), y <strong>eventos nativos</strong> que permiten notificar a un objeto concreto o difundir un aviso a todas las instancias vivas de un tipo en un bus compartido.
+                    </p>
+                    <ul class="feature-points">
+                        <li>Flujo continuo tipado: <code>boton -&gt; rampa -&gt; easing -&gt; sprite</code> comprobado en compilación.</li>
+                        <li>Difusión nativa sin referencias directas: <code>Sensor.*^recalibrar()</code> llega a todos los sensores activos.</li>
+                        <li>Notificaciones asíncronas <code>obj^aviso(valor)</code> que nunca bloquean al emisor.</li>
+                    </ul>
+                </div>
+
+                <div class="code-frame">
+                    <div class="code-header">
+                        <span>signals_and_events.hz</span>
+                        <div class="code-header-right">
+                            <span>Streams -&gt; · Bus nativo</span>
+                            <a href="/playground.html" class="code-link">Probar →</a>
+                        </div>
+                    </div>
+                    <div class="code-body">
+                        <pre class="code-block"><code><span class="kw">unit</span> <span class="ty">LowPassFilter</span> {
+    input: <span class="kw">inlet</span> <span class="ty">float32</span>
+    output: <span class="kw">outlet</span> <span class="ty">float32</span>
+    prev: <span class="ty">float32</span> = 0.0
+
+    <span class="kw">constructor</span>() {
+        <span class="kw">this</span>.input.onUpdate = (x: <span class="ty">float32</span>) {
+            <span class="kw">this</span>.prev = <span class="kw">this</span>.prev * 0.8 + x * 0.2
+            <span class="kw">this</span>.output = <span class="kw">this</span>.prev
+        }
+    }
+}
+
+<span class="cm">// 1) Cableado declarativo de señales (audio, UI, sensores):</span>
+pedal -&gt; rampa -&gt; filtro -&gt; actuador
+
+<span class="cm">// 2) Bus compartido: notifica a todas las instancias vivas de un tipo</span>
+<span class="ty">AlertLight</span>.*^setEmergency(<span class="kw">true</span>)</code></pre>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- 04 · Distributed First: Native RPC (ROS-style) -->
+    <div id="rpc" class="section-alt feature-band">
+        <section class="section">
+            <div class="feature-grid reveal">
+                <div class="feature-copy">
+                    <div class="section-kicker">Distribuido de serie</div>
+                    <h2>RPC como primitiva del lenguaje, al estilo ROS pero sin ceremonia</h2>
+                    <p>
+                        En robótica o arquitecturas de nodos distribuidos (como ROS), repartir sensores, planificación y control entre varios procesos o máquinas implica mantener archivos de interfaz externos, generadores de código y capas de serialización.
+                    </p>
+                    <p>
+                        En Horizon, exponer un método por red es añadir un <code>+</code> delante de su firma. Otro nodo puede localizar el servicio e invocarlo de forma asíncrona con <code>.=</code> igual que una llamada local, manteniendo el tipado estático de extremo a extremo.
+                    </p>
+                    <ul class="feature-points">
+                        <li>Cero archivos <code>.proto</code> / <code>.msg</code> ni serialización escrita a mano.</li>
+                        <li>Descubrimiento de nodos integrado para repartir carga entre equipos en red local.</li>
+                        <li>Llamadas cooperativas con <code>.=</code> que no congelan el resto de estados ni la interfaz.</li>
+                    </ul>
+                </div>
+
+                <div class="code-frame">
+                    <div class="code-header">
+                        <span>ros_style_rpc.hz</span>
+                        <div class="code-header-right">
+                            <span>RPC nativo (+)</span>
+                            <a href="/playground.html" class="code-link">Probar →</a>
+                        </div>
+                    </div>
+                    <div class="code-body">
+                        <pre class="code-block"><code><span class="cm">// Nodo remoto (p. ej. corriendo en un SBC o servidor en la LAN)</span>
+<span class="kw">unit</span> <span class="ty">PathPlanner</span> {
+    <span class="cm">// '+' expone el método como servicio RPC tipado</span>
+    + <span class="fn">computeHeading</span>(x: <span class="ty">float32</span>, y: <span class="ty">float32</span>): <span class="ty">float32</span> {
+        <span class="kw">return</span> <span class="kw">this</span>.runAStar(x, y)
+    }
+}
+
+<span class="cm">// Nodo cliente en el robot</span>
+<span class="kw">unit</span> <span class="ty">NavController</span> {
+    planner: <span class="ty">PathPlanner</span>
+
+    <span class="kw">behavior</span> {
+        <span class="kw">loop</span> {
+            <span class="cm">// Espera asíncrona al RPC remoto sin bloquear el resto del robot</span>
+            heading: <span class="ty">float32</span> .= <span class="kw">this</span>.planner.computeHeading(<span class="kw">this</span>.gx, <span class="kw">this</span>.gy)
+            <span class="kw">this</span>.steer(heading)
+        }
+    }
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- 05 · Parallel, GPU & Distributed Compute -->
+    <div id="paralelo" class="feature-band">
+        <section class="section">
+            <div class="feature-grid reveal">
+                <div class="feature-copy">
+                    <div class="section-kicker">Cómputo escalable</div>
+                    <h2>Del bucle local a multinúcleo, GPU y clúster sin reescribir la lógica</h2>
+                    <p>
+                        Aprovechar todos los núcleos del procesador, una GPU o varios ordenadores en red suele obligar a reescribir el mismo algoritmo en tres lenguajes distintos (C++, shaders/CUDA y sockets).
+                    </p>
+                    <p>
+                        Horizon permite decorar un bucle <code>for</code> estándar con <code>@parallel</code>, <code>@gpu</code> (OpenCL/Metal/CUDA en nativo, WebGPU/WGSL en navegador) o <code>@distributed</code>. El compilador verifica en estático que no hay carreras de datos, y con bloques <code>.{ ... }</code> puedes lanzar renders o cálculos pesados en segundo plano y cancelarlos al instante si el usuario cambia un parámetro.
+                    </p>
+                    <ul class="feature-points">
+                        <li>Verificación estática de carreras de datos y afinidad de núcleos (<code>@parallel(cores=0.5)</code>).</li>
+                        <li>El mismo kernel corre en GPU nativa, WebGPU en el navegador o repartido en clúster LAN.</li>
+                        <li>Tareas cancelables <code>job = .{ ... }</code> + <code>job.cancel()</code> sin coste en el bucle interno.</li>
+                    </ul>
+                </div>
+
+                <div class="code-frame">
+                    <div class="code-header">
+                        <span>pathtracer_compute.hz</span>
+                        <div class="code-header-right">
+                            <span>@parallel · @gpu · @distributed</span>
+                            <a href="/playground.html" class="code-link">Probar en WebGPU →</a>
+                        </div>
+                    </div>
+                    <div class="code-body">
+                        <pre class="code-block"><code><span class="cm">// Lanza un render pesado en segundo plano, cancelable al vuelo:</span>
+<span class="kw">this</span>.renderJob.cancel()
+
+<span class="kw">this</span>.renderJob = .{
+    <span class="dec">@distributed</span> <span class="dec">@gpu</span>
+    <span class="kw">for</span> y: <span class="ty">int32</span> <span class="kw">in</span> 0..height {
+        <span class="dec">@gpu</span>
+        <span class="kw">for</span> x: <span class="ty">int32</span> <span class="kw">in</span> 0..width {
+            outPixels[y * width + x] = <span class="fn">tracePixel</span>(x, y, spp, cam)
+        }
+    }
+}
+
+<span class="cm">// O en CPU controlando la fracción de núcleos:</span>
+<span class="dec">@parallel</span>(cores = 0.5)
+<span class="kw">for</span> i: <span class="ty">int32</span> <span class="kw">in</span> 0..n {
+    particles[i] = <span class="fn">stepPhysics</span>(particles[i], dt)
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- Closing 6-Card Grid: Everything else that matters -->
+    <div id="detalles" class="section-alt">
+        <section class="section">
+            <div class="section-kicker">Y además</div>
+            <h2 class="section-title">Diseñado para ser ligero, seguro y práctico</h2>
+            <p class="section-desc">
+                Más allá de las cinco ideas principales, Horizon cuida los fundamentos del día a día para que el código sea portable, legible y rápido desde el primer día.
+            </p>
+
+            <div class="extras-grid">
+                <article class="extra-card reveal">
+                    <h4>Nativo y portable</h4>
+                    <p>
+                        Un mismo código compila a binario nativo de alto rendimiento y a WebAssembly para ejecutarse directamente en el navegador o en cualquier plataforma.
+                    </p>
+                </article>
+
+                <article class="extra-card reveal">
+                    <h4>Concurrencia ligera</h4>
+                    <p>
+                        Cientos o miles de <code>unit</code>s activos corriendo de forma cooperativa sobre un planificador ligero, sin pagar el coste de un hilo del sistema operativo por cada objeto.
+                    </p>
+                </article>
+
+                <article class="extra-card reveal">
+                    <h4>Verificación estática</h4>
+                    <p>
+                        Tipado fuerte con genéricos, comprobación de conexiones <code>-&gt;</code> y detección en compilación de carreras de datos en bucles <code>@parallel</code>.
+                    </p>
+                </article>
+
+                <article class="extra-card reveal">
+                    <h4>Expresivo y legible</h4>
+                    <p>
+                        <em>Pattern matching</em> (<code>match</code> con rangos, guardas y tipos), inferencia de tipos, interpolación de cadenas y sintaxis limpia sin ceremonia innecesaria.
+                    </p>
+                </article>
+
+                <article class="extra-card reveal">
+                    <h4>Runtime ligero</h4>
+                    <p>
+                        Tu programa solo enlaza y carga las capacidades que utiliza de verdad (gráficos, audio, GPU, red), manteniendo binarios compactos y arranque instantáneo.
+                    </p>
+                </article>
+
+                <article class="extra-card reveal">
+                    <h4>Licencia MIT y extensible</h4>
+                    <p>
+                        Código abierto bajo licencia MIT, con arquitectura modular de capacidades pensada para integrarse fácilmente con librerías y hardware existentes.
+                    </p>
+                </article>
             </div>
         </section>
     </div>
@@ -339,49 +435,11 @@
         <div class="footer-inner">
             <div>Horizon Language · Licencia MIT</div>
             <div class="footer-cmd">hzc compile-wasm app.hz -o app.hzc &amp;&amp; hzc run app.hzc</div>
-            <div><a href="/playground.html" class="code-link">Ir al Playground →</a></div>
+            <div><a href="/playground.html" class="code-link">Abrir Playground →</a></div>
         </div>
     </footer>
 
     <script>
-        // ─── Code Tabs ────────────────────────────────────────────────
-        const TAB_META = {
-            streams: {
-                file: 'streams_network.hz',
-                target: 'Eventos locales y en red',
-                caption: 'El operador <code>-&gt;</code> conecta puertos tipados en compilación. Cada actualización en un <code>outlet</code> dispara reactivamente los <code>inlet</code>s suscritos.'
-            },
-            rpc: {
-                file: 'rpc_worker.hz',
-                target: 'RPC nativo (+)',
-                caption: 'Los métodos marcados con <code>+</code> se exponen como RPC tipado; <code>.=</code> espera el resultado cooperativamente sin bloquear el hilo ni la interfaz.'
-            },
-            parallel: {
-                file: 'distributed_gpu.hz',
-                target: 'CPU · GPU · Clúster LAN',
-                caption: 'Decoradores componibles sobre bucles <code>for</code> estándar con verificación estática de carreras de datos y fallback automático a CPU.'
-            },
-            hsm: {
-                file: 'hsm_inherit.hz',
-                target: 'HSM + inyección jerárquica',
-                caption: '<code>inherit</code> inyecta recursos desde el ancestro en la jerarquía de <code>unit</code>s, eliminando constructores sobrecargados y singletons globales.'
-            }
-        };
-
-        window.switchTab = function(id, btn) {
-            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-            if (btn) btn.classList.add('active');
-            document.querySelectorAll('.code-block').forEach(el => el.classList.add('hidden'));
-            const active = document.getElementById('tab-' + id);
-            if (active) active.classList.remove('hidden');
-            const meta = TAB_META[id];
-            if (meta) {
-                document.getElementById('code-filename').textContent = meta.file;
-                document.getElementById('code-target').textContent = meta.target;
-                document.getElementById('code-caption').innerHTML = meta.caption;
-            }
-        };
-
         // ─── Scroll Progress Hairline & Subtle Reveal ─────────────────
         const bar = document.getElementById('scroll-progress');
         window.addEventListener('scroll', () => {
@@ -399,7 +457,7 @@
         }, { threshold: 0.12 });
         document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
 
-        // ─── Subtle Live Architectural Canvas (White / Clear) ─────────
+        // ─── Live Architectural Canvas: Concrete Robot System ─────────
         (function initDiagram() {
             const canvas = document.getElementById('arch-canvas');
             if (!canvas) return;
@@ -412,25 +470,30 @@
 
             const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
             const stateEl = document.getElementById('diag-state');
-            const states = ['state: patrol', 'state: running', 'rpc: synced', 'stream: active'];
+            const states = [
+                'Piloto: explorar',
+                'Sensores: @parallel',
+                'Planificador: @gpu ok',
+                'Piloto: .= await RPC'
+            ];
 
             const nodes = [
-                { id: 'host',   label: 'Host Unit',    sub: 'Window · Bus',   x: 220, y: 46,  w: 126, h: 42 },
-                { id: 'sensor', label: 'Sensor',       sub: 'outlet ->',      x: 78,  y: 148, w: 108, h: 42 },
-                { id: 'hsm',    label: 'HSM Actor',    sub: 'inherit · goto', x: 220, y: 148, w: 118, h: 42 },
-                { id: 'worker', label: '@gpu Worker',  sub: '+ RPC / LAN',    x: 362, y: 148, w: 112, h: 42 },
-                { id: 'view',   label: 'Canvas / Net', sub: 'inlet onUpdate', x: 220, y: 244, w: 132, h: 40 },
+                { id: 'robot',   label: 'Robot',        sub: 'unit · inherit',    x: 220, y: 44,  w: 130, h: 42 },
+                { id: 'sensors', label: 'Sensores',     sub: '@parallel · ->',    x: 76,  y: 148, w: 118, h: 44 },
+                { id: 'pilot',   label: 'Piloto',       sub: 'HSM · .= await',    x: 220, y: 148, w: 122, h: 44 },
+                { id: 'planner', label: 'Planificador', sub: '@gpu · + RPC',      x: 364, y: 148, w: 118, h: 44 },
+                { id: 'motors',  label: 'Actuadores',   sub: '^ eventos · salida', x: 220, y: 246, w: 148, h: 40 },
             ];
             const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
 
             const edges = [
-                { from: 'host',   to: 'sensor', kind: 'inherit' },
-                { from: 'host',   to: 'hsm',    kind: 'inherit' },
-                { from: 'host',   to: 'worker', kind: 'inherit' },
-                { from: 'sensor', to: 'hsm',    kind: 'stream'  },
-                { from: 'hsm',    to: 'worker', kind: 'rpc'     },
-                { from: 'hsm',    to: 'view',   kind: 'stream'  },
-                { from: 'worker', to: 'view',   kind: 'rpc'     },
+                { from: 'robot',   to: 'sensors', kind: 'inherit' },
+                { from: 'robot',   to: 'pilot',   kind: 'inherit' },
+                { from: 'robot',   to: 'planner', kind: 'inherit' },
+                { from: 'sensors', to: 'pilot',   kind: 'stream'  },
+                { from: 'pilot',   to: 'planner', kind: 'rpc'     },
+                { from: 'pilot',   to: 'motors',  kind: 'stream'  },
+                { from: 'planner', to: 'motors',  kind: 'rpc'     },
             ];
 
             let t = 0;
@@ -460,7 +523,7 @@
                         ctx.setLineDash([4, 4]);
                         ctx.strokeStyle = '#cbd5e1';
                     } else if (e.kind === 'rpc') {
-                        ctx.strokeStyle = 'rgba(29, 78, 216, 0.28)';
+                        ctx.strokeStyle = 'rgba(29, 78, 216, 0.30)';
                     } else {
                         ctx.strokeStyle = '#94a3b8';
                     }
@@ -497,7 +560,7 @@
                     ctx.fillStyle = '#0f172a';
                     ctx.font = '600 11.5px "Plus Jakarta Sans", sans-serif';
                     ctx.textAlign = 'center';
-                    ctx.fillText(n.label, n.x, n.y - 2);
+                    ctx.fillText(n.label, n.x, n.y - 3);
 
                     ctx.fillStyle = isActive ? '#1d4ed8' : '#64748b';
                     ctx.font = '500 9.5px "JetBrains Mono", monospace';
