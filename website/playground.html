@@ -19,7 +19,7 @@
                 <a href="/" class="logo">
                     <img src="/logo.svg" alt="Horizon" width="56" height="22" style="display:block;">
                     <span>Horizon</span>
-                    <span class="logo-badge">Playground</span>
+                    <span class="logo-badge" data-horizon-version>v0.1 alpha</span>
                 </a>
 
                 <select id="example-select" class="dropdown" aria-label="Select example">
@@ -95,5 +95,29 @@
     </div>
 
     <script src="playground.js" type="module"></script>
+    <script>
+        (function loadHorizonVersion() {
+            const els = document.querySelectorAll('[data-horizon-version]');
+            if (!els.length) return;
+            const formatVer = (raw) => {
+                const m = String(raw || '').trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/);
+                if (!m) return raw ? `v${raw}` : 'v0.1 alpha';
+                const num = Number(m[3]) === 0 ? `${m[1]}.${m[2]}` : `${m[1]}.${m[2]}.${m[3]}`;
+                return m[4] ? `v${num} ${m[4]}` : `v${num}`;
+            };
+            const apply = (display) => {
+                if (display) els.forEach(el => { el.textContent = display; });
+            };
+            fetch('/api/version', { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : Promise.reject())
+                .then(d => apply(d.display || formatVer(d.version)))
+                .catch(() => {
+                    fetch('https://raw.githubusercontent.com/emiliopomares/horizon-lang-claude/main/package.json', { cache: 'no-store' })
+                        .then(r => r.ok ? r.json() : Promise.reject())
+                        .then(pkg => apply(formatVer(pkg.version)))
+                        .catch(() => {});
+                });
+        })();
+    </script>
 </body>
 </html>

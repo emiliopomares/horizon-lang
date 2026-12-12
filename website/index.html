@@ -22,6 +22,7 @@
                     <img src="/logo.svg" alt="" width="60" height="24">
                 </span>
                 <span>Horizon</span>
+                <span class="version-badge" data-horizon-version>v0.1 alpha</span>
             </a>
             <div class="nav-links">
                 <a href="#activos">Características</a>
@@ -433,13 +434,37 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
     <!-- Footer -->
     <footer class="footer">
         <div class="footer-inner">
-            <div>Horizon Language · Licencia MIT</div>
+            <div>Horizon Language · <span data-horizon-version>v0.1 alpha</span> · Licencia MIT</div>
             <div class="footer-cmd">hzc compile-wasm app.hz -o app.hzc &amp;&amp; hzc run app.hzc</div>
             <div><a href="/playground.html" class="code-link">Abrir Playground →</a></div>
         </div>
     </footer>
 
     <script>
+        // ─── Live Language Version Loader (/api/version -> GitHub raw fallback) ──
+        (function loadHorizonVersion() {
+            const els = document.querySelectorAll('[data-horizon-version]');
+            if (!els.length) return;
+            const formatVer = (raw) => {
+                const m = String(raw || '').trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/);
+                if (!m) return raw ? `v${raw}` : 'v0.1 alpha';
+                const num = Number(m[3]) === 0 ? `${m[1]}.${m[2]}` : `${m[1]}.${m[2]}.${m[3]}`;
+                return m[4] ? `v${num} ${m[4]}` : `v${num}`;
+            };
+            const apply = (display) => {
+                if (display) els.forEach(el => { el.textContent = display; });
+            };
+            fetch('/api/version', { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : Promise.reject())
+                .then(d => apply(d.display || formatVer(d.version)))
+                .catch(() => {
+                    fetch('https://raw.githubusercontent.com/emiliopomares/horizon-lang-claude/main/package.json', { cache: 'no-store' })
+                        .then(r => r.ok ? r.json() : Promise.reject())
+                        .then(pkg => apply(formatVer(pkg.version)))
+                        .catch(() => {});
+                });
+        })();
+
         // ─── Scroll Progress Hairline & Subtle Reveal ─────────────────
         const bar = document.getElementById('scroll-progress');
         window.addEventListener('scroll', () => {

@@ -1,6 +1,6 @@
 {
   "name": "horizon-lang",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha",
   "description": "A modern parallel-first programming language with active objects and event-native design",
   "type": "module",
   "main": "src/index.js",
@@ -16,7 +16,9 @@
     "test:distributed": "node tests/distributed_test_runner.cjs",
     "test:watch": "jest --watch",
     "start": "node src/index.js",
-    "website": "node website/server.js"
+    "website": "node website/server.js",
+    "bump:patch": "node scripts/bump-version.mjs --patch",
+    "bump:minor": "node scripts/bump-version.mjs --minor"
   },
   "keywords": [
     "programming-language",
