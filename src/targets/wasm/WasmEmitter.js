@@ -16,7 +16,8 @@ import * as ModuleRegistry from '../../modules/registry.js';
 import { WgslEmitter } from './WgslEmitter.js';
 
 export class WasmEmitter {
-    constructor() {
+    constructor(options = {}) {
+        this.fastMode = Boolean(options.fastMode);
         this.module = new binaryen.Module();
         this.memory = new WasmMemory();
         this.unitNames = new Set();
@@ -164,8 +165,12 @@ export class WasmEmitter {
             console.error(this.module.emitText());
         }
 
-        // Optimize
-        this.module.optimize();
+        // Optimize (in web playground fastMode, tree-shake unused imports in ~5ms instead of full -O2)
+        if (this.fastMode) {
+            this.module.runPasses(['remove-unused-module-elements']);
+        } else {
+            this.module.optimize();
+        }
 
         return this.module.emitBinary();
     }

@@ -253,7 +253,7 @@ function compileHorizonToWasm(rawCode) {
         throw e;
     }
 
-    const emitter = new WasmEmitter();
+    const emitter = new WasmEmitter({ fastMode: true });
     const wasmBytes = emitter.emit(ast);
     const mod = new WebAssembly.Module(wasmBytes);
     const imports = [...new Set(WebAssembly.Module.imports(mod).map(i => i.module))];
@@ -438,4 +438,25 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, HOST, () => {
     console.log(`\n🌅 Horizon Web Server is running on http://${HOST}:${PORT}`);
     console.log(`👉 Open http://localhost:${PORT} in your web browser.\n`);
+
+    // Background warmup: pre-warm ANTLR4 SLL DFA + stdlibAstCache so the very first
+    // custom/edited compile runs in ~100-200ms instead of paying a cold DFA build.
+    if (process.env.SKIP_WARMUP !== '1') {
+        setTimeout(() => {
+            const warmupFiles = [
+                'website/demos/pathtracer_web.hz',
+                'website/demos/yoi_web.hz',
+            ];
+            const t0 = Date.now();
+            for (const rel of warmupFiles) {
+                try {
+                    const abs = path.join(projectRoot, rel);
+                    if (!fs.existsSync(abs)) continue;
+                    const raw = fs.readFileSync(abs, 'utf8').replace(/\r\n/g, '\n');
+                    loadAstWithStdlib(raw, abs, new Map(), new Set(), [], false);
+                } catch (_) {}
+            }
+            console.log(`⚡ Compiler DFA & stdlib AST cache warmed in ${Date.now() - t0} ms`);
+        }, 1200);
+    }
 });
