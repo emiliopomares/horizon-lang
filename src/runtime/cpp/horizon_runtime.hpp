@@ -232,6 +232,10 @@ namespace Horizon {
         void remove(const T& val) { auto it = std::find(this->begin(), this->end(), val); if (it != this->end()) this->erase(it); }
         void removeAt(size_t index) { if (index < this->size()) this->erase(this->begin() + index); }
         bool contains(const T& val) const { return std::find(this->begin(), this->end(), val) != this->end(); }
+        int indexOf(const T& val) const {
+            auto it = std::find(this->begin(), this->end(), val);
+            return (it != this->end()) ? static_cast<int>(std::distance(this->begin(), it)) : -1;
+        }
         void sort() { std::sort(this->begin(), this->end()); }
 
         HorizonList<T> slice(int _start = -1000000, int _stop = -1000000, int step = 1) const {

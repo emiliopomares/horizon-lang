@@ -240,6 +240,7 @@ export const WASM_IMPORTS = {
         list_remove_at:              { params: ['i32', 'i32'], result: null,    desc: 'Remove at idx in list (id, idx)' },
         list_remove:                 { params: ['i32', 'i32'], result: null,    desc: 'Remove val from list (id, val)' },
         list_contains:               { params: ['i32', 'i32'], result: ['i32'], desc: 'List contains val? (id, val) -> 0/1' },
+        list_index_of:               { params: ['i32', 'i32'], result: ['i32'], desc: 'First index of val in list (id, val) -> idx or -1' },
         list_to_string:              { params: ['i32'],     result: ['i32'], desc: 'List to string ptr (id) -> strPtr' },
         list_slice:                  { params: ['i32', 'i32', 'i32', 'i32'], result: ['i32'], desc: 'Slice a list (id, start, stop, step) -> new_list_id' },
         list_len:                    { params: ['i32'],     result: ['i32'], desc: 'Get list length (id) -> length' },

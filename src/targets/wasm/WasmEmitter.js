@@ -3635,7 +3635,11 @@ export class WasmEmitter {
                 }
 
                 if (methodName === 'contains') {
-                    return this.module.call('horizon_collections.list_contains', [objExpr, callArgs[1]], binaryen.i32);
+                    return this.module.call('horizon_collections.list_contains', [objExpr, this._packListValue(callArgs[1])], binaryen.i32);
+                }
+
+                if (methodName === 'indexOf') {
+                    return this.module.call('horizon_collections.list_index_of', [objExpr, this._packListValue(callArgs[1])], binaryen.i32);
                 }
 
                 if (methodName === 'toString') {

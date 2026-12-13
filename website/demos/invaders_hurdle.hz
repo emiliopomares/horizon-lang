@@ -36,22 +36,16 @@ class ScreenFX {
     bossY: float32 = 125.0
 
     // Danmaku bullet pool (rendered at 60Hz by StarField)
-    dmActive: [int32] = []
-    dmX: [float32] = []
-    dmY: [float32] = []
-    dmVx: [float32] = []
-    dmVy: [float32] = []
-    dmKind: [int32] = []
+    dmActive: [int32] = [int32].alloc(DANMAKU_SLOTS)
+    dmX: [float32] = [float32].alloc(DANMAKU_SLOTS)
+    dmY: [float32] = [float32].alloc(DANMAKU_SLOTS)
+    dmVx: [float32] = [float32].alloc(DANMAKU_SLOTS)
+    dmVy: [float32] = [float32].alloc(DANMAKU_SLOTS)
+    dmKind: [int32] = [int32].alloc(DANMAKU_SLOTS)
 
     constructor() {
-        for i: int32 in 0..DANMAKU_SLOTS {
-            this.dmActive.append(0)
-            this.dmX.append(-200.0)
-            this.dmY.append(-200.0)
-            this.dmVx.append(0.0)
-            this.dmVy.append(0.0)
-            this.dmKind.append(0)
-        }
+        this.dmX[:] = -200.0
+        this.dmY[:] = -200.0
     }
 
     clearDanmaku() {
@@ -59,17 +53,14 @@ class ScreenFX {
     }
 
     spawnBullet(x: float32, y: float32, vx: float32, vy: float32, kind: int32) {
-        for i: int32 in 0..DANMAKU_SLOTS {
-            if (this.dmActive[i] == 0) {
-                this.dmActive[i] = 1
-                this.dmX[i] = x
-                this.dmY[i] = y
-                this.dmVx[i] = vx
-                this.dmVy[i] = vy
-                this.dmKind[i] = kind
-                return
-            }
-        }
+        i: int32 = this.dmActive.indexOf(0)
+        i < 0 ? return
+        this.dmActive[i] = 1
+        this.dmX[i] = x
+        this.dmY[i] = y
+        this.dmVx[i] = vx
+        this.dmVy[i] = vy
+        this.dmKind[i] = kind
     }
 }
 

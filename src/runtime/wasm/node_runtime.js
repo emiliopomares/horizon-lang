@@ -554,6 +554,10 @@ export class NodeWasmRuntime {
                     const list = self.collections.get(id);
                     return list ? (list.data.includes(val) ? 1 : 0) : 0;
                 },
+                list_index_of: (id, val) => {
+                    const list = self.collections.get(id);
+                    return list ? list.data.indexOf(val) : -1;
+                },
                 list_len: (id) => {
                     const list = self.collections.get(id);
                     return list ? list.data.length : 0;
