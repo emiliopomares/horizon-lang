@@ -200,17 +200,34 @@ function loadAstWithStdlib(rawCode, virtualPath, fileToSource, loadedFiles = new
     }
 }
 
-// Helper to compile a string of Horizon code into WebAssembly bytes (with full stdlib resolution + cache)
+// Helper to compile a string of Horizon code into WebAssembly bytes (with full stdlib resolution + memory/disk cache)
+const PREBUILT_CACHE_DIR = path.join(__dirname, 'prebuilt-cache');
+
 function compileHorizonToWasm(rawCode) {
-    const hash = crypto.createHash('sha256').update(rawCode).digest('hex');
+    const normalized = String(rawCode).replace(/\r\n/g, '\n');
+    const hash = crypto.createHash('sha256').update(normalized).digest('hex');
     const cached = wasmCompileCache.get(hash);
     if (cached) return cached;
+
+    // Fast path: check pre-compiled disk cache for curated demos (< 1ms, 0 MB ANTLR heap!)
+    const diskCachePath = path.join(PREBUILT_CACHE_DIR, `${hash}.json`);
+    if (fs.existsSync(diskCachePath)) {
+        try {
+            const diskEntry = JSON.parse(fs.readFileSync(diskCachePath, 'utf8'));
+            const result = {
+                wasmBytes: Buffer.from(diskEntry.wasmHex, 'hex'),
+                imports: diskEntry.imports || [],
+            };
+            wasmCompileCache.set(hash, result);
+            return result;
+        } catch (_) {}
+    }
 
     const fileToSource = new Map();
     const syntheticPath = path.join(projectRoot, 'playground.hz');
     const statements = [];
 
-    loadAstWithStdlib(rawCode, syntheticPath, fileToSource, new Set(), statements, false);
+    loadAstWithStdlib(normalized, syntheticPath, fileToSource, new Set(), statements, false);
 
     const ast = { type: 'Program', statements };
     const analyzer = new SemanticAnalyzer();

@@ -588,7 +588,13 @@ class Playground {
                 body: JSON.stringify({ code })
             });
 
-            const data = await response.json();
+            const rawText = await response.text();
+            let data;
+            try {
+                data = JSON.parse(rawText);
+            } catch (_) {
+                throw new Error(`HTTP ${response.status} ${response.statusText || 'Server error'} (non-JSON response)`);
+            }
             if (!data.success) {
                 this.log(`[compiler] ${data.error}`, 'error');
                 this.runBtn.disabled = false;
