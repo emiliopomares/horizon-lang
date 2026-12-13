@@ -1801,8 +1801,52 @@ export class WasmEmitter {
         const sliceNode = callNode.callee.object;
         const methodName = callNode.callee.member;
         const elemType = this._resolveSliceElemType(sliceNode, callNode._sliceElemType || callNode.callee._sliceElemType);
-        if (!elemType || (!this.unitNames.has(elemType) && !this.structNames.has(elemType))) {
+        if (!elemType) {
             return m.nop();
+        }
+
+        // Fallback for builtin / stdlib / runtime object types (Sprite, Label, Matrix, Vector, string, etc.)
+        if (!this.unitNames.has(elemType) && !this.structNames.has(elemType)) {
+            const uid = this._tempCounter++;
+            const elName = `$sl_el_${uid}`;
+            const elBinType = this._horizonTypeToBinaryen(elemType);
+            const elIdx = this._addLocal(elName, elBinType);
+            this.varTypeMap.set(elName, elemType);
+
+            const syntheticCall = {
+                ...callNode,
+                _sliceBroadcast: false,
+                callee: {
+                    type: 'MemberAccess',
+                    object: { type: 'Identifier', name: elName },
+                    member: methodName,
+                },
+            };
+            const invokeExpr = this._compileFunctionCall(syntheticCall);
+            const invokeType = invokeExpr ? binaryen.getExpressionType(invokeExpr) : binaryen.none;
+            const isNonVoid = invokeType !== binaryen.none && callNode._sliceReturnType !== 'void';
+
+            const pre = [];
+            let resIdx = null;
+            if (isNonVoid) {
+                resIdx = this._addLocal(`$sl_res_${uid}`, binaryen.i32);
+                pre.push(m.local.set(resIdx, m.call('horizon_collections.list_create', [m.i32.const(0)], binaryen.i32)));
+            }
+
+            return this._compileSliceForEach(sliceNode, (arrIdx, iIdx) => {
+                const rawEl = m.call('horizon_collections.list_get', [
+                    m.local.get(arrIdx, binaryen.i32),
+                    m.local.get(iIdx, binaryen.i32),
+                ], binaryen.i32);
+                const unpackedEl = elBinType === binaryen.f32
+                    ? m.f32.reinterpret(rawEl)
+                    : (elBinType === binaryen.f64 ? m.f64.promote(m.f32.reinterpret(rawEl)) : rawEl);
+                const getEl = m.local.set(elIdx, unpackedEl);
+                const onEl = isNonVoid
+                    ? m.call('horizon_collections.list_append', [m.local.get(resIdx, binaryen.i32), this._packListValue(invokeExpr)], binaryen.none)
+                    : (invokeExpr || m.nop());
+                return m.block(null, [getEl, onEl]);
+            }, isNonVoid ? () => m.local.get(resIdx, binaryen.i32) : null, pre);
         }
 
         const resolvedMethod = this._resolveUnitMethod(elemType, methodName);

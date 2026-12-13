@@ -916,6 +916,67 @@ export class CppEmitter {
         return `([&]() { Horizon::HorizonList<${retCpp}> _sl_res; ${loopSetup} if (_sl_step == 0) return _sl_res; ${boundsSetup} ${loopHeader} _sl_res.push_back(${expr}); } } return _sl_res; }())`;
     }
 
+    /**
+     * Emits a C++ IIFE for in-place slice assignment:
+     *   - arr[:] = 0
+     *   - arr[1:3] = otherList
+     *   - bots[:].hp = 50
+     */
+    _emitSliceAssignment(targetNode, valueNode, operator = '=') {
+        const op = operator || '=';
+        const valExpr = this.visit(valueNode);
+
+        let sliceNode = targetNode;
+        let memberName = null;
+        let elemTypeHint = null;
+        if (targetNode.type === 'MemberAccess' && targetNode._sliceBroadcast) {
+            sliceNode = targetNode.object;
+            memberName = targetNode.member;
+            elemTypeHint = targetNode._sliceElemType || targetNode._sliceMemberInfo?.elemType || null;
+        }
+        if (!sliceNode || sliceNode.type !== 'SliceExpression') {
+            return `${this.visit(targetNode)} ${op} ${valExpr}`;
+        }
+
+        const arrExpr = this.visit(sliceNode.object);
+        const stepExpr = sliceNode.step ? this.visit(sliceNode.step) : '1';
+        const startExpr = sliceNode.start ? this.visit(sliceNode.start) : null;
+        const stopExpr = sliceNode.stop ? this.visit(sliceNode.stop) : null;
+
+        const startInit = startExpr !== null ? `static_cast<int64_t>(${startExpr})` : '(_sl_step > 0 ? int64_t{0} : _sl_len - 1)';
+        const stopInit = stopExpr !== null ? `static_cast<int64_t>(${stopExpr})` : '(_sl_step > 0 ? _sl_len : int64_t{-1})';
+        const negStop = stopExpr !== null ? ' if (_sl_stop < 0) _sl_stop += _sl_len;' : '';
+
+        const loopSetup =
+            `auto&& _sl_arr = ${arrExpr}; ` +
+            `int64_t _sl_len = static_cast<int64_t>(_sl_arr.size()); ` +
+            `int64_t _sl_step = static_cast<int64_t>(${stepExpr}); ` +
+            `if (_sl_step == 0) return; ` +
+            `int64_t _sl_start = ${startInit}; ` +
+            `int64_t _sl_stop = ${stopInit}; ` +
+            `if (_sl_start < 0) _sl_start += _sl_len;${negStop} ` +
+            `if (_sl_step > 0 && _sl_start < 0) _sl_start = 0; ` +
+            `if (_sl_step < 0 && _sl_start >= _sl_len) _sl_start = _sl_len - 1; ` +
+            `size_t _sl_k = 0;`;
+
+        if (memberName) {
+            let elemCpp = elemTypeHint ? this.mapType(elemTypeHint) : null;
+            if (!elemCpp) {
+                const listCpp = this.getExpressionType(sliceNode.object);
+                if (listCpp && (listCpp.startsWith('HorizonList<') || listCpp.startsWith('Horizon::HorizonList<'))) {
+                    elemCpp = listCpp.slice(listCpp.indexOf('<') + 1, listCpp.lastIndexOf('>'));
+                }
+            }
+            const isPtr = Boolean(elemCpp && elemCpp.endsWith('*'));
+            const lhs = isPtr
+                ? `Horizon::System::check_null(_sl_el, "${memberName}")->${memberName}`
+                : `_sl_el.${memberName}`;
+            return `([&](auto&& _sl_rhs) { ${loopSetup} for (int64_t _sl_i = _sl_start; (_sl_step > 0 ? _sl_i < _sl_stop : _sl_i > _sl_stop); _sl_i += _sl_step) { if (_sl_i >= 0 && _sl_i < _sl_len) { auto&& _sl_el = _sl_arr[static_cast<size_t>(_sl_i)]; ${lhs} ${op} _sl_rhs; } } }(${valExpr}))`;
+        }
+
+        return `([&](auto&& _sl_rhs) { ${loopSetup} for (int64_t _sl_i = _sl_start; (_sl_step > 0 ? _sl_i < _sl_stop : _sl_i > _sl_stop); _sl_i += _sl_step) { if (_sl_i >= 0 && _sl_i < _sl_len) { if constexpr (std::is_assignable_v<decltype(_sl_arr[size_t{0}]), decltype(_sl_rhs)>) { _sl_arr[static_cast<size_t>(_sl_i)] ${op} _sl_rhs; } else { if (_sl_k < _sl_rhs.size()) _sl_arr[static_cast<size_t>(_sl_i)] ${op} _sl_rhs[_sl_k]; ++_sl_k; } } } }(${valExpr}))`;
+    }
+
     visit(node) {
         if (!node) return '';
         if (Array.isArray(node)) {
@@ -1619,6 +1680,9 @@ export class CppEmitter {
 
             case 'Assignment': {
                 const targetNode = node.target;
+                if (targetNode?.type === 'SliceExpression' || (targetNode?.type === 'MemberAccess' && targetNode._sliceBroadcast)) {
+                    return this._emitSliceAssignment(targetNode, node.value, node.operator);
+                }
                 const target = this.visit(targetNode);
                 const value = this.visit(node.value);
 

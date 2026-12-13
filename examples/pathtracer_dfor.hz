@@ -600,7 +600,7 @@ unit PathTracerApp {
 
             if (mode == 0) {
                 // Mode 0: LOCAL CPU (@parallel)
-                for r: int32 in 0..h { owners[r] = 0 }
+                owners[:] = 0
                 @parallel for y: int32 in 0..h {
                     for x: int32 in 0..w {
                         outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)
@@ -608,7 +608,7 @@ unit PathTracerApp {
                 }
             } else if (mode == 1) {
                 // Mode 1: LOCAL GPU (@gpu 2D auto-collapsed)
-                for r: int32 in 0..h { owners[r] = 0 }
+                owners[:] = 0
                 @gpu for y: int32 in 0..h {
                     @gpu for x: int32 in 0..w {
                         outPixels[y * w + x] = tracePixel(x, y, w, h, spp, az, pt, dst, fov, ap)

@@ -55,9 +55,7 @@ class ScreenFX {
     }
 
     clearDanmaku() {
-        for i: int32 in 0..DANMAKU_SLOTS {
-            this.dmActive[i] = 0
-        }
+        this.dmActive[:] = 0
     }
 
     spawnBullet(x: float32, y: float32, vx: float32, vy: float32, kind: int32) {
@@ -1431,18 +1429,14 @@ unit BossUnit {
         this.fx.clearDanmaku()
         this.sprite.setVisible(false)
         this.sprite.setPosition(-300.0, -300.0)
-        for i: int32 in 0..6 {
-            this.boomSprites[i].setVisible(false)
-            this.boomSprites[i].setPosition(-300.0, -300.0)
-        }
+        this.boomSprites[:].setVisible(false)
+        this.boomSprites[:].setPosition(-300.0, -300.0)
         this.kill()
     }
 
     hideBooms() {
-        for i: int32 in 0..6 {
-            this.boomSprites[i].setVisible(false)
-            this.boomSprites[i].setPosition(-300.0, -300.0)
-        }
+        this.boomSprites[:].setVisible(false)
+        this.boomSprites[:].setPosition(-300.0, -300.0)
     }
 
     updateBullets() {

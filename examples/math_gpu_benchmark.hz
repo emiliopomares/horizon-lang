@@ -159,9 +159,7 @@ runBenchmark() {
             }
             nxtCpu[r] = acc * 0.2
         }
-        for r: int32 in 0..mRows {
-            curCpu[r] = nxtCpu[r]
-        }
+        curCpu[:] = nxtCpu
     }
     tVramSingle: int64 = getTimestamp() - tv0
 
