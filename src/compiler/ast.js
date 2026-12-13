@@ -377,6 +377,13 @@ const GuardGotoStatement = (condition, target) => ({
     target
 });
 
+const TernaryExpression = (test, consequent, alternate) => ({
+    type: 'TernaryExpression',
+    test,
+    consequent,
+    alternate
+});
+
 const BreakStatement = () => ({ type: 'BreakStatement' });
 const ContinueStatement = () => ({ type: 'ContinueStatement' });
 
@@ -479,6 +486,7 @@ export {
     NewExpression,
     StateAccessExpression,
     GuardGotoStatement,
+    TernaryExpression,
     BreakStatement,
     ContinueStatement,
     CharacterLiteral,

@@ -2086,6 +2086,19 @@ export class WasmEmitter {
             case 'CatchFallbackExpression':
                 return this._compileExpression(node.tryExpr);
 
+            case 'TernaryExpression': {
+                const cond = this._autoCast(this._compileExpression(node.test), binaryen.i32);
+                const thenE = this._compileExpression(node.consequent);
+                const elseE = this._compileExpression(node.alternate);
+                const tThen = binaryen.getExpressionType(thenE);
+                const tElse = binaryen.getExpressionType(elseE);
+                const resType = (tThen === binaryen.f64 || tElse === binaryen.f64) ? binaryen.f64
+                    : (tThen === binaryen.f32 || tElse === binaryen.f32) ? binaryen.f32
+                    : (tThen === binaryen.i64 || tElse === binaryen.i64) ? binaryen.i64
+                    : tThen;
+                return this.module.if(cond, this._autoCast(thenE, resType), this._autoCast(elseE, resType));
+            }
+
             case 'ReturnStatement':
                 return this._compileReturn(node);
 
@@ -2874,6 +2887,9 @@ export class WasmEmitter {
         }
         if (expr.type === 'CatchFallbackExpression') {
             return this._inferType(expr.tryExpr) || this._inferType(expr.fallbackExpr);
+        }
+        if (expr.type === 'TernaryExpression') {
+            return this._inferType(expr.consequent) || this._inferType(expr.alternate);
         }
         if (expr.type === 'IndexAccess') {
             const objType = this._inferType(expr.object);

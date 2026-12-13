@@ -132,8 +132,8 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
-	// Visit a parse tree produced by HorizonParser#StmtGuardGoto.
-	visitStmtGuardGoto(ctx) {
+	// Visit a parse tree produced by HorizonParser#StmtGuard.
+	visitStmtGuard(ctx) {
 	  return this.visitChildren(ctx);
 	}
 
@@ -674,6 +674,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#AsyncBlockExpr.
 	visitAsyncBlockExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#TernaryExpr.
+	visitTernaryExpr(ctx) {
 	  return this.visitChildren(ctx);
 	}
 

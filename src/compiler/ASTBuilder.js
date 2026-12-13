@@ -90,11 +90,14 @@ class ASTBuilder extends HorizonParserVisitor {
     visitStmtSuper(ctx) { return this.visit(ctx.superCallStmt()); }
     visitStmtReturn(ctx) { return this.visit(ctx.returnStmt()); }
     visitStmtGoto(ctx) { return AST.GotoStatement(ctx.qualifiedName().getText()); }
-    visitStmtGuardGoto(ctx) {
-        return AST.GuardGotoStatement(
-            this.visit(ctx.expression()),
-            ctx.qualifiedName().getText()
-        );
+    visitStmtGuard(ctx) {
+        const cond = this.visit(ctx.cond);
+        const thenStmt = this.visit(ctx.thenStmt);
+        const elseStmt = ctx.elseStmt ? this.visit(ctx.elseStmt) : null;
+        if (!elseStmt && thenStmt && thenStmt.type === 'GotoStatement') {
+            return AST.GuardGotoStatement(cond, thenStmt.target);
+        }
+        return AST.IfStatement(cond, [thenStmt], elseStmt ? [elseStmt] : []);
     }
     visitStmtLoop(ctx) { return this.visit(ctx.loopStmt()); }
     visitStmtWhile(ctx) { return this.visit(ctx.whileStmt()); }
@@ -1197,6 +1200,14 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitLogicalOrExpr(ctx) {
         return AST.BinaryExpression('||', this.visit(ctx.expression(0)), this.visit(ctx.expression(1)));
+    }
+
+    visitTernaryExpr(ctx) {
+        return AST.TernaryExpression(
+            this.visit(ctx.expression(0)),
+            this.visit(ctx.expression(1)),
+            this.visit(ctx.expression(2))
+        );
     }
 
     visitCatchFallbackExpr(ctx) {

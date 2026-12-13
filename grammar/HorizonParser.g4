@@ -38,7 +38,7 @@ statement
     | superCallStmt                                         # StmtSuper
     | returnStmt                                            # StmtReturn
     | GOTO qualifiedName                                    # StmtGoto
-    | expression QUESTION GOTO qualifiedName                # StmtGuardGoto
+    | cond=expression QUESTION thenStmt=statement (COLON elseStmt=statement)? # StmtGuard
     | loopStmt                                              # StmtLoop
     | whileStmt                                             # StmtWhile
     | forStmt                                               # StmtFor
@@ -335,6 +335,7 @@ expression
     | expression (EQ | NEQ) expression                                                 # EqualityExpr
     | expression AND expression                                                        # LogicalAndExpr
     | expression OR expression                                                         # LogicalOrExpr
+    | <assoc=right> expression QUESTION expression COLON expression                    # TernaryExpr
     | expression CATCH expression                                                      # CatchFallbackExpr
     | HEX_LIT                                                                          # HexLitExpr
     | INTEGER_LIT                                                                      # IntLitExpr

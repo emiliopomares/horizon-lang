@@ -642,6 +642,9 @@ class SemanticAnalyzer {
         if (node.type === 'CatchFallbackExpression') {
             return this.resolveType(node.fallbackExpr, ctx) || this.resolveType(node.tryExpr, ctx);
         }
+        if (node.type === 'TernaryExpression') {
+            return this.resolveType(node.consequent, ctx) || this.resolveType(node.alternate, ctx);
+        }
         if (node.type === 'MatchExpression') {
             return node._resolvedType || 'void';
         }
@@ -2728,6 +2731,11 @@ class SemanticAnalyzer {
             const tryT = this.checkNode(node.tryExpr, ctx);
             const fbT = this.checkNode(node.fallbackExpr, ctx);
             return fbT || tryT;
+        } else if (node.type === 'TernaryExpression') {
+            this.checkNode(node.test, ctx);
+            const thenT = this.checkNode(node.consequent, ctx);
+            const elseT = this.checkNode(node.alternate, ctx);
+            return thenT || elseT;
         } else if (node.type === 'BreakStatement' || node.type === 'ContinueStatement') {
             return null;
         } else if (node.type === 'UnaryExpression') {

@@ -1781,6 +1781,9 @@ export class CppEmitter {
                 return `([&]() -> std::decay_t<decltype(${tryCode})> { try { return ${tryCode}; } catch (const Horizon::System::StateChangeException&) { throw; } catch (const Horizon::System::Exception&) { return ${fbCode}; } catch (const std::exception&) { return ${fbCode}; } })()`;
             }
 
+            case 'TernaryExpression':
+                return `((${this.visit(node.test)}) ? (${this.visit(node.consequent)}) : (${this.visit(node.alternate)}))`;
+
             case 'MatchExpression':
                 return this._emitMatchExpression(node);
 
