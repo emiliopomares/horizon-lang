@@ -18,7 +18,7 @@ window.HORIZON_I18N = {
         hero: {
             eyebrow: 'Open Source · parallel, distributed & GPU',
             title: 'A language built for <span>living</span> systems, not just functions.',
-            lead: 'Horizon is designed for simulations, robotics, games, and reactive tools without gluing five frameworks together: active objects with state machines, lifecycle trees, events, networking, and GPU compute live right in the language.',
+            lead: 'Horizon is designed for simulations, robotics, games, and reactive tools without gluing multiple frameworks together: active objects with state machines, lifecycle trees, events, networking, and GPU compute live right in the language.',
             ctaPrimary: 'Try in the browser',
             ctaSecondary: 'Explore the language',
         },
@@ -129,7 +129,7 @@ window.HORIZON_I18N = {
         hero: {
             eyebrow: 'Open Source · paralelo, distribuido y en GPU',
             title: 'Un lenguaje pensado para sistemas <span>vivos</span>, no solo funciones.',
-            lead: 'Horizon nace para construir simulaciones, robótica, videojuegos y herramientas reactivas sin pegar cinco frameworks distintos: objetos activos con máquinas de estados, árboles de ciclo de vida, eventos, red y cómputo en GPU viven en el propio lenguaje.',
+            lead: 'Horizon nace para construir simulaciones, robótica, videojuegos y herramientas reactivas sin pegar varios frameworks distintos: objetos activos con máquinas de estados, árboles de ciclo de vida, eventos, red y cómputo en GPU viven en el propio lenguaje.',
             ctaPrimary: 'Probar en el navegador',
             ctaSecondary: 'Recorrer el lenguaje',
         },
@@ -240,7 +240,7 @@ window.HORIZON_I18N = {
         hero: {
             eyebrow: 'Open Source · parallelo, distribuito e su GPU',
             title: 'Un linguaggio pensato per sistemi <span>vivi</span>, non solo funzioni.',
-            lead: 'Horizon nasce per simulazioni, robotica, videogiochi e strumenti reattivi senza incollare cinque framework diversi: oggetti attivi con macchine a stati, alberi di ciclo di vita, eventi, rete e calcolo GPU vivono direttamente nel linguaggio.',
+            lead: 'Horizon nasce per simulazioni, robotica, videogiochi e strumenti reattivi senza incollare diversi framework: oggetti attivi con macchine a stati, alberi di ciclo di vita, eventi, rete e calcolo GPU vivono direttamente nel linguaggio.',
             ctaPrimary: 'Prova nel browser',
             ctaSecondary: 'Esplora il linguaggio',
         },
@@ -351,7 +351,7 @@ window.HORIZON_I18N = {
         hero: {
             eyebrow: 'Open Source · parallèle, distribué et sur GPU',
             title: 'Un langage pensé pour des systèmes <span>vivants</span>, pas seulement des fonctions.',
-            lead: 'Horizon est conçu pour les simulations, la robotique, les jeux et les outils réactifs sans assembler cinq frameworks : objets actifs avec machines à états, arbres de cycle de vie, événements, réseau et calcul GPU font partie du langage.',
+            lead: 'Horizon est conçu pour les simulations, la robotique, les jeux et les outils réactifs sans assembler plusieurs frameworks : objets actifs avec machines à états, arbres de cycle de vie, événements, réseau et calcul GPU font partie du langage.',
             ctaPrimary: 'Essayer dans le navigateur',
             ctaSecondary: 'Découvrir le langage',
         },
@@ -462,7 +462,7 @@ window.HORIZON_I18N = {
         hero: {
             eyebrow: 'Open Source · parallel, verteilt und auf GPU',
             title: 'Eine Sprache für <span>lebendige</span> Systeme, nicht nur Funktionen.',
-            lead: 'Horizon ist für Simulationen, Robotik, Spiele und reaktive Anwendungen gebaut – ohne fünf Frameworks zusammenzukleben: aktive Objekte mit Zustandsautomaten, Lebenszyklus-Bäume, Events, Netzwerk und GPU-Compute sind Teil der Sprache.',
+            lead: 'Horizon ist für Simulationen, Robotik, Spiele und reaktive Anwendungen gebaut – ohne mehrere Frameworks zusammenzukleben: aktive Objekte mit Zustandsautomaten, Lebenszyklus-Bäume, Events, Netzwerk und GPU-Compute sind Teil der Sprache.',
             ctaPrimary: 'Im Browser testen',
             ctaSecondary: 'Sprache entdecken',
         },
@@ -573,7 +573,7 @@ window.HORIZON_I18N = {
         hero: {
             eyebrow: 'Open Source · parallel, gedistribueerd en op GPU',
             title: 'Een taal gebouwd voor <span>levende</span> systemen, niet alleen functies.',
-            lead: 'Horizon is ontworpen voor simulaties, robotica, games en reactieve tools zonder vijf frameworks aan elkaar te plakken: actieve objecten met toestandsmachines, levenscyclusbomen, events, netwerk en GPU-compute zitten direct in de taal.',
+            lead: 'Horizon is ontworpen voor simulaties, robotica, games en reactieve tools zonder meerdere frameworks aan elkaar te plakken: actieve objecten met toestandsmachines, levenscyclusbomen, events, netwerk en GPU-compute zitten direct in de taal.',
             ctaPrimary: 'Probeer in de browser',
             ctaSecondary: 'Verken de taal',
         },
