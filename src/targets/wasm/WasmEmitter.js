@@ -1265,6 +1265,11 @@ export class WasmEmitter {
     // ─── Variable Declaration ────────────────────────────────────
 
     _compileVarDecl(node) {
+        if (node.value && node.value.type === 'LambdaExpression') {
+            if (!this.lambdaBindings) this.lambdaBindings = new Map();
+            this.lambdaBindings.set(node.name, node.value);
+            return this.module.nop();
+        }
         // Top-level variable/const declaration: initialize its WASM global in _start
         if (this._topLevelVarDecls.has(node) && this.topLevelGlobals.has(node.name)) {
             const g = this.topLevelGlobals.get(node.name);
@@ -1900,6 +1905,281 @@ export class WasmEmitter {
                 m.if(m.i32.ne(m.local.get(elIdx, binaryen.i32), m.i32.const(0)), onValidEl)
             ]);
         }, isNonVoid ? () => m.local.get(resIdx, binaryen.i32) : null, pre);
+    }
+
+    _unpackListValue(rawI32Expr, horizonType) {
+        const m = this.module;
+        if (horizonType === 'float32' || horizonType === 'float') {
+            return m.f32.reinterpret(rawI32Expr);
+        }
+        if (horizonType === 'float64' || horizonType === 'double') {
+            return m.f64.promote(m.f32.reinterpret(rawI32Expr));
+        }
+        if (horizonType === 'int64') {
+            return m.i64.extend_s(rawI32Expr);
+        }
+        return rawI32Expr;
+    }
+
+    /**
+     * Compiles a LambdaExpression (or local lambda binding or top-level function identifier)
+     * inline with the given bound arguments: [{ expr, horizonType, binType }].
+     */
+    _compileLambdaInline(fnNode, boundArgs) {
+        const m = this.module;
+        if (!fnNode) return this._defaultValueForType(binaryen.i32);
+
+        // Resolve local lambda variable: double(5) or xs.map(double)
+        if (fnNode.type === 'Identifier' && this.lambdaBindings && this.lambdaBindings.has(fnNode.name)) {
+            fnNode = this.lambdaBindings.get(fnNode.name);
+        }
+
+        // Top-level named function reference: xs.map(square)
+        if (fnNode.type === 'Identifier' && this.topLevelFunctions && this.topLevelFunctions.has(fnNode.name)) {
+            const fnDecl = this.topLevelFunctions.get(fnNode.name);
+            const retBin = this._horizonTypeToBinaryen(fnDecl.returnType);
+            const params = fnDecl.parameters || [];
+            const callArgs = boundArgs.map((ba, idx) => {
+                const pBin = params[idx] ? this._horizonTypeToBinaryen(params[idx].varType || params[idx].type) : ba.binType;
+                return this._autoCast(ba.expr, pBin);
+            });
+            return m.call(fnNode.name, callArgs, retBin);
+        }
+
+        if (fnNode.type !== 'LambdaExpression') {
+            return this._defaultValueForType(binaryen.i32);
+        }
+
+        const uid = this._tempCounter++;
+        const params = fnNode.parameters || [];
+        const savedLocals = [];
+        const savedVarTypes = [];
+        const initStmts = [];
+
+        for (let i = 0; i < params.length; i++) {
+            const p = params[i];
+            const ba = boundArgs[i];
+            if (!ba) continue;
+            const rawPType = p.varType || p.type;
+            const pHorizonType = (rawPType && rawPType !== 'auto') ? rawPType : (ba.horizonType || 'int32');
+            const pBinType = this._horizonTypeToBinaryen(pHorizonType);
+            const pIdx = this._addLocal(`$lam_p_${uid}_${i}`, pBinType);
+
+            savedLocals.push([p.name, this.currentLocals.has(p.name) ? this.currentLocals.get(p.name) : undefined]);
+            savedVarTypes.push([p.name, this.varTypeMap.has(p.name) ? this.varTypeMap.get(p.name) : undefined]);
+
+            this.currentLocals.set(p.name, { idx: pIdx, type: pBinType });
+            this.varTypeMap.set(p.name, pHorizonType);
+            initStmts.push(m.local.set(pIdx, this._autoCast(ba.expr, pBinType)));
+        }
+
+        const body = fnNode.body || [];
+        let resultExpr;
+        if (body.length === 1 && body[0].type === 'ReturnStatement' && body[0].argument) {
+            const valExpr = this._compileExpression(body[0].argument);
+            const valType = valExpr ? binaryen.getExpressionType(valExpr) : binaryen.none;
+            const targetBin = fnNode.returnType ? this._horizonTypeToBinaryen(fnNode.returnType) : valType;
+            const finalVal = (targetBin !== binaryen.none && valExpr) ? this._autoCast(valExpr, targetBin) : (valExpr || m.nop());
+            resultExpr = initStmts.length > 0
+                ? m.block(null, [...initStmts, finalVal], targetBin)
+                : finalVal;
+        } else {
+            const blkLabel = `lam_ret_${uid}`;
+            const oldBreakLabel = this._lambdaBreakLabel;
+            const oldRetType = this.currentReturnWasmType;
+            const expectedBin = fnNode.returnType ? this._horizonTypeToBinaryen(fnNode.returnType) : null;
+            this._lambdaBreakLabel = blkLabel;
+            if (expectedBin) this.currentReturnWasmType = expectedBin;
+
+            const stmts = [...initStmts];
+            for (const st of body) {
+                const compiled = this._compileStatement(st);
+                if (compiled !== null) stmts.push(compiled);
+            }
+
+            this._lambdaBreakLabel = oldBreakLabel;
+            this.currentReturnWasmType = oldRetType;
+
+            // Infer block result type from return statements if not explicitly declared
+            let resBin = expectedBin || binaryen.none;
+            if (!expectedBin) {
+                const retStmt = body.find(s => s.type === 'ReturnStatement' && s.argument);
+                if (retStmt) {
+                    const tH = this._inferType(retStmt.argument);
+                    resBin = tH ? this._horizonTypeToBinaryen(tH) : binaryen.i32;
+                }
+            }
+            if (resBin !== binaryen.none) {
+                stmts.push(this._defaultValueForType(resBin));
+            }
+            resultExpr = m.block(blkLabel, stmts, resBin);
+        }
+
+        // Restore outer scope bindings
+        for (const [name, prev] of savedLocals) {
+            if (prev === undefined) this.currentLocals.delete(name);
+            else this.currentLocals.set(name, prev);
+        }
+        for (const [name, prev] of savedVarTypes) {
+            if (prev === undefined) this.varTypeMap.delete(name);
+            else this.varTypeMap.set(name, prev);
+        }
+
+        return resultExpr;
+    }
+
+    /**
+     * Compiles functional list combinators in WASM via zero-overhead inline loops:
+     *   - list.filter(pred)
+     *   - list.map(fn)
+     *   - list.fold(init, fn)
+     *   - list.reduce(fn) / list.reduce(init, fn)
+     */
+    _compileListFunctionalMethod(callNode, listHorizonType) {
+        const m = this.module;
+        const methodName = callNode.callee.member;
+        const elemType = (listHorizonType && listHorizonType.startsWith('[') && listHorizonType.endsWith(']'))
+            ? listHorizonType.slice(1, -1)
+            : 'int32';
+        const elemBin = this._horizonTypeToBinaryen(elemType);
+        const rawArgs = (callNode.args || []).map(a => a.value || a);
+
+        const uid = this._tempCounter++;
+        const arrIdx = this._addLocal(`$fn_arr_${uid}`, binaryen.i32);
+        const lenIdx = this._addLocal(`$fn_len_${uid}`, binaryen.i32);
+        const iIdx = this._addLocal(`$fn_i_${uid}`, binaryen.i32);
+        const brkLbl = `fn_brk_${uid}`;
+        const cntLbl = `fn_cnt_${uid}`;
+
+        const arrExpr = this._compileExpression(callNode.callee.object);
+
+        if (methodName === 'filter') {
+            const predNode = rawArgs[0];
+            const resIdx = this._addLocal(`$fn_res_${uid}`, binaryen.i32);
+            const rawElIdx = this._addLocal(`$fn_raw_${uid}`, binaryen.i32);
+            const elExpr = this._unpackListValue(m.local.get(rawElIdx, binaryen.i32), elemType);
+            const predExpr = this._autoCast(
+                this._compileLambdaInline(predNode, [{ expr: elExpr, horizonType: elemType, binType: elemBin }]),
+                binaryen.i32
+            );
+            return m.block(null, [
+                m.local.set(arrIdx, arrExpr),
+                m.local.set(lenIdx, m.call('horizon_collections.list_len', [m.local.get(arrIdx, binaryen.i32)], binaryen.i32)),
+                m.local.set(resIdx, m.call('horizon_collections.list_create', [m.i32.const(0)], binaryen.i32)),
+                m.local.set(iIdx, m.i32.const(0)),
+                m.block(brkLbl, [
+                    m.loop(cntLbl, m.block(null, [
+                        m.br_if(brkLbl, m.i32.ge_s(m.local.get(iIdx, binaryen.i32), m.local.get(lenIdx, binaryen.i32))),
+                        m.local.set(rawElIdx, m.call('horizon_collections.list_get', [
+                            m.local.get(arrIdx, binaryen.i32),
+                            m.local.get(iIdx, binaryen.i32)
+                        ], binaryen.i32)),
+                        m.if(predExpr, m.call('horizon_collections.list_append', [
+                            m.local.get(resIdx, binaryen.i32),
+                            m.local.get(rawElIdx, binaryen.i32)
+                        ], binaryen.none)),
+                        m.local.set(iIdx, m.i32.add(m.local.get(iIdx, binaryen.i32), m.i32.const(1))),
+                        m.br(cntLbl),
+                    ]))
+                ]),
+                m.local.get(resIdx, binaryen.i32)
+            ], binaryen.i32);
+        }
+
+        if (methodName === 'map') {
+            const fnNode = rawArgs[0];
+            const resIdx = this._addLocal(`$fn_res_${uid}`, binaryen.i32);
+            const rawElIdx = this._addLocal(`$fn_raw_${uid}`, binaryen.i32);
+            const elExpr = this._unpackListValue(m.local.get(rawElIdx, binaryen.i32), elemType);
+            const mappedExpr = this._compileLambdaInline(fnNode, [{ expr: elExpr, horizonType: elemType, binType: elemBin }]);
+            return m.block(null, [
+                m.local.set(arrIdx, arrExpr),
+                m.local.set(lenIdx, m.call('horizon_collections.list_len', [m.local.get(arrIdx, binaryen.i32)], binaryen.i32)),
+                m.local.set(resIdx, m.call('horizon_collections.list_create', [m.i32.const(0)], binaryen.i32)),
+                m.local.set(iIdx, m.i32.const(0)),
+                m.block(brkLbl, [
+                    m.loop(cntLbl, m.block(null, [
+                        m.br_if(brkLbl, m.i32.ge_s(m.local.get(iIdx, binaryen.i32), m.local.get(lenIdx, binaryen.i32))),
+                        m.local.set(rawElIdx, m.call('horizon_collections.list_get', [
+                            m.local.get(arrIdx, binaryen.i32),
+                            m.local.get(iIdx, binaryen.i32)
+                        ], binaryen.i32)),
+                        m.call('horizon_collections.list_append', [
+                            m.local.get(resIdx, binaryen.i32),
+                            this._packListValue(mappedExpr)
+                        ], binaryen.none),
+                        m.local.set(iIdx, m.i32.add(m.local.get(iIdx, binaryen.i32), m.i32.const(1))),
+                        m.br(cntLbl),
+                    ]))
+                ]),
+                m.local.get(resIdx, binaryen.i32)
+            ], binaryen.i32);
+        }
+
+        // fold(init, fn) or reduce(init, fn) or reduce(fn)
+        const hasInit = methodName === 'fold' || rawArgs.length >= 2;
+        const initNode = hasInit ? rawArgs[0] : null;
+        const fnNode = hasInit ? rawArgs[1] : rawArgs[0];
+        const initExpr = hasInit ? this._compileExpression(initNode) : null;
+        const accHorizonType = hasInit ? (this._inferType(initNode) || elemType) : elemType;
+        const accBin = hasInit
+            ? (initExpr ? binaryen.getExpressionType(initExpr) : this._horizonTypeToBinaryen(accHorizonType))
+            : elemBin;
+        const accIdx = this._addLocal(`$fn_acc_${uid}`, accBin);
+        const rawElIdx = this._addLocal(`$fn_raw_${uid}`, binaryen.i32);
+
+        const elExpr = this._unpackListValue(m.local.get(rawElIdx, binaryen.i32), elemType);
+        const nextAccExpr = this._autoCast(
+            this._compileLambdaInline(fnNode, [
+                { expr: m.local.get(accIdx, accBin), horizonType: accHorizonType, binType: accBin },
+                { expr: elExpr, horizonType: elemType, binType: elemBin },
+            ]),
+            accBin
+        );
+
+        const initBlock = hasInit
+            ? [
+                m.local.set(accIdx, this._autoCast(initExpr, accBin)),
+                m.local.set(iIdx, m.i32.const(0)),
+            ]
+            : [
+                m.if(
+                    m.i32.gt_s(m.local.get(lenIdx, binaryen.i32), m.i32.const(0)),
+                    m.block(null, [
+                        m.local.set(accIdx, this._autoCast(
+                            this._unpackListValue(
+                                m.call('horizon_collections.list_get', [m.local.get(arrIdx, binaryen.i32), m.i32.const(0)], binaryen.i32),
+                                elemType
+                            ),
+                            accBin
+                        )),
+                        m.local.set(iIdx, m.i32.const(1)),
+                    ]),
+                    m.block(null, [
+                        m.local.set(accIdx, this._defaultValueForType(accBin)),
+                        m.local.set(iIdx, m.i32.const(0)),
+                    ])
+                )
+            ];
+
+        return m.block(null, [
+            m.local.set(arrIdx, arrExpr),
+            m.local.set(lenIdx, m.call('horizon_collections.list_len', [m.local.get(arrIdx, binaryen.i32)], binaryen.i32)),
+            ...initBlock,
+            m.block(brkLbl, [
+                m.loop(cntLbl, m.block(null, [
+                    m.br_if(brkLbl, m.i32.ge_s(m.local.get(iIdx, binaryen.i32), m.local.get(lenIdx, binaryen.i32))),
+                    m.local.set(rawElIdx, m.call('horizon_collections.list_get', [
+                        m.local.get(arrIdx, binaryen.i32),
+                        m.local.get(iIdx, binaryen.i32)
+                    ], binaryen.i32)),
+                    m.local.set(accIdx, nextAccExpr),
+                    m.local.set(iIdx, m.i32.add(m.local.get(iIdx, binaryen.i32), m.i32.const(1))),
+                    m.br(cntLbl),
+                ]))
+            ]),
+            m.local.get(accIdx, accBin)
+        ], accBin);
     }
 
     // ─── Expression Compilation ──────────────────────────────────
@@ -2853,11 +3133,36 @@ export class WasmEmitter {
                     if (mNode && mNode.returnType) return mNode.returnType;
                 }
                 if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
-                    if (methodName === 'length' || methodName === 'size') {
+                    if (methodName === 'length' || methodName === 'size' || methodName === 'indexOf') {
                         return 'int32';
                     }
-                    if (methodName === 'slice') {
+                    if (methodName === 'contains') {
+                        return 'bool';
+                    }
+                    if (methodName === 'slice' || methodName === 'filter') {
                         return objType;
+                    }
+                    if (methodName === 'map') {
+                        const rawArg = (expr.args || [])[0];
+                        const arg = rawArg?.value || rawArg;
+                        if (arg?.type === 'LambdaExpression' && arg.returnType) return `[${arg.returnType}]`;
+                        if (arg?.type === 'Identifier' && this.topLevelFunctions?.has(arg.name)) {
+                            const fn = this.topLevelFunctions.get(arg.name);
+                            if (fn?.returnType) return `[${fn.returnType}]`;
+                        }
+                        return objType;
+                    }
+                    if (methodName === 'fold') {
+                        const initNode = (expr.args || [])[0]?.value || (expr.args || [])[0];
+                        return (initNode && this._inferType(initNode)) || objType.slice(1, -1);
+                    }
+                    if (methodName === 'reduce') {
+                        const args = expr.args || [];
+                        if (args.length >= 2) {
+                            const initNode = args[0]?.value || args[0];
+                            return (initNode && this._inferType(initNode)) || objType.slice(1, -1);
+                        }
+                        return objType.slice(1, -1);
                     }
                     if (methodName === 'contains') {
                         return 'bool';
@@ -2928,6 +3233,32 @@ export class WasmEmitter {
     // ─── Function Calls ──────────────────────────────────────────
 
     _compileFunctionCall(node) {
+        // Direct call to a local lambda binding: double(5) or immediately-invoked ((x) => x + 1)(5)
+        if (node.callee?.type === 'Identifier' && this.lambdaBindings && this.lambdaBindings.has(node.callee.name)) {
+            const boundArgs = (node.args || []).map(a => {
+                const valNode = a.value || a;
+                const expr = this._compileExpression(valNode);
+                return {
+                    expr,
+                    horizonType: this._inferType(valNode) || 'int32',
+                    binType: expr ? binaryen.getExpressionType(expr) : binaryen.i32,
+                };
+            });
+            return this._compileLambdaInline(this.lambdaBindings.get(node.callee.name), boundArgs);
+        }
+        if (node.callee?.type === 'LambdaExpression') {
+            const boundArgs = (node.args || []).map(a => {
+                const valNode = a.value || a;
+                const expr = this._compileExpression(valNode);
+                return {
+                    expr,
+                    horizonType: this._inferType(valNode) || 'int32',
+                    binType: expr ? binaryen.getExpressionType(expr) : binaryen.i32,
+                };
+            });
+            return this._compileLambdaInline(node.callee, boundArgs);
+        }
+
         // Slice broadcast method call: units[:].damage(10) or hps = units[:].getHp()
         if (node._sliceBroadcast && node.callee?.type === 'MemberAccess' && node.callee.object?.type === 'SliceExpression') {
             return this._compileSliceMethodCall(node);
@@ -3580,6 +3911,9 @@ export class WasmEmitter {
             if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
                 // Method call on a collection!
                 const methodName = node.callee.member;
+                if (objType.startsWith('[') && (methodName === 'filter' || methodName === 'map' || methodName === 'fold' || methodName === 'reduce')) {
+                    return this._compileListFunctionalMethod(node, objType);
+                }
                 const objExpr = this._compileExpression(node.callee.object);
                 const callArgs = [objExpr];
 
@@ -4665,6 +4999,16 @@ export class WasmEmitter {
     }
 
     _compileReturn(node) {
+        if (this._lambdaBreakLabel) {
+            if (node.argument) {
+                let val = this._compileExpression(node.argument);
+                if (this.currentReturnWasmType && this.currentReturnWasmType !== binaryen.none) {
+                    val = this._autoCast(val, this.currentReturnWasmType);
+                }
+                return this.module.br(this._lambdaBreakLabel, null, val);
+            }
+            return this.module.br(this._lambdaBreakLabel);
+        }
         if (node.argument) {
             let val = this._compileExpression(node.argument);
             if (this.currentReturnWasmType && this.currentReturnWasmType !== binaryen.none) {

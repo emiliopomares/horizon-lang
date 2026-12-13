@@ -16,6 +16,48 @@ r: float32 = sqrt(25.0)
 Console.log($"square({x}) = {sq}, sqrt(25.0) = {r}")
 `,
 
+    functional: `// Functional Pipelines: Lambdas, Filter, Map, Fold/Reduce & Slices (WASM + C++20)
+from Horizon.System.IO import Console
+
+nums: [int32] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+Console.log($"Input ({nums.length()} items): 1..10")
+
+// 1. Arrow lambdas with filter, map, and fold
+evens: [int32] = nums.filter(x => x % 2 == 0)
+squares: [int32] = evens.map(x => x * x)
+sumOfSquares: int32 = squares.fold(0, (acc, x) => acc + x)
+Console.log($"Even squares count={evens.length()}, sum={sumOfSquares}")
+
+// 2. Reduce without an explicit initial accumulator
+factors: [int32] = [2, 3, 4, 5]
+factorial5: int32 = factors.reduce((a, b) => a * b)
+Console.log($"reduce(2*3*4*5) = {factorial5}")
+
+// 3. Chained pipeline with multi-statement block lambda + closure capture
+threshold: int32 = 5
+bonus: int32 = 1
+pipelineResult: int32 = nums
+    .filter(x => x > threshold)
+    .map((x) {
+        doubled: int32 = x * 2
+        return doubled + bonus
+    })
+    .fold(0, (acc, x) => acc + x)
+Console.log($"Chained (> {threshold} -> 2x+{bonus} -> sum) = {pipelineResult}")
+
+// 4. Local reusable lambda + guarded ternary expression
+let clampMax = (v: int32, hi: int32) => v > hi ? hi : v
+Console.log($"clampMax(120, 100) = {clampMax(120, 100)}, clampMax(42, 100) = {clampMax(42, 100)}")
+
+// 5. In-place slice broadcasting + indexOf + guarded statement
+slots: [int32] = [int32].alloc(6)
+slots[:] = 1
+slots[3] = 0
+freeIdx: int32 = slots.indexOf(0)
+freeIdx >= 0 ? slots[freeIdx] = 99
+Console.log($"First free slot was {freeIdx} -> slots[{freeIdx}] = {slots[freeIdx]}")
+`,
+
     bouncer: `// 2D Sprite Bouncer using Cooperative Coroutines (.= Async.delay)
 from Horizon.System.IO import Console
 from Horizon.System import Async

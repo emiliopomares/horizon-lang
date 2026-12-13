@@ -292,6 +292,30 @@ namespace Horizon {
             return result;
         }
 
+        template<typename Acc, typename Fn>
+        Acc fold(Acc init, Fn&& fn) const {
+            Acc acc = std::move(init);
+            for (const auto& el : *this) {
+                acc = static_cast<Acc>(fn(acc, el));
+            }
+            return acc;
+        }
+
+        template<typename Fn>
+        T reduce(Fn&& fn) const {
+            if (this->empty()) return T{};
+            T acc = (*this)[0];
+            for (size_t i = 1; i < this->size(); ++i) {
+                acc = static_cast<T>(fn(acc, (*this)[i]));
+            }
+            return acc;
+        }
+
+        template<typename Acc, typename Fn>
+        Acc reduce(Acc init, Fn&& fn) const {
+            return this->fold(std::move(init), std::forward<Fn>(fn));
+        }
+
         T sum() const requires (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
             T acc{};
             for (const auto& el : *this) {

@@ -24,7 +24,7 @@ const NUMERIC_LIST_METHODS = new Set([
     'scale', 'addScalar', 'clamp', 'abs'
 ]);
 
-const FUNCTIONAL_LIST_METHODS = new Set(['filter', 'map']);
+const FUNCTIONAL_LIST_METHODS = new Set(['filter', 'map', 'fold', 'reduce']);
 
 const LIST_BUILTIN_METHODS = new Set([
     'length', 'size', 'append', 'push', 'pop', 'clear', 'empty',
@@ -452,6 +452,25 @@ class SemanticAnalyzer {
                 }
             }
             return elemType ? `[${elemType}]` : 'auto';
+        }
+        if (methodName === 'fold') {
+            const rawInit = (callNode?.args || callNode?.arguments)?.[0];
+            const initExpr = rawInit?.value ?? rawInit;
+            return (initExpr && this.resolveType(initExpr, ctx)) || elemType || 'auto';
+        }
+        if (methodName === 'reduce') {
+            const args = callNode?.args || callNode?.arguments || [];
+            if (args.length >= 2) {
+                const initExpr = args[0]?.value ?? args[0];
+                return (initExpr && this.resolveType(initExpr, ctx)) || elemType || 'auto';
+            }
+            return elemType || 'auto';
+        }
+        if (methodName === 'indexOf') {
+            return 'int32';
+        }
+        if (methodName === 'contains') {
+            return 'bool';
         }
         if (methodName === 'sum' || methodName === 'product' || methodName === 'min' || methodName === 'max') {
             return elemType;

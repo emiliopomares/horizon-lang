@@ -1044,13 +1044,23 @@ class ASTBuilder extends HorizonParserVisitor {
     visitLambdaExpression(ctx) {
         const params = ctx.parameterList() ? this.visit(ctx.parameterList()) : [];
         const returnType = ctx.type() ? this.visit(ctx.type()) : null;
-        const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        const body = ctx.bodyExpr
+            ? [AST.ReturnStatement(this.visit(ctx.bodyExpr))]
+            : ctx.statement().map(s => this.visit(s)).filter(Boolean);
         return AST.LambdaExpression(params, body, returnType);
     }
 
     visitUntypedLambdaExpression(ctx) {
         const params = ctx.IDENT().map(id => ({ name: id.getText(), varType: 'auto', defaultValue: null }));
-        const body = ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        const body = ctx.bodyExpr
+            ? [AST.ReturnStatement(this.visit(ctx.bodyExpr))]
+            : ctx.statement().map(s => this.visit(s)).filter(Boolean);
+        return AST.LambdaExpression(params, body);
+    }
+
+    visitSingleParamArrowLambda(ctx) {
+        const params = [{ name: ctx.IDENT().getText(), varType: 'auto', defaultValue: null }];
+        const body = [AST.ReturnStatement(this.visit(ctx.bodyExpr))];
         return AST.LambdaExpression(params, body);
     }
 

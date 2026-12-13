@@ -642,6 +642,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#SingleParamArrowLambda.
+	visitSingleParamArrowLambda(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#LogicalAndExpr.
 	visitLogicalAndExpr(ctx) {
 	  return this.visitChildren(ctx);

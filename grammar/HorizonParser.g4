@@ -349,8 +349,9 @@ expression
     | CHAR_LIT                                                                         # CharLitExpr
     | NEW type LPAREN argumentList? RPAREN                                             # NewExpr
     | matchExpr                                                                        # MatchExprNode
-    | LPAREN parameterList? RPAREN (ARROW_RIGHT type)? LBRACE nl* (statement nl*)* RBRACE # LambdaExpression
-    | LPAREN IDENT (COMMA IDENT)* RPAREN LBRACE nl* (statement nl*)* RBRACE            # UntypedLambdaExpression
+    | LPAREN parameterList? RPAREN (ARROW_RIGHT type)? (LBRACE nl* (statement nl*)* RBRACE | FAT_ARROW bodyExpr=expression) # LambdaExpression
+    | LPAREN IDENT (COMMA IDENT)* RPAREN (LBRACE nl* (statement nl*)* RBRACE | FAT_ARROW bodyExpr=expression)               # UntypedLambdaExpression
+    | IDENT FAT_ARROW bodyExpr=expression                                                                                   # SingleParamArrowLambda
     | qualifiedName                                                                    # QualifiedNameExpr
     ;
 

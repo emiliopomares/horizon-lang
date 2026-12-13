@@ -474,6 +474,19 @@ export class CppEmitter {
                             }
                             return `Horizon::HorizonList<${elemCpp}>`;
                         }
+                        if (mName === 'fold') {
+                            const rawInit = (expr.args || expr.arguments)?.[0];
+                            const initNode = rawInit?.value ?? rawInit;
+                            return (initNode && this.getExpressionType(initNode)) || elemCpp;
+                        }
+                        if (mName === 'reduce') {
+                            const args = expr.args || expr.arguments || [];
+                            if (args.length >= 2) {
+                                const initNode = args[0]?.value ?? args[0];
+                                return (initNode && this.getExpressionType(initNode)) || elemCpp;
+                            }
+                            return elemCpp;
+                        }
                         if (mName === 'normalized') {
                             return 'Horizon::HorizonList<double>';
                         }
