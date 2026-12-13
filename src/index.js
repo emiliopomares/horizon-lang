@@ -299,9 +299,22 @@ function loadAst(filePath, loadedFiles = new Set(), statements = [], isImported 
 
     parser.removeErrorListeners();
     const errorListener = new HorizonErrorListener(absPath, input);
-    parser.addErrorListener(errorListener);
 
-    const tree = parser.program();
+    // Two-stage ANTLR4 parsing: try fast SLL first, fall back to full LL on ambiguity/syntax error
+    let tree;
+    parser._interp.predictionMode = antlr4.atn.PredictionMode.SLL;
+    parser._errHandler = new antlr4.error.BailErrorStrategy();
+    try {
+        tree = parser.program();
+    } catch (_) {
+        tokens.seek(0);
+        parser.reset();
+        parser.removeErrorListeners();
+        parser.addErrorListener(errorListener);
+        parser._errHandler = new antlr4.error.DefaultErrorStrategy();
+        parser._interp.predictionMode = antlr4.atn.PredictionMode.LL;
+        tree = parser.program();
+    }
 
     if (errorListener.hasErrors()) {
         console.error(`Compilation failed with syntax errors in ${filePath}:`);

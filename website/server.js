@@ -88,9 +88,22 @@ function parseSource(rawCode, virtualPath, fileToSource, useCache = false) {
 
     parser.removeErrorListeners();
     const errorListener = new HorizonErrorListener(virtualPath, input);
-    parser.addErrorListener(errorListener);
 
-    const tree = parser.program();
+    // Two-stage ANTLR4 parsing: try fast SLL first (6-38ms on warm DFA), fall back to full LL on ambiguity/error
+    let tree;
+    parser._interp.predictionMode = antlr4.atn.PredictionMode.SLL;
+    parser._errHandler = new antlr4.error.BailErrorStrategy();
+    try {
+        tree = parser.program();
+    } catch (_) {
+        tokens.seek(0);
+        parser.reset();
+        parser.removeErrorListeners();
+        parser.addErrorListener(errorListener);
+        parser._errHandler = new antlr4.error.DefaultErrorStrategy();
+        parser._interp.predictionMode = antlr4.atn.PredictionMode.LL;
+        tree = parser.program();
+    }
     if (errorListener.hasErrors()) {
         throw new Error(errorListener.formatErrors());
     }
