@@ -1,4 +1,4 @@
-// Mandelbrot C64 (Web Edition) — 640x480 (4x res) 1 CPU vs ALL CPU (@parallel) vs @gpu (WebGPU WGSL)
+// Mandelbrot Fractal (Web Edition) — 640x480 (4x res) 1 CPU vs ALL CPU (@parallel) vs @gpu (WebGPU WGSL)
 // Controls: WASD/Arrows (L-Stick) = Pan | E/Q (R-Stick) = Zoom | Space/Select = Render Mode | R/F (+/-) = MaxIter
 from Horizon.UI import Window, StackLayout, Label
 from Horizon.UI2D import FrameBufferCanvas
@@ -9,9 +9,9 @@ from Horizon.System.GPU import GPU
 from Horizon.System.Devices.Gamepad import Gamepad
 from Horizon.Input.Mapper import InputMapper
 
-// Authentic Commodore 64 (Pepto) 16-color palette as packed 0xFFRRGGBB
+// Retro 16-color palette as packed 0xFFRRGGBB
 @gpu
-c64Color(idx: int32): uint32 {
+paletteColor(idx: int32): uint32 {
     if (idx == 0)  { return 0xFF000000 } // Black
     if (idx == 1)  { return 0xFFFFFFFF } // White
     if (idx == 2)  { return 0xFF68372B } // Red
@@ -47,14 +47,14 @@ mandelPixel(x: int32, y: int32, halfW: float64, halfH: float64, cx0: float64, cy
     if (iter >= limit) {
         return 0xFF000000
     }
-    return c64Color((iter % 15) + 1)
+    return paletteColor((iter % 15) + 1)
 }
 
 unit MandelbrotWeb {
-    win: Window = new Window("Horizon Mandelbrot C64 — 1 CPU vs ALL CPU vs @gpu")
+    win: Window = new Window("Horizon Mandelbrot — 1 CPU vs ALL CPU vs @gpu")
     root: StackLayout = new StackLayout()
     canvas: FrameBufferCanvas = new FrameBufferCanvas(640, 480)
-    hud: Label = new Label("Mandelbrot C64 640x480 — Tap HUD or Space to switch mode")
+    hud: Label = new Label("Mandelbrot 640x480 — Tap HUD or Space to switch mode")
     help: Label = new Label("Drag/WASD: Pan | Wheel/Pinch/E/Q: Zoom | Tap Top/Space: Mode | R/F: MaxIter")
     gp: Gamepad
     input: InputMapper
@@ -106,7 +106,7 @@ unit MandelbrotWeb {
         this.root.add(this.help)
         this.win.root = this.root
         this.lastFrameTs = getTimestamp()
-        Console.log($"Mandelbrot C64 640x480 ready — {this.numCores} CPU cores | WebGPU={this.hasGpu} | Press Space/Select to switch mode!")
+        Console.log($"Mandelbrot 640x480 ready — {this.numCores} CPU cores | WebGPU={this.hasGpu} | Press Space/Select to switch mode!")
     }
 
     loop {
