@@ -158,4 +158,5 @@ await esbuild.build({
 
 const raw = fs.readFileSync(outFile);
 const gz = zlib.gzipSync(raw, { level: 9 });
+fs.writeFileSync(`${outFile}.gz`, gz);
 console.log(`[build-web-compiler] Built ${path.relative(projectRoot, outFile)}: ${(raw.length / 1024 / 1024).toFixed(2)} MB raw | ${(gz.length / 1024 / 1024).toFixed(2)} MB gzip`);

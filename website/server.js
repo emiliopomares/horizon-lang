@@ -670,13 +670,34 @@ const server = http.createServer((req, res) => {
 
     const ext = path.extname(filePath);
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
+    const isCompilerBundle = path.basename(filePath) === 'compiler-worker.bundle.js';
+    const acceptsGzip = String(req.headers['accept-encoding'] || '').includes('gzip');
+    const gzPath = `${filePath}.gz`;
+
+    if (isCompilerBundle && acceptsGzip && fs.existsSync(gzPath)) {
+        fs.readFile(gzPath, (err, content) => {
+            if (err) {
+                res.writeHead(500, { 'Content-Type': 'text/plain' });
+                res.end('500 Internal Server Error');
+                return;
+            }
+            res.writeHead(200, {
+                'Content-Type': mime,
+                'Content-Encoding': 'gzip',
+                'Vary': 'Accept-Encoding',
+                'Cache-Control': 'public, max-age=86400',
+                'Content-Length': content.length,
+            });
+            res.end(content);
+        });
+        return;
+    }
 
     fs.readFile(filePath, (err, content) => {
         if (err) {
             res.writeHead(500, { 'Content-Type': 'text/plain' });
             res.end('500 Internal Server Error');
         } else {
-            const isCompilerBundle = path.basename(filePath) === 'compiler-worker.bundle.js';
             res.writeHead(200, {
                 'Content-Type': mime,
                 'Cache-Control': isCompilerBundle

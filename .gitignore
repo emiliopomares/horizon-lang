@@ -41,6 +41,7 @@ faiss_db/
 
 # Generated Web Compiler Worker Bundle (rebuild with `npm run build:web-compiler`)
 website/compiler-worker.bundle.js
+website/compiler-worker.bundle.js.gz
 logs/
 tmp/
 .horizon/
