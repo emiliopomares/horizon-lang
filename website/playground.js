@@ -284,6 +284,94 @@ class Playground {
         this.initEvents();
         this.loadRepoExamplesMenu();
         this.loadExample('hello');
+
+        // Start local browser Web Worker compiler in the background (0 backend CPU load!)
+        this._compilerWorker = null;
+        this._workerFailed = false;
+        this._workerJobId = 1;
+        this._workerJobs = new Map();
+        this._initCompilerWorker();
+    }
+
+    _initCompilerWorker() {
+        if (typeof Worker === 'undefined' || this._compilerWorker || this._workerFailed) return;
+        try {
+            const worker = new Worker('/compiler-worker.bundle.js', { type: 'module' });
+            worker.onmessage = (event) => {
+                const msg = event.data || {};
+                if (msg.type === 'loaded') {
+                    worker.postMessage({ type: 'warmup' });
+                    return;
+                }
+                if (msg.type === 'ready') {
+                    return;
+                }
+                const job = this._workerJobs.get(msg.id);
+                if (!job) return;
+                if (msg.type === 'progress') {
+                    job.onProgress(msg.percent, msg.stage);
+                } else if (msg.type === 'result' || msg.type === 'error') {
+                    this._workerJobs.delete(msg.id);
+                    job.resolve(msg);
+                }
+            };
+            worker.onerror = () => {
+                this._workerFailed = true;
+                this._compilerWorker = null;
+                for (const [, job] of this._workerJobs) {
+                    job.reject(new Error('Browser compiler worker failed to load'));
+                }
+                this._workerJobs.clear();
+            };
+            this._compilerWorker = worker;
+        } catch (_) {
+            this._workerFailed = true;
+        }
+    }
+
+    async _sha256Hex(text) {
+        if (!crypto?.subtle) return null;
+        try {
+            const normalized = String(text).replace(/\r\n/g, '\n');
+            const data = new TextEncoder().encode(normalized);
+            const hashBuf = await crypto.subtle.digest('SHA-256', data);
+            return Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+        } catch (_) {
+            return null;
+        }
+    }
+
+    async _tryPrebuiltCache(code) {
+        const hash = await this._sha256Hex(code);
+        if (!hash) return null;
+        try {
+            const res = await fetch(`/api/prebuilt/${hash}`);
+            if (!res.ok) return null;
+            const entry = await res.json();
+            if (!entry || !entry.wasmHex) return null;
+            const bytes = new Uint8Array(entry.wasmHex.match(/.{1,2}/g).map(b => parseInt(b, 16)));
+            return {
+                success: true,
+                wasmBytes: bytes,
+                size: bytes.byteLength,
+                imports: entry.imports || [],
+                cached: true,
+            };
+        } catch (_) {
+            return null;
+        }
+    }
+
+    _compileInWorker(code, onProgress) {
+        return new Promise((resolve, reject) => {
+            if (this._workerFailed || !this._compilerWorker) {
+                reject(new Error('Worker unavailable'));
+                return;
+            }
+            const id = this._workerJobId++;
+            this._workerJobs.set(id, { resolve, reject, onProgress });
+            this._compilerWorker.postMessage({ id, type: 'compile', code });
+        });
     }
 
     async loadRepoExamplesMenu() {
@@ -686,55 +774,84 @@ class Playground {
         };
 
         try {
-            const response = await fetch('/api/compile', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'text/event-stream',
-                },
-                body: JSON.stringify({ code })
-            });
-
-            const contentType = response.headers.get('content-type') || '';
             let data = null;
+            let bytes = null;
 
-            if (contentType.includes('text/event-stream') && response.body) {
-                const reader = response.body.getReader();
-                const decoder = new TextDecoder();
-                let buf = '';
+            // 1. Instant path for untouched curated demos (< 5ms static prebuilt JSON, 0 CPU!)
+            const prebuilt = await this._tryPrebuiltCache(code);
+            if (prebuilt) {
+                applyServerProgress(100, 'Loaded prebuilt demo');
+                data = prebuilt;
+                bytes = prebuilt.wasmBytes;
+            }
 
-                while (true) {
-                    const { value, done } = await reader.read();
-                    if (done) break;
-                    buf += decoder.decode(value, { stream: true });
+            // 2. Primary path: compile 100% locally in the browser Web Worker (0 backend load!)
+            if (!data && !this._workerFailed && this._compilerWorker) {
+                try {
+                    const workerRes = await this._compileInWorker(code, applyServerProgress);
+                    data = workerRes;
+                    if (workerRes.success && workerRes.wasm) {
+                        bytes = workerRes.wasm instanceof Uint8Array ? workerRes.wasm : new Uint8Array(workerRes.wasm);
+                    }
+                } catch (_) {
+                    // Worker failed to initialize — fall through to server fallback
+                    data = null;
+                }
+            }
 
-                    let sepIdx;
-                    while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
-                        const rawEvent = buf.slice(0, sepIdx);
-                        buf = buf.slice(sepIdx + 2);
-                        for (const line of rawEvent.split('\n')) {
-                            if (!line.startsWith('data:')) continue;
-                            const payloadStr = line.slice(5).trim();
-                            if (!payloadStr) continue;
-                            let ev;
-                            try { ev = JSON.parse(payloadStr); } catch (_) { continue; }
-                            if (ev.type === 'progress') {
-                                applyServerProgress(ev.percent, ev.stage);
-                            } else if (ev.type === 'result' || ev.type === 'error') {
-                                data = ev;
+            // 3. Fallback path: backend SSE /api/compile (only if Web Worker is unavailable)
+            if (!data) {
+                const response = await fetch('/api/compile', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'text/event-stream',
+                    },
+                    body: JSON.stringify({ code })
+                });
+
+                const contentType = response.headers.get('content-type') || '';
+                if (contentType.includes('text/event-stream') && response.body) {
+                    const reader = response.body.getReader();
+                    const decoder = new TextDecoder();
+                    let buf = '';
+
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (done) break;
+                        buf += decoder.decode(value, { stream: true });
+
+                        let sepIdx;
+                        while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
+                            const rawEvent = buf.slice(0, sepIdx);
+                            buf = buf.slice(sepIdx + 2);
+                            for (const line of rawEvent.split('\n')) {
+                                if (!line.startsWith('data:')) continue;
+                                const payloadStr = line.slice(5).trim();
+                                if (!payloadStr) continue;
+                                let ev;
+                                try { ev = JSON.parse(payloadStr); } catch (_) { continue; }
+                                if (ev.type === 'progress') {
+                                    applyServerProgress(ev.percent, ev.stage);
+                                } else if (ev.type === 'result' || ev.type === 'error') {
+                                    data = ev;
+                                }
                             }
                         }
                     }
+                    if (!data) {
+                        throw new Error('Compilation stream ended without a result');
+                    }
+                } else {
+                    const rawText = await response.text();
+                    try {
+                        data = JSON.parse(rawText);
+                    } catch (_) {
+                        throw new Error(`HTTP ${response.status} ${response.statusText || 'Server error'} (non-JSON response)`);
+                    }
                 }
-                if (!data) {
-                    throw new Error('Compilation stream ended without a result');
-                }
-            } else {
-                const rawText = await response.text();
-                try {
-                    data = JSON.parse(rawText);
-                } catch (_) {
-                    throw new Error(`HTTP ${response.status} ${response.statusText || 'Server error'} (non-JSON response)`);
+                if (data.success && data.wasm) {
+                    bytes = new Uint8Array(data.wasm.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
                 }
             }
 
@@ -749,21 +866,18 @@ class Playground {
                 return;
             }
 
-            this._updateCompileProgress(100, data.cached ? 'Loaded from cache' : 'Compiled!', 'done');
+            this._updateCompileProgress(100, data.cached ? 'Loaded from cache' : 'Compiled locally!', 'done');
             this._hideCompileProgress(900);
 
-            const kb = ((data.size || 0) / 1024).toFixed(1);
+            const kb = ((data.size || bytes.byteLength || 0) / 1024).toFixed(1);
             const impList = (data.imports || []).length > 0 ? data.imports.join(', ') : 'none (pure compute)';
-            this.log(`[system] Compiled to ${kb} KB WASM (.hzc) | Lazy host imports: [${impList}]`, 'success');
+            const where = prebuilt ? 'prebuilt' : (this._workerFailed ? 'server' : 'browser');
+            this.log(`[system] Compiled (${where}) to ${kb} KB WASM (.hzc) | Lazy host imports: [${impList}]`, 'success');
             if (this.wasmMeta) {
                 this.wasmMeta.textContent = `${kb} KB · ${(data.imports || []).length} host ns`;
                 this.wasmMeta.title = `Lazily loaded WASM namespaces: ${impList}`;
             }
 
-            // Hex string back to Uint8Array bytes
-            const hex = data.wasm;
-            const bytes = new Uint8Array(hex.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
-            
             this.stopCode(); // Stop any active runners
             
             this.currentRunner = new WasmRunner(bytes, this);

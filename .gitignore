@@ -38,6 +38,9 @@ broadcast_server
 
 # Local Data
 faiss_db/
+
+# Generated Web Compiler Worker Bundle (rebuild with `npm run build:web-compiler`)
+website/compiler-worker.bundle.js
 logs/
 tmp/
 .horizon/

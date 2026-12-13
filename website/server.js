@@ -582,6 +582,34 @@ const server = http.createServer((req, res) => {
         return;
     }
 
+    if (req.method === 'GET' && reqUrl.startsWith('/api/prebuilt/')) {
+        const hash = reqUrl.slice('/api/prebuilt/'.length);
+        if (!/^[a-f0-9]{64}$/.test(hash)) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Not found' }));
+            return;
+        }
+        const diskCachePath = path.join(PREBUILT_CACHE_DIR, `${hash}.json`);
+        if (!fs.existsSync(diskCachePath)) {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Not found' }));
+            return;
+        }
+        fs.readFile(diskCachePath, (err, content) => {
+            if (err) {
+                res.writeHead(404, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Not found' }));
+                return;
+            }
+            res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'public, max-age=3600',
+            });
+            res.end(content);
+        });
+        return;
+    }
+
     if (req.method === 'GET' && reqUrl === '/api/version') {
         try {
             const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
@@ -648,9 +676,12 @@ const server = http.createServer((req, res) => {
             res.writeHead(500, { 'Content-Type': 'text/plain' });
             res.end('500 Internal Server Error');
         } else {
+            const isCompilerBundle = path.basename(filePath) === 'compiler-worker.bundle.js';
             res.writeHead(200, {
                 'Content-Type': mime,
-                'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate'
+                'Cache-Control': isCompilerBundle
+                    ? 'public, max-age=86400'
+                    : 'no-store, no-cache, must-revalidate, proxy-revalidate'
             });
             res.end(content);
         }
@@ -661,9 +692,9 @@ server.listen(PORT, HOST, () => {
     console.log(`\n🌅 Horizon Web Server is running on http://${HOST}:${PORT}`);
     console.log(`👉 Open http://localhost:${PORT} in your web browser.\n`);
 
-    // Background warmup: pre-warm ANTLR4 SLL DFA + stdlibAstCache so the very first
-    // custom/edited compile runs in ~100-200ms instead of paying a cold DFA build.
-    if (process.env.SKIP_WARMUP !== '1') {
+    // Primary compilation now runs in the browser Web Worker (compiler-worker.bundle.js),
+    // so backend DFA warmup is opt-in (BACKEND_WARMUP=1) to keep Droplet RAM/CPU minimal.
+    if (process.env.BACKEND_WARMUP === '1') {
         setTimeout(() => {
             const warmupFiles = [
                 'website/demos/pathtracer_web.hz',
