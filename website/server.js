@@ -269,7 +269,7 @@ async function compileHorizonToWasmAsync(rawCode, onProgress = null) {
     try {
         tree = parser.program();
     } catch (_) {
-        await report(28, 'Parsing syntax (full LL)...');
+        await report(28, 'Parsing syntax...');
         tokens.seek(0);
         parser.reset();
         parser.removeErrorListeners();

@@ -158,7 +158,7 @@ function compileInWorker(rawCode, report) {
     const normalized = String(rawCode).replace(/\r\n/g, '\n');
     const cached = wasmCompileCache.get(normalized);
     if (cached) {
-        report(100, 'Loaded from local cache');
+        report(100, 'Loaded from cache');
         return { ...cached, cached: true };
     }
 
@@ -166,14 +166,14 @@ function compileInWorker(rawCode, report) {
     const syntheticPath = '/playground.hz';
     fileToSource.set(syntheticPath, normalized);
 
-    report(8, 'Preprocessing & lexing (local)...');
+    report(8, 'Preprocessing & lexing...');
     const input = preprocess(normalized);
     const chars = new antlr4.InputStream(input);
     const lexer = new HorizonLexer(chars);
     const tokens = new antlr4.CommonTokenStream(lexer);
     tokens.fill();
 
-    report(18, 'Parsing syntax (local SLL)...');
+    report(18, 'Parsing syntax...');
     const parser = new HorizonParser(tokens);
     parser.removeErrorListeners();
     const errorListener = new HorizonErrorListener(syntheticPath, input);
@@ -184,7 +184,7 @@ function compileInWorker(rawCode, report) {
     try {
         tree = parser.program();
     } catch (_) {
-        report(28, 'Parsing syntax (local LL)...');
+        report(28, 'Parsing syntax...');
         tokens.seek(0);
         parser.reset();
         parser.removeErrorListeners();
@@ -238,7 +238,7 @@ function compileInWorker(rawCode, report) {
         wasmCompileCache.delete(firstKey);
     }
     wasmCompileCache.set(normalized, result);
-    report(100, 'Compiled locally!');
+    report(100, 'Ready');
     return { ...result, cached: false };
 }
 

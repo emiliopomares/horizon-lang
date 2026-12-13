@@ -296,7 +296,7 @@ class Playground {
     _initCompilerWorker() {
         if (typeof Worker === 'undefined' || this._compilerWorker || this._workerFailed) return;
         try {
-            const worker = new Worker('/compiler-worker.bundle.js', { type: 'module' });
+            const worker = new Worker('/compiler-worker.bundle.js?v=2', { type: 'module' });
             worker.onmessage = (event) => {
                 const msg = event.data || {};
                 if (msg.type === 'loaded') {
@@ -866,13 +866,12 @@ class Playground {
                 return;
             }
 
-            this._updateCompileProgress(100, data.cached ? 'Loaded from cache' : 'Compiled locally!', 'done');
+            this._updateCompileProgress(100, data.cached ? 'Loaded from cache' : 'Compiled!', 'done');
             this._hideCompileProgress(900);
 
             const kb = ((data.size || bytes.byteLength || 0) / 1024).toFixed(1);
             const impList = (data.imports || []).length > 0 ? data.imports.join(', ') : 'none (pure compute)';
-            const where = prebuilt ? 'prebuilt' : (this._workerFailed ? 'server' : 'browser');
-            this.log(`[system] Compiled (${where}) to ${kb} KB WASM (.hzc) | Lazy host imports: [${impList}]`, 'success');
+            this.log(`[system] Compiled to ${kb} KB WASM (.hzc) | Lazy host imports: [${impList}]`, 'success');
             if (this.wasmMeta) {
                 this.wasmMeta.textContent = `${kb} KB · ${(data.imports || []).length} host ns`;
                 this.wasmMeta.title = `Lazily loaded WASM namespaces: ${impList}`;
