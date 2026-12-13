@@ -203,8 +203,12 @@ stateTransitions
     : LBRACKET nl* stateTransition (nl* COMMA nl* stateTransition)* nl* RBRACKET
     ;
 
+stateHookPath
+    : IDENT (DOT IDENT)+
+    ;
+
 stateHookDecl
-    : statePath=qualifiedName DOT hookName=IDENT LPAREN (paramName=IDENT (COLON paramType=type)?)? RPAREN LBRACE nl* (statement nl*)* RBRACE
+    : hookPath=stateHookPath LPAREN (paramName=IDENT (COLON paramType=type)?)? RPAREN LBRACE nl* (statement nl*)* RBRACE
     ;
 
 behaviorDecl

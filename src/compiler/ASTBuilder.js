@@ -579,8 +579,9 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitStateHookDecl(ctx) {
-        const statePath = ctx.statePath.getText();
-        const hookName = ctx.hookName.text;
+        const parts = ctx.hookPath.getText().split('.');
+        const hookName = parts.pop();
+        const statePath = parts.join('.');
         const paramName = ctx.paramName ? ctx.paramName.text : null;
         const paramType = ctx.paramType ? this.visit(ctx.paramType) : 'State';
         const body = ctx.statement() ? ctx.statement().map(s => this.visit(s)).filter(Boolean) : [];

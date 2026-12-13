@@ -157,7 +157,7 @@
                 .= Async.delay(0.016)
             }
         }
-        track.onEnter() { Console.log(<span class="str">"Objetivo fijado"</span>) }
+        track.onEnter() { Console.log(<span class="str">"Target locked"</span>) }
 
         returnBase: {
             <span class="kw">this</span>.flyHome()
@@ -200,10 +200,10 @@
                     </div>
                     <div class="code-body">
                         <pre class="code-block"><code><span class="kw">unit</span> <span class="ty">AlienSquadron</span> {
-    <span class="kw">inherit</span> canvas: <span class="ty">FrameBufferCanvas</span>  <span class="cm">// resuelto desde el padre</span>
+    <span class="kw">inherit</span> canvas: <span class="ty">FrameBufferCanvas</span>  <span class="cm">// resolved from parent</span>
     <span class="kw">inherit</span> audio: <span class="ty">AudioEngine</span>
 
-    <span class="kw">inherit</span> <span class="fn">pause</span>()  { <span class="kw">this</span>.paused = <span class="kw">true</span> }   <span class="cm">// se propaga a los hijos</span>
+    <span class="kw">inherit</span> <span class="fn">pause</span>()  { <span class="kw">this</span>.paused = <span class="kw">true</span> }   <span class="cm">// cascades to all children</span>
     <span class="kw">inherit</span> <span class="fn">resume</span>() { <span class="kw">this</span>.paused = <span class="kw">false</span> }
 }
 
@@ -215,11 +215,13 @@
     <span class="kw">constructor</span>(c: <span class="ty">FrameBufferCanvas</span>, a: <span class="ty">AudioEngine</span>) {
         <span class="kw">this</span>.canvas = c
         <span class="kw">this</span>.audio = a
-        <span class="kw">this</span>.squadron = <span class="kw">new</span> <span class="ty">AlienSquadron</span>()  <span class="cm">// nace colgado de GameSession</span>
+        <span class="kw">this</span>.squadron = <span class="kw">new</span> <span class="ty">AlienSquadron</span>()  <span class="cm">// owned by GameSession</span>
     }
 }
 
-<span class="cm">// Al terminar la partida, una sola llamada barre toda la jerarquía:</span>
+session: <span class="ty">GameSession</span> = <span class="kw">new</span> <span class="ty">GameSession</span>(canvas, audio)
+
+<span class="cm">// When the match ends, a single call sweeps the entire subtree:</span>
 session.kill()</code></pre>
                     </div>
                 </div>
@@ -269,10 +271,10 @@ session.kill()</code></pre>
     }
 }
 
-<span class="cm">// 1) Cableado declarativo de señales (audio, UI, sensores):</span>
-pedal -&gt; rampa -&gt; filtro -&gt; actuador
+<span class="cm">// 1) Declarative signal wiring (audio, UI, sensors):</span>
+pedal -&gt; ramp -&gt; filter -&gt; actuator
 
-<span class="cm">// 2) Bus compartido: notifica a todas las instancias vivas de un tipo</span>
+<span class="cm">// 2) Shared event bus: broadcast to every live instance of a type</span>
 <span class="ty">AlertLight</span>.*^setEmergency(<span class="kw">true</span>)</code></pre>
                     </div>
                 </div>
@@ -309,21 +311,21 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
                         </div>
                     </div>
                     <div class="code-body">
-                        <pre class="code-block"><code><span class="cm">// Nodo remoto (p. ej. corriendo en un SBC o servidor en la LAN)</span>
+                        <pre class="code-block"><code><span class="cm">// Remote node (e.g. running on an SBC or LAN server)</span>
 <span class="kw">unit</span> <span class="ty">PathPlanner</span> {
-    <span class="cm">// '+' expone el método como servicio RPC tipado</span>
+    <span class="cm">// '+' exposes the method as a typed RPC service</span>
     + <span class="fn">computeHeading</span>(x: <span class="ty">float32</span>, y: <span class="ty">float32</span>): <span class="ty">float32</span> {
         <span class="kw">return</span> <span class="kw">this</span>.runAStar(x, y)
     }
 }
 
-<span class="cm">// Nodo cliente en el robot</span>
+<span class="cm">// Client node running on the robot</span>
 <span class="kw">unit</span> <span class="ty">NavController</span> {
     planner: <span class="ty">PathPlanner</span>
 
     <span class="kw">behavior</span> {
         <span class="kw">loop</span> {
-            <span class="cm">// Espera asíncrona al RPC remoto sin bloquear el resto del robot</span>
+            <span class="cm">// Async remote RPC await without blocking the rest of the robot</span>
             heading: <span class="ty">float32</span> .= <span class="kw">this</span>.planner.computeHeading(<span class="kw">this</span>.gx, <span class="kw">this</span>.gy)
             <span class="kw">this</span>.steer(heading)
         }
@@ -364,7 +366,7 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
                         </div>
                     </div>
                     <div class="code-body">
-                        <pre class="code-block"><code><span class="cm">// Lanza un render pesado en segundo plano, cancelable al vuelo:</span>
+                        <pre class="code-block"><code><span class="cm">// Launch a heavy render in the background, cancelable on the fly:</span>
 <span class="kw">this</span>.renderJob.cancel()
 
 <span class="kw">this</span>.renderJob = .{
@@ -377,7 +379,7 @@ pedal -&gt; rampa -&gt; filtro -&gt; actuador
     }
 }
 
-<span class="cm">// O en CPU controlando la fracción de núcleos:</span>
+<span class="cm">// Or on CPU with fine control over core fraction:</span>
 <span class="dec">@parallel</span>(cores = 0.5)
 <span class="kw">for</span> i: <span class="ty">int32</span> <span class="kw">in</span> 0..n {
     particles[i] = <span class="fn">stepPhysics</span>(particles[i], dt)
