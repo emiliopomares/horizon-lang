@@ -2484,12 +2484,9 @@ export class WasmRunner {
         }
     }
 
-    // Cooperative coroutine scheduler tick
-    tick() {
-        if (!this.active) return;
-
+    // Execute one 60Hz cooperative coroutine scheduler step
+    stepOnce(now) {
         // 1. Process delayed tasks whose times have elapsed
-        const now = performance.now();
         for (const task of this.tasks) {
             if (task.state === 'delayed') {
                 const delay = this.activeDelays.get(task.delayTaskId);
@@ -2501,7 +2498,6 @@ export class WasmRunner {
             }
         }
 
-        let resched = false;
         for (const task of this.tasks) {
             if (task.state === 'active') {
                 const wasmFunc = this.instance.exports[task.funcName];
@@ -2519,7 +2515,6 @@ export class WasmRunner {
                                 task.state = 'delayed';
                                 task.delayTaskId = this.currentDelayTaskId;
                             }
-                            resched = true;
                         }
                     } catch (err) {
                         this.playground.log(`[runtime] Crash in ${task.funcName}: ${err.message}`, 'error');
@@ -2531,6 +2526,30 @@ export class WasmRunner {
 
         // Clean finished behaviors
         this.tasks = this.tasks.filter(t => t.state === 'active' || t.state === 'delayed');
+    }
+
+    // Fixed-timestep 60.000 Hz accumulator driven by rAF (immune to Safari setTimeout throttling & 120Hz ProMotion!)
+    tick() {
+        if (!this.active) return;
+
+        const now = performance.now();
+        if (this._lastTickWall === undefined) {
+            this._lastTickWall = now;
+            this._tickAccum = 16.6667; // run first step immediately
+        } else {
+            const elapsed = Math.min(100, Math.max(0, now - this._lastTickWall));
+            this._lastTickWall = now;
+            this._tickAccum += elapsed;
+        }
+
+        let steps = 0;
+        while (this._tickAccum >= 16.6667 && steps < 4) {
+            this._tickAccum -= 16.6667;
+            // Advance virtual wake clock on catch-up steps so single-frame Async.delay tasks keep exact 60Hz audio pace
+            this.stepOnce(now + steps * 16.6667);
+            steps++;
+            if (this.tasks.length === 0) break;
+        }
 
         // Auto-stop when execution completes and no behaviors remain
         if (this.tasks.length === 0) {
@@ -2538,15 +2557,7 @@ export class WasmRunner {
             return;
         }
 
-        // Drift-compensated exact 60Hz scheduler tick (with Safari timer-coalescing catch-up!)
-        const afterNow = performance.now();
-        if (!this._nextTickAt || afterNow - this._nextTickAt > 120) {
-            this._nextTickAt = afterNow + 16.6667;
-        } else {
-            this._nextTickAt += 16.6667;
-        }
-        const waitMs = Math.max(0, this._nextTickAt - afterNow);
-        setTimeout(() => this.tick(), waitMs);
+        requestAnimationFrame(() => this.tick());
     }
 
     // High fidelity HTML5 canvas graphics drawing engine
