@@ -47,6 +47,17 @@
                 <button id="clear-btn" class="btn btn-secondary">Clear Console</button>
             </div>
 
+            <!-- Live Compilation Progress Bar -->
+            <div id="compile-progress" class="compile-progress" hidden aria-live="polite">
+                <div class="compile-progress-meta">
+                    <span id="compile-progress-stage">Compiling...</span>
+                    <span id="compile-progress-pct">0%</span>
+                </div>
+                <div class="compile-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div id="compile-progress-fill" class="compile-progress-fill"></div>
+                </div>
+            </div>
+
             <!-- Upload Assets Area -->
             <div class="upload-section">
                 <div class="upload-header">

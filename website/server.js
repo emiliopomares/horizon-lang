@@ -215,6 +215,182 @@ function loadAstWithStdlib(rawCode, virtualPath, fileToSource, loadedFiles = new
 
 // Helper to compile a string of Horizon code into WebAssembly bytes (with full stdlib resolution + memory/disk cache)
 const PREBUILT_CACHE_DIR = path.join(__dirname, 'prebuilt-cache');
+const yieldToEventLoop = () => new Promise(resolve => setImmediate(resolve));
+
+async function compileHorizonToWasmAsync(rawCode, onProgress = null) {
+    const report = async (percent, stage) => {
+        if (!onProgress) return;
+        onProgress(percent, stage);
+        await yieldToEventLoop();
+    };
+
+    const normalized = String(rawCode).replace(/\r\n/g, '\n');
+    const hash = crypto.createHash('sha256').update(normalized).digest('hex');
+    const cached = wasmCompileCache.get(hash);
+    if (cached) {
+        await report(100, 'Loaded from cache');
+        return { ...cached, cached: true };
+    }
+
+    // Fast path: check pre-compiled disk cache for curated demos (< 1ms, 0 MB ANTLR heap!)
+    const diskCachePath = path.join(PREBUILT_CACHE_DIR, `${hash}.json`);
+    if (fs.existsSync(diskCachePath)) {
+        try {
+            const diskEntry = JSON.parse(fs.readFileSync(diskCachePath, 'utf8'));
+            const result = {
+                wasmBytes: Buffer.from(diskEntry.wasmHex, 'hex'),
+                imports: diskEntry.imports || [],
+            };
+            wasmCompileCache.set(hash, result);
+            await report(100, 'Loaded from cache');
+            return { ...result, cached: true };
+        } catch (_) {}
+    }
+
+    const fileToSource = new Map();
+    const syntheticPath = path.resolve(path.join(projectRoot, 'playground.hz'));
+    fileToSource.set(syntheticPath, normalized);
+
+    await report(8, 'Preprocessing & lexing...');
+    const input = preprocess(normalized);
+    const chars = new antlr4.InputStream(input);
+    const lexer = new HorizonLexer(chars);
+    const tokens = new antlr4.CommonTokenStream(lexer);
+    tokens.fill();
+
+    await report(18, 'Parsing syntax...');
+    const parser = new HorizonParser(tokens);
+    parser.removeErrorListeners();
+    const errorListener = new HorizonErrorListener(syntheticPath, input);
+
+    let tree;
+    parser._interp.predictionMode = antlr4.atn.PredictionMode.SLL;
+    parser._errHandler = new antlr4.error.BailErrorStrategy();
+    try {
+        tree = parser.program();
+    } catch (_) {
+        await report(28, 'Parsing syntax (full LL)...');
+        tokens.seek(0);
+        parser.reset();
+        parser.removeErrorListeners();
+        parser.addErrorListener(errorListener);
+        parser._errHandler = new antlr4.error.DefaultErrorStrategy();
+        parser._interp.predictionMode = antlr4.atn.PredictionMode.LL;
+        tree = parser.program();
+    }
+    if (errorListener.hasErrors()) {
+        throw new Error(errorListener.formatErrors());
+    }
+
+    await report(44, 'Building AST & resolving stdlib...');
+    const builder = new ASTBuilder();
+    const rootAst = builder.visit(tree);
+    const loadedFiles = new Set([syntheticPath]);
+    const statements = [];
+    const baseDir = path.dirname(syntheticPath);
+    for (const stmt of rootAst.statements) {
+        stmt._sourceFile = syntheticPath;
+        if (stmt.type === 'ImportDeclaration') {
+            let modNameStr = '';
+            if (typeof stmt.moduleName === 'string') {
+                modNameStr = stmt.moduleName;
+            } else if (stmt.moduleName.type === 'Identifier') {
+                modNameStr = stmt.moduleName.name;
+            } else if (stmt.moduleName.type === 'MemberAccess') {
+                let curr = stmt.moduleName;
+                const parts = [];
+                while (curr && curr.type === 'MemberAccess') {
+                    parts.push(curr.member);
+                    curr = curr.object;
+                }
+                if (curr && curr.type === 'Identifier') parts.push(curr.name);
+                modNameStr = parts.reverse().join('.');
+            }
+            stmt.resolvedModuleName = modNameStr;
+
+            let importPath = path.join(baseDir, modNameStr);
+            let found = fs.existsSync(importPath) || fs.existsSync(importPath + '.hz');
+            if (!found) {
+                const pkgPath = resolvePackageModulePath(baseDir, modNameStr);
+                if (pkgPath) {
+                    importPath = pkgPath;
+                    found = true;
+                }
+            }
+            if (!found) {
+                const libRelativePath = modNameStr.replace(/\./g, '/');
+                importPath = path.join(projectRoot, 'lib', libRelativePath);
+                found = fs.existsSync(importPath) || fs.existsSync(importPath + '.hz');
+            }
+            let isDir = false;
+            if (found) {
+                const actualPath = fs.existsSync(importPath) ? importPath : importPath + '.hz';
+                isDir = fs.lstatSync(actualPath).isDirectory();
+            }
+            if ((!found || isDir) && stmt.imports && stmt.imports.length > 0) {
+                const libRelativePath = modNameStr.replace(/\./g, '/');
+                let anyFound = false;
+                for (const imp of stmt.imports) {
+                    const pkgImp = resolvePackageModulePath(baseDir, `${modNameStr}.${imp.name}`);
+                    const impPath = pkgImp || path.join(projectRoot, 'lib', libRelativePath, imp.name);
+                    const resolvedImpPath = fs.existsSync(impPath) ? impPath : (fs.existsSync(impPath + '.hz') ? impPath + '.hz' : null);
+                    if (resolvedImpPath && !fs.lstatSync(resolvedImpPath).isDirectory()) {
+                        stmt._hzNamespaceImports = stmt._hzNamespaceImports || [];
+                        stmt._hzNamespaceImports.push({
+                            alias: imp.alias || imp.name,
+                            name: imp.name,
+                            filePath: path.resolve(resolvedImpPath)
+                        });
+                        const impRaw = fs.readFileSync(resolvedImpPath, 'utf8');
+                        loadAstWithStdlib(impRaw, resolvedImpPath, fileToSource, loadedFiles, statements, true);
+                        anyFound = true;
+                    }
+                }
+                if (!anyFound && isDir) {
+                    const modHz = path.join(importPath, 'mod.hz');
+                    if (fs.existsSync(modHz)) {
+                        const impRaw = fs.readFileSync(modHz, 'utf8');
+                        loadAstWithStdlib(impRaw, modHz, fileToSource, loadedFiles, statements, true);
+                    }
+                }
+            } else if (found && !isDir) {
+                const actualPath = fs.existsSync(importPath) ? importPath : importPath + '.hz';
+                const impRaw = fs.readFileSync(actualPath, 'utf8');
+                loadAstWithStdlib(impRaw, actualPath, fileToSource, loadedFiles, statements, true);
+            }
+        }
+        statements.push(stmt);
+    }
+
+    await report(60, 'Semantic analysis & type checking...');
+    const ast = { type: 'Program', statements };
+    const analyzer = new SemanticAnalyzer();
+    try {
+        analyzer.analyze(ast, fileToSource);
+    } catch (e) {
+        if (e && typeof e.prettyPrint === 'function') {
+            throw new Error(e.prettyPrint());
+        }
+        throw e;
+    }
+
+    await report(76, 'Emitting WebAssembly (.hzc)...');
+    const emitter = new WasmEmitter({ fastMode: true });
+    const wasmBytes = emitter.emit(ast);
+
+    await report(92, 'Validating WASM module...');
+    const mod = new WebAssembly.Module(wasmBytes);
+    const imports = [...new Set(WebAssembly.Module.imports(mod).map(i => i.module))];
+
+    const result = { wasmBytes, imports };
+    if (wasmCompileCache.size >= MAX_WASM_CACHE) {
+        const firstKey = wasmCompileCache.keys().next().value;
+        wasmCompileCache.delete(firstKey);
+    }
+    wasmCompileCache.set(hash, result);
+    await report(100, 'Ready');
+    return { ...result, cached: false };
+}
 
 function compileHorizonToWasm(rawCode) {
     const normalized = String(rawCode).replace(/\r\n/g, '\n');
@@ -329,16 +505,62 @@ const server = http.createServer((req, res) => {
             }
             body += chunk;
         });
-        req.on('end', () => {
+        req.on('end', async () => {
             if (tooLarge) return;
+            const wantsStream = String(req.headers.accept || '').includes('text/event-stream');
+            let parsedBody;
             try {
-                const { code } = JSON.parse(body);
-                if (!code || typeof code !== 'string') {
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ success: false, error: 'Code is required' }));
-                    return;
-                }
+                parsedBody = JSON.parse(body);
+            } catch (_) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: false, error: 'Invalid JSON request body' }));
+                return;
+            }
+            const { code } = parsedBody || {};
+            if (!code || typeof code !== 'string') {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ success: false, error: 'Code is required' }));
+                return;
+            }
 
+            if (wantsStream) {
+                res.writeHead(200, {
+                    'Content-Type': 'text/event-stream; charset=utf-8',
+                    'Cache-Control': 'no-cache, no-transform',
+                    'Connection': 'keep-alive',
+                    'X-Accel-Buffering': 'no',
+                });
+                const sendEvent = (obj) => {
+                    if (!res.writableEnded) {
+                        res.write(`data: ${JSON.stringify(obj)}\n\n`);
+                    }
+                };
+                try {
+                    const { wasmBytes, imports, cached } = await compileHorizonToWasmAsync(code, (percent, stage) => {
+                        sendEvent({ type: 'progress', percent, stage });
+                    });
+                    const wasmHex = Buffer.from(wasmBytes).toString('hex');
+                    sendEvent({
+                        type: 'result',
+                        success: true,
+                        wasm: wasmHex,
+                        size: wasmBytes.length,
+                        imports,
+                        cached: Boolean(cached),
+                    });
+                } catch (err) {
+                    sendEvent({
+                        type: 'error',
+                        success: false,
+                        error: err.message || 'Compilation failed with unknown error',
+                    });
+                } finally {
+                    if (!res.writableEnded) res.end();
+                }
+                return;
+            }
+
+            try {
                 const { wasmBytes, imports } = compileHorizonToWasm(code);
                 const wasmHex = Buffer.from(wasmBytes).toString('hex');
 

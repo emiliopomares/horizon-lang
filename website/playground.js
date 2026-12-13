@@ -573,34 +573,142 @@ class Playground {
         return this.sharedAudioCtx;
     }
 
+    _updateCompileProgress(percent, stage, state = 'active') {
+        const box = document.getElementById('compile-progress');
+        const stageEl = document.getElementById('compile-progress-stage');
+        const pctEl = document.getElementById('compile-progress-pct');
+        const fillEl = document.getElementById('compile-progress-fill');
+        if (!box || !fillEl) return;
+
+        const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+        box.hidden = false;
+        box.classList.toggle('is-error', state === 'error');
+        box.classList.toggle('is-done', state === 'done');
+        if (stageEl && stage) stageEl.textContent = stage;
+        if (pctEl) pctEl.textContent = `${clamped}%`;
+        fillEl.style.width = `${clamped}%`;
+        const track = box.querySelector('.compile-progress-track');
+        if (track) track.setAttribute('aria-valuenow', String(clamped));
+        if (state === 'active') {
+            this.runBtn.textContent = `Compiling ${clamped}%`;
+        }
+    }
+
+    _hideCompileProgress(delayMs = 0) {
+        clearTimeout(this._progressHideTimer);
+        const hide = () => {
+            const box = document.getElementById('compile-progress');
+            if (box) {
+                box.hidden = true;
+                box.classList.remove('is-error', 'is-done');
+            }
+        };
+        if (delayMs > 0) {
+            this._progressHideTimer = setTimeout(hide, delayMs);
+        } else {
+            hide();
+        }
+    }
+
     async runCode() {
         // Synchronously unlock Web Audio inside the click gesture (required on iOS Safari)
         this.unlockAudio();
         const code = this.codeEditor.value;
         this.log('[system] Compiling code...', 'info');
         this.runBtn.disabled = true;
-        this.runBtn.textContent = 'Compiling...';
-        
+        this.runBtn.textContent = 'Compiling 0%';
+
+        // Smooth visual progress between real server SSE milestones (never exceeds next stage cap)
+        clearTimeout(this._progressHideTimer);
+        let displayedPct = 3;
+        let stageCapPct = 15;
+        let currentStage = 'Sending source...';
+        this._updateCompileProgress(displayedPct, currentStage, 'active');
+
+        const stageCaps = [16, 41, 57, 73, 90, 97];
+        const nextCapFor = (pct) => stageCaps.find(c => c > pct) || 98;
+        const creepTimer = setInterval(() => {
+            if (displayedPct < stageCapPct) {
+                displayedPct += Math.max(0.4, (stageCapPct - displayedPct) * 0.12);
+                this._updateCompileProgress(displayedPct, currentStage, 'active');
+            }
+        }, 120);
+
+        const applyServerProgress = (percent, stage) => {
+            if (stage) currentStage = stage;
+            if (typeof percent === 'number' && percent >= displayedPct) {
+                displayedPct = percent;
+            }
+            stageCapPct = percent >= 100 ? 100 : nextCapFor(percent);
+            this._updateCompileProgress(displayedPct, currentStage, percent >= 100 ? 'done' : 'active');
+        };
+
         try {
             const response = await fetch('/api/compile', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'text/event-stream',
+                },
                 body: JSON.stringify({ code })
             });
 
-            const rawText = await response.text();
-            let data;
-            try {
-                data = JSON.parse(rawText);
-            } catch (_) {
-                throw new Error(`HTTP ${response.status} ${response.statusText || 'Server error'} (non-JSON response)`);
+            const contentType = response.headers.get('content-type') || '';
+            let data = null;
+
+            if (contentType.includes('text/event-stream') && response.body) {
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buf = '';
+
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    buf += decoder.decode(value, { stream: true });
+
+                    let sepIdx;
+                    while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
+                        const rawEvent = buf.slice(0, sepIdx);
+                        buf = buf.slice(sepIdx + 2);
+                        for (const line of rawEvent.split('\n')) {
+                            if (!line.startsWith('data:')) continue;
+                            const payloadStr = line.slice(5).trim();
+                            if (!payloadStr) continue;
+                            let ev;
+                            try { ev = JSON.parse(payloadStr); } catch (_) { continue; }
+                            if (ev.type === 'progress') {
+                                applyServerProgress(ev.percent, ev.stage);
+                            } else if (ev.type === 'result' || ev.type === 'error') {
+                                data = ev;
+                            }
+                        }
+                    }
+                }
+                if (!data) {
+                    throw new Error('Compilation stream ended without a result');
+                }
+            } else {
+                const rawText = await response.text();
+                try {
+                    data = JSON.parse(rawText);
+                } catch (_) {
+                    throw new Error(`HTTP ${response.status} ${response.statusText || 'Server error'} (non-JSON response)`);
+                }
             }
+
+            clearInterval(creepTimer);
+
             if (!data.success) {
+                this._updateCompileProgress(displayedPct, 'Compilation failed', 'error');
+                this._hideCompileProgress(2200);
                 this.log(`[compiler] ${data.error}`, 'error');
                 this.runBtn.disabled = false;
                 this.runBtn.textContent = 'Run Code';
                 return;
             }
+
+            this._updateCompileProgress(100, data.cached ? 'Loaded from cache' : 'Compiled!', 'done');
+            this._hideCompileProgress(900);
 
             const kb = ((data.size || 0) / 1024).toFixed(1);
             const impList = (data.imports || []).length > 0 ? data.imports.join(', ') : 'none (pure compute)';
@@ -627,6 +735,9 @@ class Playground {
 
             this.currentRunner.start();
         } catch (err) {
+            clearInterval(creepTimer);
+            this._updateCompileProgress(displayedPct, 'Network/Server error', 'error');
+            this._hideCompileProgress(2500);
             this.log(`[system] Network/Server Error: ${err.message}`, 'error');
             this.runBtn.disabled = false;
             this.runBtn.textContent = 'Run Code';
