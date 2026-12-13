@@ -622,7 +622,41 @@ class Playground {
     log(text, type = 'info') {
         const line = document.createElement('span');
         line.className = `console-line ${type}-line`;
-        line.textContent = text;
+        const str = String(text ?? '');
+        if (str.includes('\x1b[')) {
+            const ansiColors = {
+                31: '#dc2626', // red
+                32: '#16a34a', // green
+                33: '#b45309', // amber
+                34: '#2563eb', // blue
+                35: '#9333ea', // magenta
+                36: '#0284c7', // cyan
+                90: '#64748b', // gray
+            };
+            let color = null;
+            let bold = false;
+            const parts = str.split(/(\x1b\[[0-9;]*m)/g);
+            for (const part of parts) {
+                if (!part) continue;
+                const m = part.match(/^\x1b\[([0-9;]*)m$/);
+                if (m) {
+                    const codes = (m[1] || '0').split(';').map(Number);
+                    for (const c of codes) {
+                        if (c === 0) { color = null; bold = false; }
+                        else if (c === 1) { bold = true; }
+                        else if (ansiColors[c]) { color = ansiColors[c]; }
+                    }
+                    continue;
+                }
+                const seg = document.createElement('span');
+                seg.textContent = part;
+                if (color) seg.style.color = color;
+                if (bold) seg.style.fontWeight = '700';
+                line.appendChild(seg);
+            }
+        } else {
+            line.textContent = str;
+        }
         this.consoleElement.appendChild(line);
         this.consoleElement.scrollTop = this.consoleElement.scrollHeight;
     }
