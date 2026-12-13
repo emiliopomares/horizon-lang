@@ -1444,6 +1444,10 @@ export class WasmEmitter {
 
         // Struct field / member access assignments: obj.field = value
         if (node.target.type === 'MemberAccess') {
+            // Slice broadcast property assignment: units[:].hp = 100
+            if (node.target._sliceBroadcast && node.target.object?.type === 'SliceExpression') {
+                return this._compileSlicePropertyAssign(node.target, node.value);
+            }
             // Handle onUpdate callback registration!
             if (node.target.member === 'onUpdate') {
                 let unitExpr = null;
@@ -1531,6 +1535,11 @@ export class WasmEmitter {
             }
         }
 
+        // Slice broadcast assignment: myArray[:] = 0, myArray[1:3] = 99, myArray[1:3] = otherList
+        if (node.target.type === 'SliceExpression') {
+            return this._compileSliceAssignment(node.target, node.value);
+        }
+
         // Index access assignments: obj[idx] = value
         if (node.target.type === 'IndexAccess') {
             const objType = this._inferType(node.target.object);
@@ -1568,6 +1577,285 @@ export class WasmEmitter {
         }
 
         return this.module.nop();
+    }
+
+    // ─── Slice Broadcasting (Assignment, Property Read/Write, Method Calls) ──
+
+    _packListValue(valExpr) {
+        const vt = binaryen.getExpressionType(valExpr);
+        if (vt === binaryen.f32) return this.module.i32.reinterpret(valExpr);
+        if (vt === binaryen.f64) return this.module.i32.reinterpret(this.module.f32.demote(valExpr));
+        if (vt === binaryen.i64) return this.module.i32.wrap(valExpr);
+        return valExpr;
+    }
+
+    _compileSliceForEach(sliceNode, buildBodyFn, returnExprFn = null, preStmts = []) {
+        const m = this.module;
+        const uid = this._tempCounter++;
+        const arrIdx   = this._addLocal(`$sl_arr_${uid}`, binaryen.i32);
+        const lenIdx   = this._addLocal(`$sl_len_${uid}`, binaryen.i32);
+        const stepIdx  = this._addLocal(`$sl_step_${uid}`, binaryen.i32);
+        const startIdx = this._addLocal(`$sl_start_${uid}`, binaryen.i32);
+        const stopIdx  = this._addLocal(`$sl_stop_${uid}`, binaryen.i32);
+        const iIdx     = this._addLocal(`$sl_i_${uid}`, binaryen.i32);
+        const kIdx     = this._addLocal(`$sl_k_${uid}`, binaryen.i32);
+
+        const arrExpr = this._compileExpression(sliceNode.object);
+        if (!arrExpr) return returnExprFn ? returnExprFn() : m.nop();
+
+        const stepExpr = sliceNode.step ? this._autoCast(this._compileExpression(sliceNode.step), binaryen.i32) : m.i32.const(1);
+        const hasStart = Boolean(sliceNode.start);
+        const hasStop = Boolean(sliceNode.stop);
+        const startValExpr = hasStart ? this._autoCast(this._compileExpression(sliceNode.start), binaryen.i32) : null;
+        const stopValExpr = hasStop ? this._autoCast(this._compileExpression(sliceNode.stop), binaryen.i32) : null;
+
+        const stmts = [...preStmts];
+        stmts.push(m.local.set(arrIdx, arrExpr));
+        stmts.push(m.local.set(lenIdx, m.call('horizon_collections.list_len', [m.local.get(arrIdx, binaryen.i32)], binaryen.i32)));
+        stmts.push(m.local.set(stepIdx, stepExpr));
+        stmts.push(m.if(m.i32.eqz(m.local.get(stepIdx, binaryen.i32)), m.local.set(stepIdx, m.i32.const(1))));
+
+        if (hasStart) {
+            stmts.push(m.local.set(startIdx, startValExpr));
+            stmts.push(m.if(
+                m.i32.lt_s(m.local.get(startIdx, binaryen.i32), m.i32.const(0)),
+                m.local.set(startIdx, m.i32.add(m.local.get(startIdx, binaryen.i32), m.local.get(lenIdx, binaryen.i32)))
+            ));
+        } else {
+            stmts.push(m.local.set(startIdx, m.select(
+                m.i32.gt_s(m.local.get(stepIdx, binaryen.i32), m.i32.const(0)),
+                m.i32.const(0),
+                m.i32.sub(m.local.get(lenIdx, binaryen.i32), m.i32.const(1))
+            )));
+        }
+        stmts.push(m.if(
+            m.i32.and(m.i32.gt_s(m.local.get(stepIdx, binaryen.i32), m.i32.const(0)), m.i32.lt_s(m.local.get(startIdx, binaryen.i32), m.i32.const(0))),
+            m.local.set(startIdx, m.i32.const(0))
+        ));
+        stmts.push(m.if(
+            m.i32.and(m.i32.lt_s(m.local.get(stepIdx, binaryen.i32), m.i32.const(0)), m.i32.ge_s(m.local.get(startIdx, binaryen.i32), m.local.get(lenIdx, binaryen.i32))),
+            m.local.set(startIdx, m.i32.sub(m.local.get(lenIdx, binaryen.i32), m.i32.const(1)))
+        ));
+
+        if (hasStop) {
+            stmts.push(m.local.set(stopIdx, stopValExpr));
+            stmts.push(m.if(
+                m.i32.lt_s(m.local.get(stopIdx, binaryen.i32), m.i32.const(0)),
+                m.local.set(stopIdx, m.i32.add(m.local.get(stopIdx, binaryen.i32), m.local.get(lenIdx, binaryen.i32)))
+            ));
+        } else {
+            stmts.push(m.local.set(stopIdx, m.select(
+                m.i32.gt_s(m.local.get(stepIdx, binaryen.i32), m.i32.const(0)),
+                m.local.get(lenIdx, binaryen.i32),
+                m.i32.const(-1)
+            )));
+        }
+
+        stmts.push(m.local.set(iIdx, m.local.get(startIdx, binaryen.i32)));
+        stmts.push(m.local.set(kIdx, m.i32.const(0)));
+
+        const breakLbl = `sl_brk_${uid}`;
+        const loopLbl = `sl_loop_${uid}`;
+        const condExpr = m.select(
+            m.i32.gt_s(m.local.get(stepIdx, binaryen.i32), m.i32.const(0)),
+            m.i32.lt_s(m.local.get(iIdx, binaryen.i32), m.local.get(stopIdx, binaryen.i32)),
+            m.i32.gt_s(m.local.get(iIdx, binaryen.i32), m.local.get(stopIdx, binaryen.i32))
+        );
+        const inBoundsExpr = m.i32.and(
+            m.i32.ge_s(m.local.get(iIdx, binaryen.i32), m.i32.const(0)),
+            m.i32.lt_s(m.local.get(iIdx, binaryen.i32), m.local.get(lenIdx, binaryen.i32))
+        );
+        const iterBody = buildBodyFn(arrIdx, iIdx, kIdx);
+
+        stmts.push(m.block(breakLbl, [
+            m.loop(loopLbl, m.block(null, [
+                m.br_if(breakLbl, m.i32.eqz(condExpr)),
+                m.if(inBoundsExpr, iterBody),
+                m.local.set(iIdx, m.i32.add(m.local.get(iIdx, binaryen.i32), m.local.get(stepIdx, binaryen.i32))),
+                m.local.set(kIdx, m.i32.add(m.local.get(kIdx, binaryen.i32), m.i32.const(1))),
+                m.br(loopLbl),
+            ]))
+        ]));
+
+        if (returnExprFn) {
+            stmts.push(returnExprFn());
+            return m.block(null, stmts, binaryen.auto);
+        }
+        return m.block(null, stmts, binaryen.none);
+    }
+
+    _compileSliceAssignment(sliceNode, valueNode) {
+        const m = this.module;
+        const valExpr = this._compileExpression(valueNode);
+        if (!valExpr) return m.nop();
+
+        const valType = this._inferType(valueNode);
+        const isListRhs = Boolean(valType && typeof valType === 'string' && valType.startsWith('[') && valType.endsWith(']'));
+        const uid = this._tempCounter++;
+        const rhsIdx = this._addLocal(`$sl_rhs_${uid}`, binaryen.i32);
+
+        if (isListRhs) {
+            const rhsLenIdx = this._addLocal(`$sl_rhslen_${uid}`, binaryen.i32);
+            const pre = [
+                m.local.set(rhsIdx, valExpr),
+                m.local.set(rhsLenIdx, m.call('horizon_collections.list_len', [m.local.get(rhsIdx, binaryen.i32)], binaryen.i32)),
+            ];
+            return this._compileSliceForEach(sliceNode, (arrIdx, iIdx, kIdx) => {
+                return m.if(
+                    m.i32.lt_s(m.local.get(kIdx, binaryen.i32), m.local.get(rhsLenIdx, binaryen.i32)),
+                    m.call('horizon_collections.list_set', [
+                        m.local.get(arrIdx, binaryen.i32),
+                        m.local.get(iIdx, binaryen.i32),
+                        m.call('horizon_collections.list_get', [
+                            m.local.get(rhsIdx, binaryen.i32),
+                            m.local.get(kIdx, binaryen.i32),
+                        ], binaryen.i32)
+                    ], binaryen.none)
+                );
+            }, null, pre);
+        }
+
+        const packedVal = this._packListValue(valExpr);
+        const pre = [m.local.set(rhsIdx, packedVal)];
+        return this._compileSliceForEach(sliceNode, (arrIdx, iIdx) => {
+            return m.call('horizon_collections.list_set', [
+                m.local.get(arrIdx, binaryen.i32),
+                m.local.get(iIdx, binaryen.i32),
+                m.local.get(rhsIdx, binaryen.i32),
+            ], binaryen.none);
+        }, null, pre);
+    }
+
+    _resolveSliceElemType(sliceNode, hintType = null) {
+        if (hintType) return hintType;
+        const listType = this._inferType(sliceNode.object);
+        if (listType && listType.startsWith('[') && listType.endsWith(']')) {
+            return listType.slice(1, -1).trim();
+        }
+        return null;
+    }
+
+    _compileSlicePropertyAssign(memberNode, valueNode) {
+        const m = this.module;
+        const sliceNode = memberNode.object;
+        const elemType = this._resolveSliceElemType(sliceNode, memberNode._sliceElemType || memberNode._sliceMemberInfo?.elemType);
+        const layout = elemType ? this.memory.getUnitLayout(elemType) : null;
+        const field = layout ? layout.fields[memberNode.member] : null;
+        if (!field) return m.nop();
+
+        const rawVal = this._compileExpression(valueNode);
+        if (!rawVal) return m.nop();
+        const fieldBinType = this._horizonTypeToBinaryen(field.wasmType);
+        const castVal = this._autoCast(rawVal, fieldBinType);
+
+        const uid = this._tempCounter++;
+        const valIdx = this._addLocal(`$sl_pval_${uid}`, fieldBinType);
+        const elIdx = this._addLocal(`$sl_el_${uid}`, binaryen.i32);
+        const pre = [m.local.set(valIdx, castVal)];
+
+        return this._compileSliceForEach(sliceNode, (arrIdx, iIdx) => {
+            const getEl = m.local.set(elIdx, m.call('horizon_collections.list_get', [
+                m.local.get(arrIdx, binaryen.i32),
+                m.local.get(iIdx, binaryen.i32),
+            ], binaryen.i32));
+            const storeStmt = this._storeField(field.offset, 4, m.local.get(elIdx, binaryen.i32), m.local.get(valIdx, fieldBinType));
+            return m.block(null, [
+                getEl,
+                m.if(m.i32.ne(m.local.get(elIdx, binaryen.i32), m.i32.const(0)), storeStmt)
+            ]);
+        }, null, pre);
+    }
+
+    _compileSlicePropertyRead(memberNode) {
+        const m = this.module;
+        const sliceNode = memberNode.object;
+        const elemType = this._resolveSliceElemType(sliceNode, memberNode._sliceElemType || memberNode._sliceMemberInfo?.elemType);
+        const layout = elemType ? this.memory.getUnitLayout(elemType) : null;
+        const field = layout ? layout.fields[memberNode.member] : null;
+        if (!field) return m.call('horizon_collections.list_create', [m.i32.const(0)], binaryen.i32);
+
+        const uid = this._tempCounter++;
+        const resIdx = this._addLocal(`$sl_res_${uid}`, binaryen.i32);
+        const elIdx = this._addLocal(`$sl_el_${uid}`, binaryen.i32);
+        const pre = [m.local.set(resIdx, m.call('horizon_collections.list_create', [m.i32.const(0)], binaryen.i32))];
+
+        return this._compileSliceForEach(sliceNode, (arrIdx, iIdx) => {
+            const getEl = m.local.set(elIdx, m.call('horizon_collections.list_get', [
+                m.local.get(arrIdx, binaryen.i32),
+                m.local.get(iIdx, binaryen.i32),
+            ], binaryen.i32));
+            const loaded = this._loadField(field.offset, 4, m.local.get(elIdx, binaryen.i32), this._horizonTypeToBinaryen(field.wasmType));
+            const packed = this._packListValue(loaded);
+            return m.block(null, [
+                getEl,
+                m.if(
+                    m.i32.ne(m.local.get(elIdx, binaryen.i32), m.i32.const(0)),
+                    m.call('horizon_collections.list_append', [m.local.get(resIdx, binaryen.i32), packed], binaryen.none)
+                )
+            ]);
+        }, () => m.local.get(resIdx, binaryen.i32), pre);
+    }
+
+    _compileSliceMethodCall(callNode) {
+        const m = this.module;
+        const sliceNode = callNode.callee.object;
+        const methodName = callNode.callee.member;
+        const elemType = this._resolveSliceElemType(sliceNode, callNode._sliceElemType || callNode.callee._sliceElemType);
+        if (!elemType || (!this.unitNames.has(elemType) && !this.structNames.has(elemType))) {
+            return m.nop();
+        }
+
+        const resolvedMethod = this._resolveUnitMethod(elemType, methodName);
+        const methodNode = this._getUnitMethodNode(elemType, methodName);
+        const retBinType = this._getUnitMethodReturnType(elemType, methodName);
+        const isNonVoid = retBinType !== binaryen.none && callNode._sliceReturnType !== 'void';
+
+        const uid = this._tempCounter++;
+        const elIdx = this._addLocal(`$sl_el_${uid}`, binaryen.i32);
+        const pre = [];
+
+        const rawArgs = callNode.args || [];
+        const params = methodNode ? (methodNode.parameters || []) : [];
+        const argLocals = [];
+        const totalArgs = Math.max(rawArgs.length, params.length);
+        for (let i = 0; i < totalArgs; i++) {
+            const pType = params[i] ? this._horizonTypeToBinaryen(params[i].varType || params[i].type) : binaryen.i32;
+            let aExpr;
+            if (i < rawArgs.length) {
+                aExpr = this._compileExpression(rawArgs[i].value || rawArgs[i]);
+            } else if (params[i]?.defaultValue) {
+                aExpr = this._compileExpression(params[i].defaultValue);
+            } else {
+                continue;
+            }
+            if (!aExpr) continue;
+            const castArg = this._autoCast(aExpr, pType);
+            const aIdx = this._addLocal(`$sl_arg_${uid}_${i}`, pType);
+            pre.push(m.local.set(aIdx, castArg));
+            argLocals.push({ idx: aIdx, type: pType });
+        }
+
+        let resIdx = null;
+        if (isNonVoid) {
+            resIdx = this._addLocal(`$sl_res_${uid}`, binaryen.i32);
+            pre.push(m.local.set(resIdx, m.call('horizon_collections.list_create', [m.i32.const(0)], binaryen.i32)));
+        }
+
+        return this._compileSliceForEach(sliceNode, (arrIdx, iIdx) => {
+            const getEl = m.local.set(elIdx, m.call('horizon_collections.list_get', [
+                m.local.get(arrIdx, binaryen.i32),
+                m.local.get(iIdx, binaryen.i32),
+            ], binaryen.i32));
+            const callArgs = [m.local.get(elIdx, binaryen.i32), ...argLocals.map(a => m.local.get(a.idx, a.type))];
+            const invoke = m.call(resolvedMethod, callArgs, retBinType);
+            const onValidEl = isNonVoid
+                ? m.call('horizon_collections.list_append', [m.local.get(resIdx, binaryen.i32), this._packListValue(invoke)], binaryen.none)
+                : invoke;
+            return m.block(null, [
+                getEl,
+                m.if(m.i32.ne(m.local.get(elIdx, binaryen.i32), m.i32.const(0)), onValidEl)
+            ]);
+        }, isNonVoid ? () => m.local.get(resIdx, binaryen.i32) : null, pre);
     }
 
     // ─── Expression Compilation ──────────────────────────────────
@@ -2016,6 +2304,11 @@ export class WasmEmitter {
     // ─── Member Access ───────────────────────────────────────────
 
     _compileMemberAccess(node) {
+        // Slice broadcast property read: xs = points[:].x -> returns [T]
+        if (node._sliceBroadcast && !node._sliceMemberInfo?.isMethod && node.object?.type === 'SliceExpression') {
+            return this._compileSlicePropertyRead(node);
+        }
+
         // Namespace-style access like IO.Console.Log is handled under FunctionCall
         const chain = this._flattenMemberAccess(node);
 
@@ -2522,6 +2815,16 @@ export class WasmEmitter {
         if (expr.type === 'SliceExpression') {
             return this._inferType(expr.object);
         }
+        if (expr._sliceBroadcast) {
+            if (expr.type === 'FunctionCall') {
+                const rt = expr._sliceReturnType || 'void';
+                return rt === 'void' ? 'void' : `[${rt}]`;
+            }
+            if (expr.type === 'MemberAccess' && !expr._sliceMemberInfo?.isMethod) {
+                const pt = expr._sliceMemberInfo?.returnType || expr._sliceReturnType || 'int32';
+                return `[${pt}]`;
+            }
+        }
         if (expr.type === 'ListAllocExpression') {
             return `[${expr.elementType}]`;
         }
@@ -2565,6 +2868,11 @@ export class WasmEmitter {
     // ─── Function Calls ──────────────────────────────────────────
 
     _compileFunctionCall(node) {
+        // Slice broadcast method call: units[:].damage(10) or hps = units[:].getHp()
+        if (node._sliceBroadcast && node.callee?.type === 'MemberAccess' && node.callee.object?.type === 'SliceExpression') {
+            return this._compileSliceMethodCall(node);
+        }
+
         // Resolve method call on a Unit instance: u.foo(1, 2)
         if (node.callee.type === 'MemberAccess') {
             let objType = this._inferType(node.callee.object);
