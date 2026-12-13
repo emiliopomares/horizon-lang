@@ -288,9 +288,9 @@ pedal -&gt; ramp -&gt; filter -&gt; actuator
             <div class="feature-grid reveal">
                 <div class="feature-copy">
                     <div class="section-kicker" data-i18n="f4.kicker">Distribuido de serie</div>
-                    <h2 data-i18n="f4.title">RPC como primitiva del lenguaje, al estilo ROS pero sin ceremonia</h2>
+                    <h2 data-i18n="f4.title">RPC como primitiva del lenguaje: nodos distribuidos con menos ceremonia</h2>
                     <p data-i18n-html="f4.p1">
-                        En robótica o arquitecturas de nodos distribuidos (como ROS), repartir sensores, planificación y control entre varios procesos o máquinas implica mantener archivos de interfaz externos, generadores de código y capas de serialización.
+                        En robótica y arquitecturas de nodos distribuidos (familiares para cualquiera que haya trabajado con ROS), repartir percepción, planificación y control entre procesos o máquinas suele requerir archivos de interfaz externos, generadores de código y capas de serialización.
                     </p>
                     <p data-i18n-html="f4.p2">
                         En Horizon, exponer un método por red es añadir un <code>+</code> delante de su firma. Otro nodo puede localizar el servicio e invocarlo de forma asíncrona con <code>.=</code> igual que una llamada local, manteniendo el tipado estático de extremo a extremo.
@@ -304,7 +304,7 @@ pedal -&gt; ramp -&gt; filter -&gt; actuator
 
                 <div class="code-frame">
                     <div class="code-header">
-                        <span>ros_style_rpc.hz</span>
+                        <span>distributed_rpc.hz</span>
                         <div class="code-header-right">
                             <span data-i18n="f4.tag">RPC nativo (+)</span>
                             <a href="/playground.html" class="code-link" data-i18n="f4.tryLink">Probar →</a>
