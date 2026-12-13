@@ -2131,8 +2131,8 @@ export class WasmRunner {
                 const floatToI32Bits = (f) => { bitF32[0] = f; return bitI32[0]; };
                 const i32BitsToFloat = (b) => { bitI32[0] = b; return bitF32[0]; };
 
-                // Continuous PLL-tracked Ring Buffer for gapless, click-free Web Audio streaming
-                const RING_SIZE = 16384;
+                // Continuous Quartz-Locked Ring Buffer for gapless, click-free Web Audio streaming (Safari/macOS safe)
+                const RING_SIZE = 32768;
                 const RING_MASK = RING_SIZE - 1;
                 const ringBuf = new Float32Array(RING_SIZE);
                 let writePos = 0;
@@ -2145,7 +2145,8 @@ export class WasmRunner {
                     const ac = ensureAudio();
                     if (!ac) return null;
                     if (!scriptNode) {
-                        scriptNode = ac.createScriptProcessor(1024, 0, 1);
+                        // 2048 samples (~42ms @ 48kHz) avoids WebKit/Safari main-thread ScriptProcessor glitches
+                        scriptNode = ac.createScriptProcessor(2048, 0, 1);
                         scriptNode.onaudioprocess = (ev) => {
                             const out = ev.outputBuffer.getChannelData(0);
                             const n = out.length;
@@ -2154,9 +2155,9 @@ export class WasmRunner {
                                 return;
                             }
                             let avail = writePos - readPos;
-                            // Wait until ~40ms of audio is buffered before starting playback
+                            // Pre-buffer ~95ms (4200 samples @ 44.1kHz) to absorb macOS Safari timer coalescing
                             if (!primed) {
-                                if (avail < 1800) {
+                                if (avail < 4200) {
                                     out.fill(0);
                                     return;
                                 }
@@ -2165,6 +2166,7 @@ export class WasmRunner {
                             // Quartz-locked constant playback rate (zero wow & flutter!)
                             const step = 44100.0 / ac.sampleRate;
 
+                            let underrun = false;
                             for (let i = 0; i < n; i++) {
                                 if (writePos - readPos >= 2) {
                                     const idx = Math.floor(readPos);
@@ -2176,10 +2178,14 @@ export class WasmRunner {
                                     lastSample = s;
                                     readPos += step;
                                 } else {
-                                    // Smooth fade to silence on underrun (never loops stale audio!)
+                                    // Smooth fade to silence on underrun and re-prime cleanly (no edge-stutter!)
                                     lastSample *= 0.94;
                                     out[i] = lastSample;
+                                    underrun = true;
                                 }
+                            }
+                            if (underrun) {
+                                primed = false;
                             }
                         };
                         scriptNode.connect(ac.destination);
@@ -2532,13 +2538,14 @@ export class WasmRunner {
             return;
         }
 
-        // Drift-compensated exact 60Hz scheduler tick (prevents workTime + 16ms = 43Hz audio underruns!)
-        if (!this._nextTickAt || now - this._nextTickAt > 100) {
-            this._nextTickAt = now + 16.6667;
+        // Drift-compensated exact 60Hz scheduler tick (with Safari timer-coalescing catch-up!)
+        const afterNow = performance.now();
+        if (!this._nextTickAt || afterNow - this._nextTickAt > 120) {
+            this._nextTickAt = afterNow + 16.6667;
         } else {
             this._nextTickAt += 16.6667;
         }
-        const waitMs = Math.max(1, this._nextTickAt - performance.now());
+        const waitMs = Math.max(0, this._nextTickAt - afterNow);
         setTimeout(() => this.tick(), waitMs);
     }
 
