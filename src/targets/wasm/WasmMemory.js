@@ -24,8 +24,8 @@ const STACK_END   = 0x7FFF;
 
 const HEAP_START  = 0x8000;
 
-// Initial memory: 4 pages (256KB)
-const INITIAL_PAGES = 4;
+// Initial memory: 16 pages (1MB)
+const INITIAL_PAGES = 16;
 const MAX_PAGES     = 256;  // 16MB max
 
 export class WasmMemory {

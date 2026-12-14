@@ -296,7 +296,7 @@ class Playground {
     _initCompilerWorker() {
         if (typeof Worker === 'undefined' || this._compilerWorker || this._workerFailed) return;
         try {
-            const worker = new Worker('/compiler-worker.bundle.js?v=2', { type: 'module' });
+            const worker = new Worker('/compiler-worker.bundle.js?v=3', { type: 'module' });
             worker.onmessage = (event) => {
                 const msg = event.data || {};
                 if (msg.type === 'loaded') {
@@ -1028,8 +1028,10 @@ export class WasmRunner {
         const allocStr = (str) => {
             if (!self.memory) return 0;
             const bytes = new TextEncoder().encode(str + '\0');
-            if (self.globalHp + bytes.length >= self.memory.buffer.byteLength - 4096) {
-                self.globalHp = 196608; // Wrap transient string scratch region safely above static data
+            const memLen = self.memory.buffer.byteLength;
+            const scratchBase = Math.max(196608, memLen - 65536);
+            if (self.globalHp < scratchBase || self.globalHp + bytes.length >= memLen - 4096) {
+                self.globalHp = scratchBase; // Wrap transient string scratch region safely at top of linear memory
             }
             const ptr = self.globalHp;
             self.globalHp += bytes.length;

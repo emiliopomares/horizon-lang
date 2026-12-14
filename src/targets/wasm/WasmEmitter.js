@@ -4686,20 +4686,30 @@ export class WasmEmitter {
         }
 
         const contextSize = currentOffset;
+        const allocSize = Math.max(4, (contextSize + 7) & ~7);
         const contextIdx = this._addLocal(`$parallel_ctx_${parallelLoopId}`, binaryen.i32);
+        const ctxGlobalName = `__pfor_ctx_${parallelLoopId}`;
+        this.module.addGlobal(ctxGlobalName, binaryen.i32, true, this.module.i32.const(0));
 
         const instExprs = [];
 
+        // Lazily allocate capture context once per @parallel loop and reuse on every frame (0 heap leak)
         instExprs.push(
-            this.module.local.set(contextIdx, this.module.global.get('__hp', binaryen.i32))
+            this.module.if(
+                this.module.i32.eqz(this.module.global.get(ctxGlobalName, binaryen.i32)),
+                this.module.block(null, [
+                    this.module.global.set(ctxGlobalName, this.module.global.get('__hp', binaryen.i32)),
+                    this.module.global.set('__hp',
+                        this.module.i32.add(
+                            this.module.global.get('__hp', binaryen.i32),
+                            this.module.i32.const(allocSize)
+                        )
+                    )
+                ])
+            )
         );
         instExprs.push(
-            this.module.global.set('__hp',
-                this.module.i32.add(
-                    this.module.global.get('__hp', binaryen.i32),
-                    this.module.i32.const(contextSize > 0 ? contextSize : 4)
-                )
-            )
+            this.module.local.set(contextIdx, this.module.global.get(ctxGlobalName, binaryen.i32))
         );
 
         for (const c of captures) {
