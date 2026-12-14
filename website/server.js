@@ -18,6 +18,18 @@ import { resolvePackageModulePath } from '../src/pkg/manager.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
+
+// Compute a deterministic short build tag from core web/compiler files (changes on every deploy)
+function computeBuildId() {
+    const h = crypto.createHash('sha256');
+    for (const rel of ['src/targets/wasm/WasmEmitter.js', 'website/playground.js', 'website/server.js', 'website/index.html']) {
+        try {
+            h.update(fs.readFileSync(path.join(projectRoot, rel)));
+        } catch (_) {}
+    }
+    return h.digest('hex').slice(0, 4);
+}
+const BUILD_ID = computeBuildId();
 const PORT = process.env.PORT || 8080;
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_COMPILE_BODY_BYTES = 256 * 1024; // 256 KB max source payload
@@ -603,7 +615,7 @@ const server = http.createServer((req, res) => {
             }
             res.writeHead(200, {
                 'Content-Type': 'application/json',
-                'Cache-Control': 'public, max-age=3600',
+                'Cache-Control': 'no-cache',
             });
             res.end(content);
         });
@@ -615,14 +627,15 @@ const server = http.createServer((req, res) => {
             const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
             const raw = String(pkg.version || '0.1.0-alpha');
             const m = raw.match(/^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/);
-            const display = m
+            const base = m
                 ? `v${Number(m[3]) === 0 ? `${m[1]}.${m[2]}` : `${m[1]}.${m[2]}.${m[3]}`}${m[4] ? ` ${m[4]}` : ''}`
                 : `v${raw}`;
+            const display = `${base} · #${BUILD_ID}`;
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
-            res.end(JSON.stringify({ version: raw, display }));
+            res.end(JSON.stringify({ version: raw, build: BUILD_ID, display }));
         } catch (err) {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ version: '0.1.0-alpha', display: 'v0.1 alpha' }));
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+            res.end(JSON.stringify({ version: '0.1.0-alpha', build: BUILD_ID, display: `v0.1 alpha · #${BUILD_ID}` }));
         }
         return;
     }

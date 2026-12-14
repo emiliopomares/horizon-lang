@@ -345,7 +345,7 @@ class Playground {
         const hash = await this._sha256Hex(code);
         if (!hash) return null;
         try {
-            const res = await fetch(`/api/prebuilt/${hash}`);
+            const res = await fetch(`/api/prebuilt/${hash}`, { cache: 'no-store' });
             if (!res.ok) return null;
             const entry = await res.json();
             if (!entry || !entry.wasmHex) return null;
