@@ -1987,6 +1987,16 @@ export class CppEmitter {
                                   Boolean(objCpp && objCpp.endsWith('*'));
                     return isPtr ? `${objExpr}->template ${method}<${rawCpp}>()` : `${objExpr}.template ${method}<${rawCpp}>()`;
                 }
+                if (node.callee?.type === 'MemberAccess' && node.typeArgs && node.typeArgs.length > 0) {
+                    const objExpr = this.visit(node.callee.object);
+                    const objCpp = this.getExpressionType(node.callee.object);
+                    const isPtr = Boolean(objCpp && objCpp.endsWith('*'));
+                    const tArgs = node.typeArgs.map(t => this.mapType(t)).join(', ');
+                    const argsStr = (node.args || []).map(arg => this.visit(arg.value ?? arg)).join(', ');
+                    return isPtr
+                        ? `${objExpr}->${node.callee.member}<${tArgs}>(${argsStr})`
+                        : `${objExpr}.${node.callee.member}<${tArgs}>(${argsStr})`;
+                }
                 if (node.callee?.type === 'MemberAccess' && node.callee._isHzNamespaceAccess) {
                     const argsStr = (node.args || []).map(arg => this.visit(arg.value ?? arg)).join(', ');
                     return `${node.callee.member}(${argsStr})`;

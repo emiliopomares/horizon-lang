@@ -1358,7 +1358,20 @@ class ASTBuilder extends HorizonParserVisitor {
         else if (ctx.LTE()) operator = '<=';
         else if (ctx.GT()) operator = '>';
         else operator = '>=';
-        return AST.BinaryExpression(operator, this.visit(ctx.expression(0)), this.visit(ctx.expression(1)));
+        const left = this.visit(ctx.expression(0));
+        const right = this.visit(ctx.expression(1));
+        // Disambiguate `callee<TypeName>(arg)` parsed as `(callee < TypeName) > (arg)` when single arg is parenthesized
+        if (operator === '>' &&
+            left && left.type === 'BinaryExpression' && left.operator === '<' &&
+            left.right && left.right.type === 'Identifier' &&
+            /^[A-Z]/.test(left.right.name) &&
+            (left.left?.type === 'MemberAccess' || left.left?.type === 'Identifier') &&
+            ctx.expression(1).getText().startsWith('(') && ctx.expression(1).getText().endsWith(')')) {
+            const call = AST.FunctionCall(left.left, [{ name: null, value: right }]);
+            call.typeArgs = [left.right.name];
+            return this._attachLoc(call, ctx);
+        }
+        return AST.BinaryExpression(operator, left, right);
     }
 
     visitEqualityExpr(ctx) {

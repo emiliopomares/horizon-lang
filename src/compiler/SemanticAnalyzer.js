@@ -992,6 +992,12 @@ class SemanticAnalyzer {
                 node.typeArgs && node.typeArgs.length === 1) {
                 return `[${node.typeArgs[0]}]`;
             }
+            if (node.callee?.type === 'MemberAccess' && node.typeArgs && node.typeArgs.length === 1) {
+                const rawRet = this.resolveType(node.callee, ctx);
+                if (rawRet === 'T' || rawRet === '<T>') {
+                    return node.typeArgs[0];
+                }
+            }
             const calleeStr = this.getCalleeString(node.callee);
             if (calleeStr === 'IO.ReadKey' || calleeStr === 'IO.readKey') return 'Future<char>';
             if (calleeStr === 'Async.delay') return 'Future<void>';
