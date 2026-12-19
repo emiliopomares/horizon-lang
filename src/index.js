@@ -113,6 +113,17 @@ function main() {
             buildWasm(args[1], wasmOutput, metaOverrides);
             break;
 
+        case 'emit-cpp': {
+            if (!args[1]) {
+                console.error('Error: No input file specified.');
+                process.exit(1);
+            }
+            const outIdx = args.indexOf('-o');
+            const outFile = outIdx !== -1 ? args[outIdx + 1] : null;
+            emitCppOnly(args[1], outFile, metaOverrides);
+            break;
+        }
+
         case 'build-hzp': {
             const hzpOpts = parseBuildHzpArgs(args.slice(1));
             if (!hzpOpts.filePath) {
@@ -467,6 +478,29 @@ function buildFile(filePath, outputPath, metaOverrides = {}) {
         console.error(`[hzc] C++ compilation failed!`);
         process.exit(1);
     }
+}
+
+function emitCppOnly(filePath, outputPath, metaOverrides = {}) {
+    const ast = loadAst(filePath);
+
+    const analyzer = new SemanticAnalyzer();
+    try {
+        analyzer.analyze(ast, fileToSource);
+    } catch (e) {
+        if (e.prettyPrint) console.error(e.prettyPrint());
+        else console.error('Semantic Error:', e.message);
+        process.exit(1);
+    }
+
+    const emitter = new CppEmitter(metaOverrides, { isPlugin: true });
+    const cppCode = emitter.emit(ast);
+    const outPath = outputPath || path.join('build', `${path.basename(filePath, path.extname(filePath))}.cpp`);
+    fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+    fs.writeFileSync(outPath, cppCode);
+    const units = ast.statements
+        .filter(s => s.type === 'UnitDeclaration')
+        .map(s => s.name);
+    console.log(`[hzc] Emitted C++ -> ${outPath} (units: ${units.join(', ')})`);
 }
 
 function getPlatformCompileFlags(cppCode = '') {
