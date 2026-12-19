@@ -1,0 +1,164 @@
+// Horizon.Math.Easing — Configurable reactive easing & signal-shaping units (inlet -> outlet)
+// Compatible with dataflow piping (`->`) and imperative `.eval(t)` / `.step(dt)` calls.
+from Horizon.Math import pow
+
+unit LinearRamp {
+    input: inlet float32
+    output: outlet float32
+    target: float32 = 0.0
+    value: float32 = 0.0
+    speed: float32 = 1.4
+
+    constructor(speed: float32 = 1.4) {
+        this.speed = speed
+        this.input.onUpdate = (v: float32) {
+            this.target = v
+        }
+    }
+
+    step(dt: float32): float32 {
+        if (this.value < this.target) {
+            this.value = this.value + this.speed * dt
+            if (this.value > this.target) { this.value = this.target }
+            this.output = this.value
+        } else if (this.value > this.target) {
+            this.value = this.value - this.speed * dt
+            if (this.value < this.target) { this.value = this.target }
+            this.output = this.value
+        }
+        return this.value
+    }
+
+    reset(v: float32 = 0.0) {
+        this.value = v
+        this.target = v
+        this.output = v
+    }
+}
+
+unit SmoothDamp {
+    input: inlet float32
+    output: outlet float32
+    target: float32 = 0.0
+    value: float32 = 0.0
+    speed: float32 = 8.0
+
+    constructor(speed: float32 = 8.0) {
+        this.speed = speed
+        this.input.onUpdate = (v: float32) {
+            this.target = v
+        }
+    }
+
+    step(dt: float32): float32 {
+        alpha: float32 = this.speed * dt
+        if (alpha > 1.0) { alpha = 1.0 }
+        if (alpha < 0.0) { alpha = 0.0 }
+        nextVal: float32 = this.value + (this.target - this.value) * alpha
+        if (nextVal != this.value) {
+            this.value = nextVal
+            this.output = this.value
+        }
+        return this.value
+    }
+
+    reset(v: float32 = 0.0) {
+        this.value = v
+        this.target = v
+        this.output = v
+    }
+}
+
+unit EaseIn {
+    input: inlet float32
+    output: outlet float32
+    power: float32 = 3.0
+    val: float32 = 0.0
+
+    constructor(power: float32 = 3.0) {
+        this.power = power
+        this.input.onUpdate = (t: float32) {
+            this.val = this.eval(t)
+            this.output = this.val
+        }
+    }
+
+    eval(t: float32): float32 {
+        if (t <= 0.0) { return 0.0 }
+        if (t >= 1.0) { return 1.0 }
+        return pow(t, this.power)
+    }
+}
+
+unit EaseOut {
+    input: inlet float32
+    output: outlet float32
+    power: float32 = 3.0
+    val: float32 = 0.0
+
+    constructor(power: float32 = 3.0) {
+        this.power = power
+        this.input.onUpdate = (t: float32) {
+            this.val = this.eval(t)
+            this.output = this.val
+        }
+    }
+
+    eval(t: float32): float32 {
+        if (t <= 0.0) { return 0.0 }
+        if (t >= 1.0) { return 1.0 }
+        return 1.0 - pow(1.0 - t, this.power)
+    }
+}
+
+unit EaseInOut {
+    input: inlet float32
+    output: outlet float32
+    power: float32 = 3.0
+    val: float32 = 0.0
+
+    constructor(power: float32 = 3.0) {
+        this.power = power
+        this.input.onUpdate = (t: float32) {
+            this.val = this.eval(t)
+            this.output = this.val
+        }
+    }
+
+    eval(t: float32): float32 {
+        if (t <= 0.0) { return 0.0 }
+        if (t >= 1.0) { return 1.0 }
+        if (t < 0.5) {
+            return 0.5 * pow(2.0 * t, this.power)
+        }
+        return 1.0 - 0.5 * pow(2.0 * (1.0 - t), this.power)
+    }
+}
+
+unit EaseBack {
+    input: inlet float32
+    output: outlet float32
+    overshoot: float32 = 1.70158
+    val: float32 = 0.0
+
+    constructor(overshoot: float32 = 1.70158) {
+        this.overshoot = overshoot
+        this.input.onUpdate = (t: float32) {
+            this.val = this.eval(t)
+            this.output = this.val
+        }
+    }
+
+    eval(t: float32): float32 {
+        if (t <= 0.001) { return 0.0 }
+        if (t >= 0.999) { return 1.0 }
+        c1: float32 = this.overshoot
+        c3: float32 = c1 + 1.0
+        if (t < 0.5) {
+            p: float32 = 2.0 * t
+            return 0.5 * (p * p * ((c3 * p) - c1))
+        }
+        p: float32 = 2.0 * (t - 1.0)
+        return 0.5 * (p * p * ((c3 * p) + c1) + 2.0)
+    }
+}

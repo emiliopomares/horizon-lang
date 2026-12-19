@@ -1,0 +1,114 @@
+// Horizon.System.Signal — Composable edge detection, one-shot latching & debouncing
+// Usable imperatively (.test()/.reset()), inline in conditions (RisingEdge(btn), DoOnce(cond)),
+// and reactively via dataflow piping (src -> edge -> dst).
+
+unit RisingEdge {
+    input: inlet bool
+    output: outlet bool
+    prev: bool = false
+
+    constructor() {
+        this.input.onUpdate = (current: bool) {
+            if (this.test(current)) {
+                this.output = true
+            }
+        }
+    }
+
+    test(current: bool): bool {
+        fired: bool = current && !this.prev
+        this.prev = current
+        return fired
+    }
+
+    reset() {
+        this.prev = false
+    }
+}
+
+unit FallingEdge {
+    input: inlet bool
+    output: outlet bool
+    prev: bool = false
+
+    constructor() {
+        this.input.onUpdate = (current: bool) {
+            if (this.test(current)) {
+                this.output = true
+            }
+        }
+    }
+
+    test(current: bool): bool {
+        fired: bool = !current && this.prev
+        this.prev = current
+        return fired
+    }
+
+    reset() {
+        this.prev = false
+    }
+}
+
+unit DoOnce {
+    input: inlet bool
+    output: outlet bool
+    fired: bool = false
+
+    constructor() {
+        this.input.onUpdate = (condition: bool) {
+            if (this.test(condition)) {
+                this.output = true
+            }
+        }
+    }
+
+    test(condition: bool = true): bool {
+        if (condition && !this.fired) {
+            this.fired = true
+            return true
+        }
+        return false
+    }
+
+    reset() {
+        this.fired = false
+    }
+}
+
+unit Debounce {
+    input: inlet bool
+    output: outlet bool
+    seconds: float32 = 0.05
+    cooldown: float32 = 0.0
+    stable: bool = false
+
+    constructor(seconds: float32 = 0.05) {
+        this.seconds = seconds
+        this.input.onUpdate = (current: bool) {
+            if (current != this.stable) {
+                this.stable = current
+                this.output = current
+            }
+        }
+    }
+
+    test(current: bool, dt: float32): bool {
+        if (this.cooldown > 0.0) {
+            this.cooldown = this.cooldown - dt
+            if (this.cooldown < 0.0) {
+                this.cooldown = 0.0
+            }
+        }
+        if (current != this.stable && this.cooldown <= 0.0) {
+            this.stable = current
+            this.cooldown = this.seconds
+        }
+        return this.stable
+    }
+
+    reset() {
+        this.cooldown = 0.0
+        this.stable = false
+    }
+}

@@ -10,6 +10,7 @@ from Horizon.System.IO import Console
 from Horizon.System import Async
 from Horizon.System.Devices.Gamepad import Gamepad
 from Horizon.Input.Mapper import InputMapper
+from Horizon.Math.Easing import LinearRamp, EaseIn, EaseOut, EaseBack
 
 // ── 1. Binary Button Source (0.0 or 1.0) ────────────────────────────────────
 unit BinaryButton {
@@ -26,91 +27,7 @@ unit BinaryButton {
     }
 }
 
-// ── 2. Configurable Linear Ramp (0.0 <-> 1.0) ───────────────────────────────
-unit LinearRamp {
-    input: inlet float32
-    output: outlet float32
-    target: float32 = 0.0
-    value: float32 = 0.0
-    speed: float32 = 1.4   // units per second (adjustable!)
-
-    constructor() {
-        this.input.onUpdate = (v: float32) {
-            this.target = v
-        }
-    }
-
-    step(dt: float32) {
-        if (this.value < this.target) {
-            this.value = this.value + this.speed * dt
-            if (this.value > this.target) { this.value = this.target }
-            this.output = this.value
-        } else if (this.value > this.target) {
-            this.value = this.value - this.speed * dt
-            if (this.value < this.target) { this.value = this.target }
-            this.output = this.value
-        }
-    }
-}
-
-// ── 3. Easing Shaper Nodes (pure reactive inlet -> outlet transforms!) ──────
-unit EaseInNode {
-    input: inlet float32
-    output: outlet float32
-    val: float32 = 0.0
-
-    constructor() {
-        this.input.onUpdate = (t: float32) {
-            // Cubic ease-in: t^3
-            this.val = t * t * t
-            this.output = this.val
-        }
-    }
-}
-
-unit EaseOutNode {
-    input: inlet float32
-    output: outlet float32
-    val: float32 = 0.0
-
-    constructor() {
-        this.input.onUpdate = (t: float32) {
-            // Cubic ease-out: 1 - (1 - t)^3
-            u: float32 = 1.0 - t
-            this.val = 1.0 - (u * u * u)
-            this.output = this.val
-        }
-    }
-}
-
-unit EaseBounceNode {
-    input: inlet float32
-    output: outlet float32
-    val: float32 = 0.0
-
-    constructor() {
-        this.input.onUpdate = (t: float32) {
-            // Exaggerated Elastic Back-InOut overshoot: deep dip below 0 and big pop past 1!
-            c1: float32 = 6.8
-            c3: float32 = c1 + 1.0
-            u: float32 = t - 1.0
-            if (t <= 0.001) {
-                this.val = 0.0
-            } else if (t >= 0.999) {
-                this.val = 1.0
-            } else if (t < 0.5) {
-                p: float32 = 2.0 * t
-                this.val = 0.5 * (p * p * ((c3 * p) - c1))
-            } else {
-                p: float32 = 2.0 * u
-                this.val = 0.5 * (p * p * ((c3 * p) + c1) + 2.0)
-            }
-            this.output = this.val
-        }
-    }
-}
-
-// ── 4. Reactive Scaled Sprite Sink (maps 0..1 signal to [minScale, maxScale]) ──
+// ── 2. Reactive Scaled Sprite Sink (maps 0..1 signal to [minScale, maxScale]) ──
 unit ReactiveSprite {
     inherit canvas: FrameBufferCanvas
 
@@ -156,10 +73,10 @@ unit EasingPipingDemo {
     lblRow5: Label  = new Label("5. BOUNCE / OVERSHOOT (<0 / >1)")
 
     btn: BinaryButton = new BinaryButton()
-    ramp: LinearRamp = new LinearRamp()
-    easeIn: EaseInNode = new EaseInNode()
-    easeOut: EaseOutNode = new EaseOutNode()
-    easeBounce: EaseBounceNode = new EaseBounceNode()
+    ramp: LinearRamp = new LinearRamp(1.4)
+    easeIn: EaseIn = new EaseIn(3.0)
+    easeOut: EaseOut = new EaseOut(3.0)
+    easeBounce: EaseBack = new EaseBack(6.8)
 
     spDirect: ReactiveSprite
     spLinear: ReactiveSprite

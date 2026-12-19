@@ -39,7 +39,123 @@ class ASTBuilder extends HorizonParserVisitor {
         const metadata = ctx.metaBlock() ? this.visit(ctx.metaBlock()) : null;
         const rawStmts = ctx.statement() ? ctx.statement().map(stmt => this.visit(stmt)).filter(Boolean) : [];
         const { body, catchClauses } = this._foldCatchClauses(rawStmts, true);
+        this._desugarInlineSignals(body);
         return AST.Program(body, metadata, catchClauses);
+    }
+
+    _desugarInlineSignals(stmts) {
+        const SIGNAL_UNITS = new Set(['RisingEdge', 'FallingEdge', 'DoOnce', 'Debounce']);
+        let sigCounter = 0;
+
+        const transformNode = (node, ownerBody, useThis, stateResets) => {
+            if (!node || typeof node !== 'object') return node;
+            if (Array.isArray(node)) {
+                for (let i = 0; i < node.length; i++) {
+                    node[i] = transformNode(node[i], ownerBody, useThis, stateResets);
+                }
+                return node;
+            }
+
+            if (node.type === 'UnitDeclaration' || node.type === 'ClassDeclaration') {
+                const injectedFields = [];
+                if (Array.isArray(node.body)) {
+                    for (let i = 0; i < node.body.length; i++) {
+                        node.body[i] = transformNode(node.body[i], injectedFields, true, null);
+                    }
+                    if (injectedFields.length > 0) {
+                        node.body.unshift(...injectedFields);
+                    }
+                }
+                return node;
+            }
+
+            if (node.type === 'StateDeclaration') {
+                const localResets = [];
+                if (Array.isArray(node.body)) {
+                    for (let i = 0; i < node.body.length; i++) {
+                        node.body[i] = transformNode(node.body[i], ownerBody, useThis, localResets);
+                    }
+                    if (localResets.length > 0) {
+                        node.body.unshift(...localResets);
+                    }
+                }
+                return node;
+            }
+
+            // Explicit declaration: `onSkip: RisingEdge = RisingEdge()` -> `new RisingEdge()`
+            if (node.type === 'VariableDeclaration' && SIGNAL_UNITS.has(node.varType) &&
+                node.value && node.value.type === 'FunctionCall' &&
+                node.value.callee?.type === 'Identifier' && node.value.callee.name === node.varType) {
+                node.value = AST.NewExpression(node.varType, node.value.args || []);
+                return node;
+            }
+
+            // Inline call-site signal: `RisingEdge(btn)`, `FallingEdge(btn)`, `DoOnce(cond)`, `DoOnce()`, `Debounce(btn, dt, sec?)`
+            if (node.type === 'FunctionCall' && node.callee?.type === 'Identifier' && SIGNAL_UNITS.has(node.callee.name)) {
+                const sigType = node.callee.name;
+                const rawArgs = (node.args || []).map(a => transformNode(a, ownerBody, useThis, stateResets));
+                const fieldName = `__sig_${++sigCounter}`;
+
+                let ctorArgs = [];
+                let testArgs = rawArgs;
+                if (sigType === 'DoOnce' && rawArgs.length === 0) {
+                    testArgs = [AST.BooleanLiteral(true)];
+                } else if (sigType === 'Debounce' && rawArgs.length >= 3) {
+                    ctorArgs = [rawArgs[2]];
+                    testArgs = [rawArgs[0], rawArgs[1]];
+                }
+
+                const fieldDecl = AST.VariableDeclaration(
+                    fieldName,
+                    sigType,
+                    AST.NewExpression(sigType, ctorArgs),
+                    true,
+                    false,
+                    'private'
+                );
+                if (ownerBody) ownerBody.push(fieldDecl);
+
+                const targetObj = useThis
+                    ? AST.MemberAccess(AST.Identifier('this'), fieldName)
+                    : AST.Identifier(fieldName);
+
+                if (stateResets) {
+                    stateResets.push(
+                        AST.ExpressionStatement(
+                            AST.FunctionCall(AST.MemberAccess(targetObj, 'reset'), [])
+                        )
+                    );
+                }
+
+                const replacement = AST.FunctionCall(AST.MemberAccess(targetObj, 'test'), testArgs);
+                replacement.line = node.line;
+                replacement.column = node.column;
+                return replacement;
+            }
+
+            // Recurse into child AST properties
+            for (const key of Object.keys(node)) {
+                if (key === 'type' || key === 'line' || key === 'column' || key === 'name' || key === 'varType' || key === 'operator') continue;
+                const val = node[key];
+                if (val && typeof val === 'object') {
+                    node[key] = transformNode(val, ownerBody, useThis, stateResets);
+                }
+            }
+            return node;
+        };
+
+        const topInjected = [];
+        for (let i = 0; i < stmts.length; i++) {
+            stmts[i] = transformNode(stmts[i], topInjected, false, null);
+        }
+        if (topInjected.length > 0) {
+            // Insert right after any leading ImportDeclaration statements
+            let insertIdx = 0;
+            while (insertIdx < stmts.length && (stmts[insertIdx].type === 'ImportDeclaration' || stmts[insertIdx].type === 'ModuleDeclaration')) {
+                insertIdx++;
+            }
+            stmts.splice(insertIdx, 0, ...topInjected);
+        }
     }
 
     visitMetaBlock(ctx) {

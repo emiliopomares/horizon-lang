@@ -346,7 +346,7 @@ class Playground {
     _initCompilerWorker() {
         if (typeof Worker === 'undefined' || this._compilerWorker || this._workerFailed) return;
         try {
-            const worker = new Worker('/compiler-worker.bundle.js?v=4', { type: 'module' });
+            const worker = new Worker('/compiler-worker.bundle.js?v=5', { type: 'module' });
             worker.onmessage = (event) => {
                 const msg = event.data || {};
                 if (msg.type === 'loaded') {
