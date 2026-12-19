@@ -121,9 +121,7 @@ class ASTBuilder extends HorizonParserVisitor {
 
                 if (stateResets) {
                     stateResets.push(
-                        AST.ExpressionStatement(
-                            AST.FunctionCall(AST.MemberAccess(targetObj, 'reset'), [])
-                        )
+                        AST.FunctionCall(AST.MemberAccess(targetObj, 'reset'), [])
                     );
                 }
 
