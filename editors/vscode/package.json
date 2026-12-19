@@ -1,0 +1,43 @@
+{
+  "name": "horizon-lang",
+  "displayName": "Horizon Language",
+  "description": "Syntax highlighting, language configuration, and snippets for the Horizon (.hz) programming language.",
+  "version": "0.2.0",
+  "publisher": "emiliopomares",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "horizon",
+        "aliases": [
+          "Horizon",
+          "horizon"
+        ],
+        "extensions": [
+          ".hz"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "horizon",
+        "scopeName": "source.horizon",
+        "path": "./syntaxes/horizon.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "horizon",
+        "path": "./snippets/horizon.json"
+      }
+    ]
+  }
+}
