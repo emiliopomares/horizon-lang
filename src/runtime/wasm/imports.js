@@ -36,6 +36,14 @@ export const WASM_IMPORTS = {
         bus_get_instance: { params: ['i32', 'i32', 'i32'], result: ['i32'], desc: 'Get live unitPtr at snapshot index (typePtr, typeLen, idx) -> unitPtr or 0' },
         // Scheduler: terminate all behaviors for a unit
         kill_unit:      { params: ['i32'],     result: null,    desc: 'Terminate all behaviors for a unit (unitPtr)' },
+        // Memory lifecycle: check if unit is alive
+        unit_is_alive:  { params: ['i32'],     result: ['i32'], desc: 'Check if unit instance is alive (unitPtr) -> 0/1' },
+        // Shared<T> reference-counted box lifecycle
+        shared_create:  { params: ['i32'],     result: ['i32'], desc: 'Create refcounted Shared<T> box (val) -> id' },
+        shared_get:     { params: ['i32'],     result: ['i32'], desc: 'Get value from Shared<T> (id) -> val' },
+        shared_refcount:{ params: ['i32'],     result: ['i32'], desc: 'Get refcount of Shared<T> (id) -> count' },
+        shared_free:    { params: ['i32'],     result: null,    desc: 'Release Shared<T> handle (id)' },
+        shared_is_alive:{ params: ['i32'],     result: ['i32'], desc: 'Check if Shared<T> is alive (id) -> 0/1' },
         // Print debug (dev-only)
         debug_i32:      { params: ['i32'],     result: null,    desc: 'Debug print an i32 value' },
         // Grow memory — request more pages
@@ -244,6 +252,9 @@ export const WASM_IMPORTS = {
         list_to_string:              { params: ['i32'],     result: ['i32'], desc: 'List to string ptr (id) -> strPtr' },
         list_slice:                  { params: ['i32', 'i32', 'i32', 'i32'], result: ['i32'], desc: 'Slice a list (id, start, stop, step) -> new_list_id' },
         list_len:                    { params: ['i32'],     result: ['i32'], desc: 'Get list length (id) -> length' },
+        list_free:                   { params: ['i32'],     result: null,    desc: 'Free list storage immediately (id)' },
+        list_is_alive:               { params: ['i32'],     result: ['i32'], desc: 'Check if list is alive (id) -> 0/1' },
+        list_fill:                   { params: ['i32', 'i32'], result: null, desc: 'Fill all elements of list with val (id, val)' },
         dict_create:                 { params: [],          result: ['i32'], desc: 'Create a dict -> handleId' },
         dict_set:                    { params: ['i32', 'i32', 'i32', 'i32'], result: null, desc: 'Set key/val in dict (id, keyPtr, keyLen, val)' },
         dict_get:                    { params: ['i32', 'i32', 'i32'], result: ['i32'], desc: 'Get val from dict (id, keyPtr, keyLen) -> val' },
@@ -251,6 +262,28 @@ export const WASM_IMPORTS = {
         dict_remove:                 { params: ['i32', 'i32', 'i32'], result: null,    desc: 'Remove key from dict (id, keyPtr, keyLen)' },
         dict_to_string:              { params: ['i32'],     result: ['i32'], desc: 'Dict to string ptr (id) -> strPtr' },
         print_str_null_terminated:   { params: ['i32'],     result: null,    desc: 'Print null terminated string' },
+    },
+
+    // ── Contiguous Buffer Module (Buffer<T> / Bytes) ─────────────
+    horizon_buffer: {
+        buf_alloc:       { params: ['i32', 'i32', 'i32', 'i32', 'i32', 'i32'], result: ['i32'], desc: 'Allocate contiguous typed buffer (elemKind, d0, d1, d2, ndims, isGpu) -> handleId' },
+        buf_free:        { params: ['i32'],            result: null,    desc: 'Free contiguous buffer immediately (id)' },
+        buf_is_alive:    { params: ['i32'],            result: ['i32'], desc: 'Check if buffer is alive (id) -> 0/1' },
+        buf_is_gpu:      { params: ['i32'],            result: ['i32'], desc: 'Check if buffer is GPU-resident (id) -> 0/1' },
+        buf_len:         { params: ['i32'],            result: ['i32'], desc: 'Total element count of buffer (id) -> count' },
+        buf_byte_len:    { params: ['i32'],            result: ['i32'], desc: 'Total byte length of buffer (id) -> bytes' },
+        buf_dim:         { params: ['i32', 'i32'],     result: ['i32'], desc: 'Dimension size along axis (id, axis) -> dim' },
+        buf_get_i32:     { params: ['i32', 'i32'],     result: ['i32'], desc: 'Get buffer element as i32 (id, idx) -> val' },
+        buf_set_i32:     { params: ['i32', 'i32', 'i32'], result: null, desc: 'Set buffer element as i32 (id, idx, val)' },
+        buf_get_f32:     { params: ['i32', 'i32'],     result: ['f32'], desc: 'Get buffer element as f32 (id, idx) -> val' },
+        buf_set_f32:     { params: ['i32', 'i32', 'f32'], result: null, desc: 'Set buffer element as f32 (id, idx, val)' },
+        buf_get_f64:     { params: ['i32', 'i32'],     result: ['f64'], desc: 'Get buffer element as f64 (id, idx) -> val' },
+        buf_set_f64:     { params: ['i32', 'i32', 'f64'], result: null, desc: 'Set buffer element as f64 (id, idx, val)' },
+        buf_fill_i32:    { params: ['i32', 'i32'],     result: null,    desc: 'Fill buffer with i32 value (id, val)' },
+        buf_fill_f32:    { params: ['i32', 'f32'],     result: null,    desc: 'Fill buffer with f32 value (id, val)' },
+        buf_fill_f64:    { params: ['i32', 'f64'],     result: null,    desc: 'Fill buffer with f64 value (id, val)' },
+        buf_to_device:   { params: ['i32', 'i32'],     result: ['i32'], desc: 'Transfer buffer to GPU device (srcId, dstIdOr0) -> gpuBufId' },
+        buf_from_device: { params: ['i32', 'i32'],     result: ['i32'], desc: 'Transfer buffer from GPU device (srcId, dstIdOr0) -> cpuBufId' },
     },
 
     // ── Linear Algebra Module ────────────────────────────────────

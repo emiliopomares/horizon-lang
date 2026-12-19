@@ -441,13 +441,21 @@ class ASTBuilder extends HorizonParserVisitor {
         if (ctx.INLET()) varType = `inlet ${varType}`;
         else if (ctx.OUTLET()) varType = `outlet ${varType}`;
 
+        const decorators = (ctx.decorator ? ctx.decorator() : []).map(d => this.visit(d));
+        const isGpu = decorators.some(d => d && d.name === 'gpu');
+
         const isAwait = ctx.AWAIT_ASSIGN() != null;
         let value = this.visit(ctx.expression());
         if (isAwait) value = this._wrapAwaitValue(value);
+        if (isGpu && value && value.type === 'BufferAllocExpression') {
+            value.isGpu = true;
+        }
         const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
         const isInherit = Boolean(ctx.INHERIT());
         const node = AST.VariableDeclaration(name, varType, value, true, false, visibility);
         node.isInherit = isInherit;
+        node.decorators = decorators;
+        node.isGpu = isGpu;
         return node;
     }
 
@@ -456,10 +464,14 @@ class ASTBuilder extends HorizonParserVisitor {
         let type = this.visit(ctx.type());
         if (ctx.INLET()) type = `inlet ${type}`;
         else if (ctx.OUTLET()) type = `outlet ${type}`;
+        const decorators = (ctx.decorator ? ctx.decorator() : []).map(d => this.visit(d));
+        const isGpu = decorators.some(d => d && d.name === 'gpu');
         const visibility = ctx.visibility() ? this.visit(ctx.visibility()) : 'public';
         const isInherit = Boolean(ctx.INHERIT());
         const node = AST.VariableDeclaration(name, type, null, true, false, visibility);
         node.isInherit = isInherit;
+        node.decorators = decorators;
+        node.isGpu = isGpu;
         return node;
     }
 
@@ -837,10 +849,13 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitParameter(ctx) {
+        const decorators = (ctx.decorator ? ctx.decorator() : []).map(d => this.visit(d));
         return {
             name: ctx.IDENT().getText(),
             varType: this.visit(ctx.type()),
-            defaultValue: ctx.expression() ? this.visit(ctx.expression()) : null
+            defaultValue: ctx.expression() ? this.visit(ctx.expression()) : null,
+            decorators,
+            isGpu: decorators.some(d => d && d.name === 'gpu')
         };
     }
 
@@ -976,12 +991,37 @@ class ASTBuilder extends HorizonParserVisitor {
     visitListTypeMethodExpr(ctx) {
         const elemType = this.visit(ctx.type());
         const method = ctx.IDENT().getText();
-        const args = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        const rawArgs = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        const args = rawArgs.map(a => a?.value ?? a);
         if (method === 'alloc') {
-            const sizeArg = args[0] ? (args[0].value ?? args[0]) : AST.IntegerLiteral(0);
-            return AST.ListAllocExpression(elemType, sizeArg);
+            // Determine nesting depth: [int32] -> 1, [[int32]] -> 2, [[[int32]]] -> 3
+            let depth = 1;
+            let cur = elemType;
+            while (typeof cur === 'string' && cur.startsWith('[') && cur.endsWith(']')) {
+                depth++;
+                cur = cur.slice(1, -1);
+            }
+            const dims = args.slice(0, depth);
+            if (dims.length === 0) dims.push(AST.IntegerLiteral(0));
+            const initValue = args.length > depth ? args[depth] : null;
+            return AST.ListAllocExpression(elemType, dims[0], dims, initValue);
         }
-        return AST.NewExpression(`[${elemType}]`, args);
+        return AST.NewExpression(`[${elemType}]`, rawArgs);
+    }
+
+    visitGenericTypeMethodExpr(ctx) {
+        const typeName = ctx.IDENT(0).getText();
+        const typeArgs = ctx.type().map(t => this.visit(t));
+        const method = ctx.IDENT(1).getText();
+        const rawArgs = ctx.argumentList() ? this.visit(ctx.argumentList()) : [];
+        const args = rawArgs.map(a => a?.value ?? a);
+        if (typeName === 'Buffer' && method === 'alloc') {
+            const elemType = typeArgs[0] === 'byte' ? 'uint8' : (typeArgs[0] || 'uint8');
+            const dims = args.length > 0 ? args : [AST.IntegerLiteral(0)];
+            return AST.BufferAllocExpression(elemType, dims, null, false);
+        }
+        const fullType = `${typeName}<${typeArgs.join(', ')}>`;
+        return AST.FunctionCall(AST.MemberAccess(AST.Identifier(fullType), method), rawArgs);
     }
 
     visitMemberAccessExpr(ctx) {
@@ -1005,6 +1045,10 @@ class ASTBuilder extends HorizonParserVisitor {
         const callee = this.visit(ctx.expression());
         const argsCtx = ctx.argumentList();
         const args = argsCtx ? this.visit(argsCtx) : [];
+        if (callee?.type === 'MemberAccess' && callee.object?.type === 'Identifier' && callee.object.name === 'Bytes' && callee.member === 'alloc') {
+            const dims = args.map(a => a?.value ?? a);
+            return AST.BufferAllocExpression('uint8', dims.length > 0 ? dims : [AST.IntegerLiteral(0)], null, false);
+        }
         return AST.FunctionCall(callee, args);
     }
 
@@ -1069,6 +1113,10 @@ class ASTBuilder extends HorizonParserVisitor {
         const argsCtx = ctx.argumentList();
         const args = argsCtx ? this.visit(argsCtx) : [];
         return AST.NewExpression(type, args);
+    }
+
+    visitMoveExpr(ctx) {
+        return AST.MoveExpression(this.visit(ctx.expression()));
     }
 
     visitArgumentList(ctx) {
@@ -1276,6 +1324,8 @@ class ASTBuilder extends HorizonParserVisitor {
             const typeParams = types.map(t => this.visit(t)).join(', ');
             return `${base}<${typeParams}>`;
         }
+        if (base === 'byte') return 'uint8';
+        if (base === 'Bytes') return 'Buffer<uint8>';
         return base;
     }
 

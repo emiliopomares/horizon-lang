@@ -29,8 +29,19 @@ const FUNCTIONAL_LIST_METHODS = new Set(['filter', 'map', 'fold', 'reduce']);
 const LIST_BUILTIN_METHODS = new Set([
     'length', 'size', 'append', 'push', 'pop', 'clear', 'empty',
     'push_back', 'reserve', 'resize', 'clone', 'contains', 'indexOf',
+    'free', 'isAlive',
     ...NUMERIC_LIST_METHODS,
     ...FUNCTIONAL_LIST_METHODS
+]);
+
+const BUFFER_BUILTIN_METHODS = new Set([
+    'length', 'size', 'byteLength', 'dim',
+    'free', 'isAlive', 'isGpu', 'fill',
+    'toDevice', 'fromDevice'
+]);
+
+const SHARED_BUILTIN_METHODS = new Set([
+    'get', 'refCount', 'free', 'isAlive'
 ]);
 
 const STRING_BUILTIN_METHODS = new Map([
@@ -144,6 +155,10 @@ class SemanticAnalyzer {
             }
             if (pt.startsWith('[') && pt.endsWith(']') && at.startsWith('[') && at.endsWith(']')) {
                 unify(pt.slice(1, -1), at.slice(1, -1));
+            } else if (pt.startsWith('Buffer<') && pt.endsWith('>') && at.startsWith('Buffer<') && at.endsWith('>')) {
+                unify(pt.slice(7, -1), at.slice(7, -1));
+            } else if (pt.startsWith('Shared<') && pt.endsWith('>') && at.startsWith('Shared<') && at.endsWith('>')) {
+                unify(pt.slice(7, -1), at.slice(7, -1));
             } else if (pt.startsWith('inlet ') && at.startsWith('inlet ')) {
                 unify(pt.slice(6), at.slice(6));
             } else if (pt.startsWith('outlet ') && at.startsWith('outlet ')) {
@@ -354,8 +369,13 @@ class SemanticAnalyzer {
                 if (memberName === 'getType') {
                     return { exists: true, isMethod: true, returnType: 'string', params: [] };
                 }
+                if (memberName === 'isAlive') {
+                    return { exists: true, isMethod: true, returnType: 'bool', params: [] };
+                }
             } else if (memberName === 'getType') {
                 return { exists: true, isMethod: true, returnType: 'string', params: [] };
+            } else if (memberName === 'isAlive') {
+                return { exists: true, isMethod: true, returnType: 'bool', params: [] };
             }
             return null;
         }
@@ -419,11 +439,14 @@ class SemanticAnalyzer {
         if (!isSliceObj) return null;
 
         const objType = this.resolveType(memberNode.object, ctx);
-        if (!objType || typeof objType !== 'string' || !objType.startsWith('[') || !objType.endsWith(']')) {
-            return null;
+        let elemType = null;
+        if (objType && typeof objType === 'string') {
+            if (objType.startsWith('[') && objType.endsWith(']')) {
+                elemType = objType.slice(1, -1).trim();
+            } else {
+                elemType = this._getBufferElemType(objType);
+            }
         }
-
-        const elemType = objType.slice(1, -1).trim();
         if (!elemType) return null;
 
         const info = this._resolveElementMember(elemType, memberNode.member, ctx);
@@ -435,7 +458,60 @@ class SemanticAnalyzer {
         return { elemType, info };
     }
 
+    _getBufferElemType(typeStr) {
+        if (!typeStr || typeof typeStr !== 'string') return null;
+        const t = typeStr.trim();
+        if (t === 'Bytes') return 'uint8';
+        if (t === 'Buffer') return 'auto';
+        if (t.startsWith('Buffer<') && t.endsWith('>')) {
+            const inner = t.slice(7, -1).trim();
+            return inner === 'byte' ? 'uint8' : inner;
+        }
+        return null;
+    }
+
+    _resolveBufferMethodReturnType(elemType, methodName, callNode) {
+        if (methodName === 'length' || methodName === 'size' || methodName === 'byteLength' || methodName === 'dim') {
+            return 'int32';
+        }
+        if (methodName === 'free' || methodName === 'fill') {
+            return 'void';
+        }
+        if (methodName === 'isAlive' || methodName === 'isGpu') {
+            return 'bool';
+        }
+        if (methodName === 'toDevice' || methodName === 'fromDevice') {
+            const args = callNode?.args || callNode?.arguments || [];
+            return args.length >= 1 ? 'Future<void>' : `Future<Buffer<${elemType}>>`;
+        }
+        return null;
+    }
+
+    _getSharedInnerType(typeStr) {
+        if (!typeStr || typeof typeStr !== 'string') return null;
+        const t = typeStr.trim();
+        if (t === 'Shared') return 'auto';
+        if (t.startsWith('Shared<') && t.endsWith('>')) {
+            return t.slice(7, -1).trim();
+        }
+        return null;
+    }
+
+    _resolveSharedMethodReturnType(innerType, methodName) {
+        if (methodName === 'get') return innerType;
+        if (methodName === 'refCount') return 'int32';
+        if (methodName === 'free') return 'void';
+        if (methodName === 'isAlive') return 'bool';
+        return null;
+    }
+
     _resolveListMethodReturnType(elemType, methodName, callNode, ctx) {
+        if (methodName === 'free') {
+            return 'void';
+        }
+        if (methodName === 'isAlive') {
+            return 'bool';
+        }
         if (methodName === 'filter') {
             return `[${elemType}]`;
         }
@@ -505,14 +581,20 @@ class SemanticAnalyzer {
 
         const primitives = [
             'int8', 'int16', 'int32', 'int64', 'int',
-            'uint8', 'uint16', 'uint32', 'uint64',
+            'uint8', 'uint16', 'uint32', 'uint64', 'byte',
             'float32', 'float64', 'float', 'complex32', 'complex64',
             'quat32', 'quat64', 'string', 'String', 'bool', 'Bool', 'char',
-            'BaseUnit', 'Type', 'State'
+            'BaseUnit', 'Type', 'State', 'Buffer', 'Bytes', 'Shared'
         ];
         if (primitives.includes(str) || BUILTIN_EXCEPTION_TYPES.includes(str)) return true;
 
         if (str.startsWith('Future<') && str.endsWith('>')) {
+            return this.isValidType(str.slice(7, -1), ctx);
+        }
+        if (str.startsWith('Buffer<') && str.endsWith('>')) {
+            return this.isValidType(str.slice(7, -1), ctx);
+        }
+        if (str.startsWith('Shared<') && str.endsWith('>')) {
             return this.isValidType(str.slice(7, -1), ctx);
         }
 
@@ -653,6 +735,8 @@ class SemanticAnalyzer {
         if (node.type === 'AggregateLiteral') return node._coercedType || 'auto';
         if (node.type === 'DictLiteral' && node._coercedType) return node._coercedType;
         if (node.type === 'ListAllocExpression') return `[${node.elementType}]`;
+        if (node.type === 'BufferAllocExpression') return `Buffer<${node.elementType}>`;
+        if (node.type === 'MoveExpression') return this.resolveType(node.expression, ctx);
         if (node.type === 'ListLiteral' && node.elements?.length > 0) {
             const elemT = this.resolveType(node.elements[0], ctx);
             if (elemT) return `[${elemT}]`;
@@ -672,6 +756,10 @@ class SemanticAnalyzer {
         }
         if (node.type === 'IndexAccess') {
             const objType = this.resolveType(node.object, ctx);
+            const bufElem = this._getBufferElemType(objType);
+            if (bufElem !== null) {
+                return bufElem;
+            }
             if (objType && objType.startsWith('[') && objType.endsWith(']')) {
                 return objType.slice(1, -1);
             }
@@ -680,6 +768,19 @@ class SemanticAnalyzer {
                 let parts = this._splitTopLevel(inner, ':');
                 if (parts.length !== 2) parts = this._splitTopLevel(inner, ',');
                 if (parts.length === 2) return parts[1];
+            }
+            // Handle multi-dimensional nested IndexAccess on Buffer<T>: buf[y, x] -> IndexAccess(IndexAccess(buf, y), x)
+            if (node.object?.type === 'IndexAccess') {
+                let cur = node.object;
+                while (cur && cur.type === 'IndexAccess') {
+                    const curBufElem = this._getBufferElemType(this.resolveType(cur, ctx));
+                    if (curBufElem !== null) return curBufElem;
+                    cur = cur.object;
+                }
+                if (cur) {
+                    const rootBufElem = this._getBufferElemType(this.resolveType(cur, ctx));
+                    if (rootBufElem !== null) return rootBufElem;
+                }
             }
             if (objType && objType !== 'string' && objType !== 'String' && objType !== 'Matrix') {
                 let lookupType = objType;
@@ -758,6 +859,17 @@ class SemanticAnalyzer {
                 if (LIST_BUILTIN_METHODS.has(node.member)) return 'function';
             }
 
+            const bufElemType = this._getBufferElemType(objType);
+            if (bufElemType !== null) {
+                if (node.member === 'length') return 'int32';
+                if (BUFFER_BUILTIN_METHODS.has(node.member)) return 'function';
+            }
+
+            const sharedInnerType = this._getSharedInnerType(objType);
+            if (sharedInnerType !== null && SHARED_BUILTIN_METHODS.has(node.member)) {
+                return 'function';
+            }
+
             if (objType.startsWith('inlet ')) {
                 if (
                     node.member === 'next' ||
@@ -807,6 +919,7 @@ class SemanticAnalyzer {
                     if (prop.type === 'MethodDeclaration') return 'function';
                 }
                 if (this.units.has(baseObjType) && node.member === 'uuid') return 'string';
+                if (node.member === 'isAlive') return 'function';
             }
 
             if (baseObjType === 'State') {
@@ -898,6 +1011,14 @@ class SemanticAnalyzer {
             if (node.callee.type === 'Identifier') {
                 const fnName = node.callee.name;
                 const baseFn = this._stripGenericArgs(fnName);
+                if (baseFn === 'Shared') {
+                    const explicitArg = (node.typeArgs && node.typeArgs[0]) || this._extractGenericArgs(fnName)[0];
+                    if (explicitArg) return `Shared<${explicitArg}>`;
+                    const firstArg = (node.args || [])[0];
+                    const argExpr = firstArg?.value ?? firstArg;
+                    const argType = argExpr ? this.resolveType(argExpr, ctx) : null;
+                    return `Shared<${argType || 'auto'}>`;
+                }
                 if (this.structs.has(baseFn)) return fnName;
                 if (this.functions.has(baseFn)) {
                     const fnDecl = this.functions.get(baseFn);
@@ -950,6 +1071,16 @@ class SemanticAnalyzer {
                         const listRet = this._resolveListMethodReturnType(elemType, node.callee.member, node, ctx);
                         if (listRet) return listRet;
                     }
+                    const bufElemType = this._getBufferElemType(objType);
+                    if (bufElemType !== null) {
+                        const bufRet = this._resolveBufferMethodReturnType(bufElemType, node.callee.member, node);
+                        if (bufRet) return bufRet;
+                    }
+                    const sharedInnerType = this._getSharedInnerType(objType);
+                    if (sharedInnerType !== null) {
+                        const sharedRet = this._resolveSharedMethodReturnType(sharedInnerType, node.callee.member);
+                        if (sharedRet) return sharedRet;
+                    }
                     if (objType.startsWith('inlet ')) {
                         const innerType = objType.slice(6).trim();
                         if (node.callee.member === 'next') return `Future<${innerType}>`;
@@ -973,7 +1104,9 @@ class SemanticAnalyzer {
                             const rt = m.resolvedType || m.returnType || 'void';
                             return m.isAsync && !rt.startsWith('Future<') ? `Future<${rt}>` : rt;
                         }
+                        if (node.callee.member === 'isAlive') return 'bool';
                     }
+                    if (base === 'BaseUnit' && node.callee.member === 'isAlive') return 'bool';
                     const mod = ModuleRegistry.getModule(objType);
                     if (mod) {
                         const sym = mod.symbols[node.callee.member];
@@ -987,6 +1120,9 @@ class SemanticAnalyzer {
                     const baseName = base.includes('.') ? base.split('.').pop() : base;
                     for (const systemMod of ModuleRegistry.allModules()) {
                         const sym = systemMod.symbols?.[base] || systemMod.symbols?.[baseName];
+                        if (sym && (sym.type === 'Unit' || sym.type === 'Class') && node.callee.member === 'isAlive') {
+                            return 'bool';
+                        }
                         const m = sym?.methods?.[node.callee.member];
                         if (m) {
                             if (m.returnType) return m.returnType;
@@ -1084,6 +1220,8 @@ class SemanticAnalyzer {
             if (t === 'Bool') return 'bool';
             if (t === 'int') return 'int32';
             if (t === 'float') return 'float32';
+            if (t === 'byte') return 'uint8';
+            if (t === 'Bytes') return 'Buffer<uint8>';
             return t;
         };
         const nExp = norm(exp);
@@ -1114,8 +1252,8 @@ class SemanticAnalyzer {
             }
         }
 
-        const expBase = this._stripGenericArgs(exp);
-        const actBase = this._stripGenericArgs(act);
+        const expBase = this._stripGenericArgs(nExp);
+        const actBase = this._stripGenericArgs(nAct);
         if (expBase === actBase) return true;
 
         const isSubtype = (subName, targetName, visited = new Set()) => {
@@ -1333,6 +1471,8 @@ class SemanticAnalyzer {
         // Pass 2: Check top-level statements outside declarations
         const rootTypes = new Map();
         const checkedFiles = new Map();
+        const checkedFileMovedVars = new Map();
+        const checkedFileGpuVars = new Map();
         for (const stmt of ast.statements) {
             if (
                 stmt.type !== 'UnitDeclaration' &&
@@ -1351,15 +1491,24 @@ class SemanticAnalyzer {
                         parent: null
                     };
                     checkedFiles.set(stmt._sourceFile, rootLexicalScope);
+                    checkedFileMovedVars.set(stmt._sourceFile, new Set());
+                    checkedFileGpuVars.set(stmt._sourceFile, new Set());
                 }
-                this.checkNode(stmt, {
+                const topCtx = {
                     unitName: null,
                     threads: null,
                     currentThread: null,
                     currentScope: null,
                     lexicalScope: rootLexicalScope,
-                    sourceFile: stmt._sourceFile
-                });
+                    sourceFile: stmt._sourceFile,
+                    movedVars: checkedFileMovedVars.get(stmt._sourceFile),
+                    gpuVars: checkedFileGpuVars.get(stmt._sourceFile),
+                    inGpuContext: false
+                };
+                if (stmt.type === 'BufferAllocExpression' || stmt.type === 'ListAllocExpression') {
+                    this.error(`Allocated buffer/list result is discarded; assign it to a variable (or '_ = ...')`, stmt, topCtx);
+                }
+                this.checkNode(stmt, topCtx);
             }
         }
 
@@ -1472,12 +1621,17 @@ class SemanticAnalyzer {
         const fileSymbolSet = this.fileScopes.get(fnDecl._sourceFile) || new Set();
         const rootScope = { symbols: fileSymbolSet, types: new Map(), parent: null };
         const fnScope = { symbols: new Set(), types: new Map(), parent: rootScope };
+        const isGpuFn = this._hasGpuDecorator(fnDecl);
+        const gpuVars = new Set();
         const ctx = {
             unitName: null,
             genericParams: fnDecl.genericParams || [],
             lexicalScope: fnScope,
             currentMethod: fnDecl,
-            sourceFile: fnDecl._sourceFile
+            sourceFile: fnDecl._sourceFile,
+            movedVars: new Set(),
+            gpuVars,
+            inGpuContext: isGpuFn
         };
 
         for (const p of fnDecl.parameters || []) {
@@ -1491,13 +1645,15 @@ class SemanticAnalyzer {
             }
             fnScope.symbols.add(p.name);
             fnScope.types.set(p.name, p.varType || 'auto');
+            if (p.isGpu) {
+                gpuVars.add(p.name);
+            }
         }
         if (fnDecl.returnType && fnDecl.returnType !== 'void' && fnDecl.returnType !== 'auto') {
             if (!this.isValidType(fnDecl.returnType, ctx)) {
                 this.error(`Type '${fnDecl.returnType}' is not defined`, fnDecl, ctx);
             }
         }
-        const isGpuFn = this._hasGpuDecorator(fnDecl);
         if (isGpuFn) {
             for (const p of fnDecl.parameters || []) {
                 const t = p.varType || 'auto';
@@ -1546,6 +1702,7 @@ class SemanticAnalyzer {
         this._populateInheritedScope(classDecl, classSymbols, classTypes);
 
         const ownSeen = new Set();
+        const classGpuVars = new Set();
         for (const node of classDecl.body) {
             if (node.type === 'BehaviorDeclaration') {
                 this.error(`Passive class '${classDecl.name}' cannot contain a 'behavior' block; use 'unit' instead.`, node, { sourceFile: classDecl._sourceFile });
@@ -1560,6 +1717,9 @@ class SemanticAnalyzer {
                 ownSeen.add(node.name);
                 classSymbols.add(node.name);
                 classTypes.set(node.name, node.type === 'MethodDeclaration' ? 'function' : (node.varType || 'auto'));
+                if (node.type === 'VariableDeclaration' && node.isGpu) {
+                    classGpuVars.add(node.name);
+                }
             }
         }
 
@@ -1573,7 +1733,10 @@ class SemanticAnalyzer {
             currentThread: null,
             currentScope: null,
             lexicalScope: classScope,
-            sourceFile: classDecl._sourceFile
+            sourceFile: classDecl._sourceFile,
+            movedVars: new Set(),
+            gpuVars: classGpuVars,
+            inGpuContext: false
         };
 
         for (const node of classDecl.body) {
@@ -1653,6 +1816,9 @@ class SemanticAnalyzer {
             fileScope.add('Log');
             fileScope.add('__horizon_request');
             fileScope.add('State');
+            fileScope.add('Buffer');
+            fileScope.add('Bytes');
+            fileScope.add('Shared');
             for (const exc of BUILTIN_EXCEPTION_TYPES) {
                 fileScope.add(exc);
             }
@@ -1788,6 +1954,7 @@ class SemanticAnalyzer {
         this._populateInheritedScope(unit, unitSymbolSet, unitTypesMap);
 
         const ownSeen = new Set();
+        const unitGpuVars = new Set();
         for (const node of unit.body) {
             if (node.type === 'VariableDeclaration' || node.type === 'InletDeclaration' || node.type === 'OutletDeclaration' || node.type === 'MethodDeclaration') {
                 if (ownSeen.has(node.name)) {
@@ -1799,6 +1966,9 @@ class SemanticAnalyzer {
                     unitTypesMap.set(node.name, 'function');
                 } else {
                     unitTypesMap.set(node.name, node.varType || 'auto');
+                }
+                if (node.type === 'VariableDeclaration' && node.isGpu) {
+                    unitGpuVars.add(node.name);
                 }
             }
         }
@@ -1813,7 +1983,10 @@ class SemanticAnalyzer {
             currentThread: null,
             currentScope: null,
             lexicalScope: unitLexicalScope,
-            sourceFile: unit._sourceFile
+            sourceFile: unit._sourceFile,
+            movedVars: new Set(),
+            gpuVars: unitGpuVars,
+            inGpuContext: false
         };
 
         for (const node of unit.body) {
@@ -1862,7 +2035,7 @@ class SemanticAnalyzer {
                     if (stmt.type === 'NamedBlockDeclaration') {
                         const threadLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
                         const threadScope = ctx.threads.get(stmt.name);
-                        const nextCtx = { ...ctx, currentThread: stmt.name, currentScope: threadScope, lexicalScope: threadLexicalScope };
+                        const nextCtx = { ...ctx, currentThread: stmt.name, currentScope: threadScope, lexicalScope: threadLexicalScope, movedVars: new Set(), gpuVars: new Set(ctx.gpuVars || []) };
                         this._checkStateTransitions(stmt.transitions, threadScope, threadScope, nextCtx);
                         this.checkNodeBlock(stmt.body, nextCtx);
                         this.checkCatchClauses(stmt.catchClauses, nextCtx);
@@ -1874,19 +2047,19 @@ class SemanticAnalyzer {
                 const hasNamedBlocks = node.body.some(s => s.type === 'NamedBlockDeclaration');
                 if (hasNamedBlocks) {
                     const rootScope = ctx.threads.get(ctx.unitName);
-                    const nextCtx = { ...ctx, currentThread: ctx.unitName, currentScope: rootScope };
+                    const nextCtx = { ...ctx, currentThread: ctx.unitName, currentScope: rootScope, movedVars: new Set(), gpuVars: new Set(ctx.gpuVars || []) };
                     this._checkStateTransitions(node.transitions, rootScope, rootScope, nextCtx);
                     this.checkNodeBlock(node.body, nextCtx);
                 } else {
                     const behScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
-                    this.checkNodeBlock(node.body, { ...ctx, lexicalScope: behScope });
+                    this.checkNodeBlock(node.body, { ...ctx, lexicalScope: behScope, movedVars: new Set(), gpuVars: new Set(ctx.gpuVars || []) });
                 }
             }
             this.checkCatchClauses(node.catchClauses, ctx);
         } else if (node.type === 'NamedBlockDeclaration') {
             const stateLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
             const childScope = ctx.currentScope ? ctx.currentScope.children.get(node.name) : null;
-            const nextCtx = { ...ctx, currentScope: childScope, lexicalScope: stateLexicalScope };
+            const nextCtx = { ...ctx, currentScope: childScope, lexicalScope: stateLexicalScope, movedVars: new Set(), gpuVars: new Set(ctx.gpuVars || []) };
             this._checkStateTransitions(node.transitions, childScope, ctx.currentScope, nextCtx);
             this.checkNodeBlock(node.body, nextCtx);
             this.checkCatchClauses(node.catchClauses, nextCtx);
@@ -1894,7 +2067,7 @@ class SemanticAnalyzer {
             this._checkStateHook(node, ctx);
         } else if (node.type === 'EntryDeclaration' || node.type === 'ExitDeclaration') {
             const hookScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
-            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: hookScope });
+            this.checkNodeBlock(node.body, { ...ctx, lexicalScope: hookScope, movedVars: new Set(), gpuVars: new Set(ctx.gpuVars || []) });
         } else if (node.type === 'GotoStatement') {
             this.resolveGoto(node, ctx);
         } else if (node.type === 'GuardGotoStatement') {
@@ -1911,7 +2084,7 @@ class SemanticAnalyzer {
         } else if (node.type === 'DecoratedBlockStatement') {
             const isGpu = this._hasGpuDecorator(node);
             const blockLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
-            const blockCtx = { ...ctx, lexicalScope: blockLexicalScope, inGpuBlock: isGpu || ctx.inGpuBlock };
+            const blockCtx = { ...ctx, lexicalScope: blockLexicalScope, inGpuBlock: isGpu || ctx.inGpuBlock, inGpuContext: isGpu || ctx.inGpuContext };
             this.checkNodeBlock(node.body, blockCtx);
             node._isGpuBlock = isGpu;
         } else if (node.type === 'DeferStatement') {
@@ -1933,6 +2106,7 @@ class SemanticAnalyzer {
                 }
             }
             const methodLexicalScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
+            const methodGpuVars = new Set(ctx.gpuVars || []);
             for (const p of node.parameters || []) {
                 if (p.varType && p.varType !== 'auto' && !this.isValidType(p.varType, ctx)) {
                     this.error(`Type '${p.varType}' is not defined`, p, ctx);
@@ -1944,13 +2118,23 @@ class SemanticAnalyzer {
                 }
                 methodLexicalScope.symbols.add(p.name);
                 methodLexicalScope.types.set(p.name, p.varType || 'auto');
+                if (p.isGpu) {
+                    methodGpuVars.add(p.name);
+                }
             }
             if (node.returnType && node.returnType !== 'void' && node.returnType !== 'auto') {
                 if (!this.isValidType(node.returnType, ctx)) {
                     this.error(`Type '${node.returnType}' is not defined`, node, ctx);
                 }
             }
-            const nextCtx = { ...ctx, lexicalScope: methodLexicalScope, currentMethod: node };
+            const nextCtx = {
+                ...ctx,
+                lexicalScope: methodLexicalScope,
+                currentMethod: node,
+                movedVars: new Set(),
+                gpuVars: methodGpuVars,
+                inGpuContext: Boolean(ctx.inGpuContext || this._hasGpuDecorator(node))
+            };
             this._checkPreconditionGuard(node, nextCtx);
             const prevReturnType = this.currentReturnType;
             this.currentReturnType = node.returnType || 'void';
@@ -1988,7 +2172,7 @@ class SemanticAnalyzer {
         } else if (node.type === 'ForStatement') {
             this._checkParallelAffinity(node, node.isParallelRequested, ctx);
             const forScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope };
-            const forCtx = { ...ctx, lexicalScope: forScope };
+            const forCtx = { ...ctx, lexicalScope: forScope, inGpuContext: Boolean(ctx.inGpuContext || this._hasGpuDecorator(node)) };
             if (node.init) this.checkNode(node.init, forCtx);
             if (node.test) this.checkNode(node.test, forCtx);
             if (node.update) this.checkNode(node.update, forCtx);
@@ -2015,7 +2199,7 @@ class SemanticAnalyzer {
                 types: new Map([[node.id, node.varType || 'int32']]),
                 parent: ctx.lexicalScope
             };
-            const forCtx = { ...ctx, lexicalScope: forScope };
+            const forCtx = { ...ctx, lexicalScope: forScope, inGpuContext: Boolean(ctx.inGpuContext || isGpuOuter || this._hasGpuDecorator(node)) };
             this.checkNodeBlock(node.body, forCtx);
             if (node.isParallel && !node._isCollapsedGpuInner) {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
@@ -2037,7 +2221,7 @@ class SemanticAnalyzer {
                 this.error(`Type '${node.varType}' is not defined`, node, ctx);
             }
             const forInLexicalScope = { symbols: new Set([node.id]), types: new Map([[node.id, elemType]]), parent: ctx.lexicalScope };
-            const forCtx = { ...ctx, lexicalScope: forInLexicalScope };
+            const forCtx = { ...ctx, lexicalScope: forInLexicalScope, inGpuContext: Boolean(ctx.inGpuContext || this._hasGpuDecorator(node)) };
             this.checkNodeBlock(node.body, forCtx);
             if (node.isParallel) {
                 node.isDataIndependent = this.analyzeForIndependence(node, forCtx, node.id);
@@ -2278,6 +2462,12 @@ class SemanticAnalyzer {
                 if (!ctx.lexicalScope.consts) ctx.lexicalScope.consts = new Set();
                 ctx.lexicalScope.consts.add(node.name);
             }
+            if ((node.isGpu === true || (node.value?.type === 'BufferAllocExpression' && node.value.isGpu === true)) && ctx.gpuVars) {
+                ctx.gpuVars.add(node.name);
+            }
+            if (ctx.movedVars) {
+                ctx.movedVars.delete(node.name);
+            }
         } else if (node.type === 'DestructuringDeclaration') {
             if (node.value) this.checkNode(node.value, ctx);
             for (let i = 0; i < node.names.length; i++) {
@@ -2293,20 +2483,26 @@ class SemanticAnalyzer {
         } else if (node.type === 'Assignment') {
             let targetType = null;
             if (node.target.type === 'Identifier') {
-                if (!this.isSymbolDefined(node.target.name, ctx.lexicalScope)) {
-                    this.error(`Symbol '${node.target.name}' is not defined`, node, ctx);
-                }
-                let sc = ctx.lexicalScope;
-                while (sc) {
-                    if (sc.symbols && sc.symbols.has(node.target.name)) {
-                        if (sc.consts && sc.consts.has(node.target.name)) {
-                            this.error(`Cannot reassign constant '${node.target.name}'`, node, ctx);
-                        }
-                        break;
+                if (node.target.name !== '_') {
+                    if (!this.isSymbolDefined(node.target.name, ctx.lexicalScope)) {
+                        this.error(`Symbol '${node.target.name}' is not defined`, node, ctx);
                     }
-                    sc = sc.parent;
+                    let sc = ctx.lexicalScope;
+                    while (sc) {
+                        if (sc.symbols && sc.symbols.has(node.target.name)) {
+                            if (sc.consts && sc.consts.has(node.target.name)) {
+                                this.error(`Cannot reassign constant '${node.target.name}'`, node, ctx);
+                            }
+                            break;
+                        }
+                        sc = sc.parent;
+                    }
+                    if (node.operator && node.operator !== '=' && node.operator !== '.=' &&
+                        ctx.movedVars && ctx.movedVars.has(node.target.name)) {
+                        this.error(`Use of moved variable '${node.target.name}'`, node.target, ctx);
+                    }
+                    targetType = this.resolveType(node.target, ctx);
                 }
-                targetType = this.resolveType(node.target, ctx);
             } else {
                 targetType = this.checkNode(node.target, ctx) || this.resolveType(node.target, ctx);
             }
@@ -2322,12 +2518,28 @@ class SemanticAnalyzer {
                     }
                 }
             }
+            if (node.target.type === 'Identifier' && node.target.name !== '_' && ctx.movedVars) {
+                ctx.movedVars.delete(node.target.name);
+            }
         } else if (node.type === 'Identifier') {
             if (!this.isSymbolDefined(node.name, ctx.lexicalScope)) {
                 this.error(`Symbol '${node.name}' is not defined${this._suggestImportHint(node.name)}`, node, ctx);
             }
+            if (ctx.movedVars && ctx.movedVars.has(node.name)) {
+                this.error(`Use of moved variable '${node.name}'`, node, ctx);
+            }
             return this.resolveType(node, ctx);
         } else if (node.type === 'IndexAccess') {
+            if (!ctx.inGpuContext && ctx.gpuVars && ctx.gpuVars.size > 0) {
+                const rootName = this._rootIdentName(node.object);
+                if (rootName && ctx.gpuVars.has(rootName)) {
+                    this.error(
+                        `Cannot index @gpu Buffer '${rootName}' directly from CPU code; use inside @gpu or call .fromDevice()`,
+                        node,
+                        ctx
+                    );
+                }
+            }
             this.checkNode(node.object, ctx);
             this.checkNode(node.index, ctx);
             return this.resolveType(node, ctx);
@@ -2341,8 +2553,39 @@ class SemanticAnalyzer {
             if (!this.isValidType(node.elementType, ctx)) {
                 this.error(`Type '${node.elementType}' is not defined`, node, ctx);
             }
-            this.checkNode(node.size, ctx);
+            if (Array.isArray(node.dims) && node.dims.length > 0) {
+                for (const dim of node.dims) {
+                    this.checkNode(dim, ctx);
+                }
+            } else if (node.size) {
+                this.checkNode(node.size, ctx);
+            }
+            if (node.initValue) {
+                this.checkNode(node.initValue, ctx);
+            }
             return `[${node.elementType}]`;
+        } else if (node.type === 'BufferAllocExpression') {
+            if (!this.isValidType(node.elementType, ctx)) {
+                this.error(`Type '${node.elementType}' is not defined`, node, ctx);
+            }
+            for (const dim of node.dims || []) {
+                this.checkNode(dim, ctx);
+            }
+            if (node.initValue) {
+                this.checkNode(node.initValue, ctx);
+            }
+            return `Buffer<${node.elementType}>`;
+        } else if (node.type === 'MoveExpression') {
+            const exprType = this.checkNode(node.expression, ctx) || this.resolveType(node.expression, ctx);
+            if (node.expression?.type === 'Identifier' && ctx.movedVars) {
+                ctx.movedVars.add(node.expression.name);
+            }
+            return exprType;
+        } else if (node.type === 'ExpressionStatement') {
+            if (node.expression && (node.expression.type === 'BufferAllocExpression' || node.expression.type === 'ListAllocExpression')) {
+                this.error(`Allocated buffer/list result is discarded; assign it to a variable (or '_ = ...')`, node, ctx);
+            }
+            return this.checkNode(node.expression, ctx);
         } else if (node.type === 'ListLiteral') {
             let elemT = 'auto';
             for (const el of node.elements || []) {
@@ -2409,6 +2652,14 @@ class SemanticAnalyzer {
                         return node.member === 'length' ? 'int32' : 'function';
                     }
                 }
+                const bufElemType = this._getBufferElemType(resolvedObjType);
+                if (bufElemType !== null && BUFFER_BUILTIN_METHODS.has(node.member)) {
+                    return node.member === 'length' ? 'int32' : 'function';
+                }
+                const sharedInnerType = this._getSharedInnerType(resolvedObjType);
+                if (sharedInnerType !== null && SHARED_BUILTIN_METHODS.has(node.member)) {
+                    return 'function';
+                }
                 let memberExists = false;
                 const baseObjType = this._stripGenericArgs(resolvedObjType);
 
@@ -2426,11 +2677,11 @@ class SemanticAnalyzer {
                     const props = structDecl.members || structDecl.properties || [];
                     if (props.some(m => m.name === node.member)) memberExists = true;
                 } else if (this.units.has(baseObjType)) {
-                    if (this.findUnitOrClassMember(resolvedObjType, node.member) || node.member === 'kill' || node.member === 'waitUntilKilled' || node.member === 'uuid' || node.member === 'getType') {
+                    if (this.findUnitOrClassMember(resolvedObjType, node.member) || node.member === 'kill' || node.member === 'waitUntilKilled' || node.member === 'uuid' || node.member === 'getType' || node.member === 'isAlive') {
                         memberExists = true;
                     }
                 } else if (this.classes.has(baseObjType)) {
-                    if (this.findUnitOrClassMember(resolvedObjType, node.member) || node.member === 'getType') {
+                    if (this.findUnitOrClassMember(resolvedObjType, node.member) || node.member === 'getType' || node.member === 'isAlive') {
                         memberExists = true;
                     }
                 } else if (baseObjType === 'State') {
@@ -2463,7 +2714,7 @@ class SemanticAnalyzer {
                             const hasInlet = sym.inlets && (sym.inlets[node.member] !== undefined || sym.inlets[snake] !== undefined || sym.inlets[camel] !== undefined);
                             const hasOutlet = sym.outlets && (sym.outlets[node.member] !== undefined || sym.outlets[snake] !== undefined || sym.outlets[camel] !== undefined);
 
-                            if (hasProp || hasMethod || hasInlet || hasOutlet) {
+                            if (hasProp || hasMethod || hasInlet || hasOutlet || ((sym.type === 'Unit' || sym.type === 'Class') && node.member === 'isAlive')) {
                                 memberExists = true;
                             }
                             break;
@@ -2635,6 +2886,12 @@ class SemanticAnalyzer {
             // Generic function type-argument inference, bound checking & return type substitution
             if (node.callee.type === 'Identifier') {
                 const fnBase = this._stripGenericArgs(node.callee.name);
+                if (fnBase === 'Shared') {
+                    const explicitArg = (node.typeArgs && node.typeArgs[0]) || this._extractGenericArgs(node.callee.name)[0];
+                    const inner = explicitArg || checkedArgTypes[0] || 'auto';
+                    node._resolvedReturnType = `Shared<${inner}>`;
+                    return node._resolvedReturnType;
+                }
                 const fnDecl = this.functions.get(fnBase);
                 if (fnDecl && fnDecl.genericParams && fnDecl.genericParams.length > 0) {
                     let gArgs = (node.typeArgs && node.typeArgs.length > 0)
@@ -2717,10 +2974,8 @@ class SemanticAnalyzer {
             return this.resolveType(node, ctx);
         } else if (node.type === 'AsyncBlockExpression') {
             const innerScope = { symbols: new Set(), types: new Map(), parent: ctx.lexicalScope || null };
-            const innerCtx = { ...ctx, lexicalScope: innerScope, expectedReturnType: null, currentMethod: null };
-            for (const s of node.body || []) {
-                this.checkNode(s, innerCtx);
-            }
+            const innerCtx = { ...ctx, lexicalScope: innerScope, expectedReturnType: null, currentMethod: null, movedVars: new Set(ctx.movedVars || []), gpuVars: new Set(ctx.gpuVars || []) };
+            this.checkNodeBlock(node.body || [], innerCtx);
             let inferredRet = 'void';
             const scanReturns = (stmts) => {
                 for (const s of stmts || []) {
@@ -2773,7 +3028,7 @@ class SemanticAnalyzer {
             const prevReturnType = this.currentReturnType;
             this.currentReturnType = node.returnType || null;
             try {
-                this.checkNodeBlock(node.body, { ...ctx, currentMethod: null, lexicalScope: blockLexicalScope });
+                this.checkNodeBlock(node.body, { ...ctx, currentMethod: null, lexicalScope: blockLexicalScope, movedVars: new Set(ctx.movedVars || []), gpuVars: new Set(ctx.gpuVars || []) });
             } finally {
                 this.currentReturnType = prevReturnType;
             }
@@ -2788,6 +3043,9 @@ class SemanticAnalyzer {
 
     checkNodeBlock(body, ctx) {
         for (const stmt of body || []) {
+            if (stmt && (stmt.type === 'BufferAllocExpression' || stmt.type === 'ListAllocExpression')) {
+                this.error(`Allocated buffer/list result is discarded; assign it to a variable (or '_ = ...')`, stmt, ctx);
+            }
             this.checkNode(stmt, ctx);
         }
     }
@@ -3185,11 +3443,23 @@ class SemanticAnalyzer {
         const scalars = new Map();
         const directGpuCalls = new Set();
 
+        const unwrapIndexRoot = (idxNode) => {
+            const indices = [];
+            let cur = idxNode;
+            while (cur && cur.type === 'IndexAccess') {
+                indices.unshift(cur.index);
+                cur = cur.object;
+            }
+            return { root: cur, indices };
+        };
+
         const recordBuffer = (arrNode, isRead, isWrite, errNode) => {
             const t = this.resolveType(arrNode, ctx);
             let elemType = null;
             if (typeof t === 'string' && t.startsWith('[') && t.endsWith(']')) {
                 elemType = t.slice(1, -1).trim();
+            } else {
+                elemType = this._getBufferElemType(t);
             }
             if (!elemType || !GPU_SCALAR_TYPES.has(elemType)) {
                 this.error(`${contextLabel} buffer '${arrNode.name}' must be a numeric list, got '${t}'`, errNode, ctx);
@@ -3298,13 +3568,18 @@ class SemanticAnalyzer {
                 case 'AssignmentExpression': {
                     const target = n.target || n.left;
                     const rhs = n.value || n.right;
-                    if (target?.type === 'IndexAccess' && target.object?.type === 'Identifier' && !localVars.has(target.object.name)) {
-                        if (!allowCapture) {
-                            this.error(`${contextLabel} cannot mutate outer variable '${target.object.name}'`, n, ctx);
+                    if (target?.type === 'IndexAccess') {
+                        const { root, indices } = unwrapIndexRoot(target);
+                        if (root?.type === 'Identifier' && !localVars.has(root.name)) {
+                            if (!allowCapture) {
+                                this.error(`${contextLabel} cannot mutate outer variable '${root.name}'`, n, ctx);
+                            }
+                            const isCompound = Boolean(n.operator && n.operator !== '=' && n.operator !== '.=');
+                            recordBuffer(root, isCompound, true, target);
+                            for (const idx of indices) walk(idx, localVars);
+                        } else {
+                            walk(target, localVars);
                         }
-                        const isCompound = Boolean(n.operator && n.operator !== '=' && n.operator !== '.=');
-                        recordBuffer(target.object, isCompound, true, target);
-                        walk(target.index, localVars);
                     } else if (target?.type === 'Identifier') {
                         if (!localVars.has(target.name)) {
                             this.error(`${contextLabel} cannot mutate outer variable '${target.name}'`, n, ctx);
@@ -3316,12 +3591,17 @@ class SemanticAnalyzer {
                     return;
                 }
                 case 'UpdateExpression': {
-                    if (n.argument?.type === 'IndexAccess' && n.argument.object?.type === 'Identifier' && !localVars.has(n.argument.object.name)) {
-                        if (!allowCapture) {
-                            this.error(`${contextLabel} cannot mutate outer variable '${n.argument.object.name}'`, n, ctx);
+                    if (n.argument?.type === 'IndexAccess') {
+                        const { root, indices } = unwrapIndexRoot(n.argument);
+                        if (root?.type === 'Identifier' && !localVars.has(root.name)) {
+                            if (!allowCapture) {
+                                this.error(`${contextLabel} cannot mutate outer variable '${root.name}'`, n, ctx);
+                            }
+                            recordBuffer(root, true, true, n.argument);
+                            for (const idx of indices) walk(idx, localVars);
+                        } else {
+                            walk(n.argument, localVars);
                         }
-                        recordBuffer(n.argument.object, true, true, n.argument);
-                        walk(n.argument.index, localVars);
                     } else if (n.argument?.type === 'Identifier' && !localVars.has(n.argument.name)) {
                         this.error(`${contextLabel} cannot mutate outer variable '${n.argument.name}'`, n, ctx);
                     } else {
@@ -3330,12 +3610,13 @@ class SemanticAnalyzer {
                     return;
                 }
                 case 'IndexAccess': {
-                    if (n.object?.type === 'Identifier' && !localVars.has(n.object.name)) {
+                    const { root, indices } = unwrapIndexRoot(n);
+                    if (root?.type === 'Identifier' && !localVars.has(root.name)) {
                         if (!allowCapture) {
-                            this.error(`${contextLabel} cannot capture outer variable '${n.object.name}'`, n, ctx);
+                            this.error(`${contextLabel} cannot capture outer variable '${root.name}'`, n, ctx);
                         }
-                        recordBuffer(n.object, true, false, n);
-                        walk(n.index, localVars);
+                        recordBuffer(root, true, false, n);
+                        for (const idx of indices) walk(idx, localVars);
                         return;
                     }
                     walk(n.object, localVars);
@@ -3809,7 +4090,7 @@ class SemanticAnalyzer {
             hookTypes.set(node.paramName, node.paramType || 'State');
         }
         const hookScope = { symbols: hookSymbols, types: hookTypes, parent: ctx.lexicalScope };
-        this.checkNodeBlock(node.body, { ...ctx, lexicalScope: hookScope });
+        this.checkNodeBlock(node.body, { ...ctx, lexicalScope: hookScope, movedVars: new Set(), gpuVars: new Set(ctx.gpuVars || []) });
     }
 
     getCalleeString(node) {

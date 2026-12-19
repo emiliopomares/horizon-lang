@@ -51,6 +51,88 @@ export class WasmEmitter {
         return !!(t && typeof t === 'string' && t.startsWith('{') && t.endsWith('}'));
     }
 
+    _bufferElemType(t) {
+        if (!t || typeof t !== 'string') return null;
+        if (t === 'Bytes') return 'uint8';
+        if (t.startsWith('Buffer<') && t.endsWith('>')) {
+            const inner = t.slice(7, -1).trim();
+            return inner === 'byte' ? 'uint8' : inner;
+        }
+        return null;
+    }
+
+    _bufferElemKind(elemType) {
+        switch (elemType) {
+            case 'uint8':
+            case 'byte':
+                return 0;
+            case 'int32':
+            case 'int':
+                return 1;
+            case 'uint32':
+                return 2;
+            case 'float32':
+            case 'float':
+                return 3;
+            case 'float64':
+            case 'double':
+                return 4;
+            default:
+                return 1;
+        }
+    }
+
+    _sharedInnerType(t) {
+        if (!t || typeof t !== 'string') return null;
+        if (t === 'Shared') return 'int32';
+        if (t.startsWith('Shared<') && t.endsWith('>')) {
+            return t.slice(7, -1).trim();
+        }
+        return null;
+    }
+
+    _unwrapBufferIndexChain(indexNode) {
+        const indices = [];
+        let cur = indexNode;
+        while (cur && cur.type === 'IndexAccess') {
+            indices.unshift(cur.index);
+            cur = cur.object;
+        }
+        if (!cur || indices.length === 0) return null;
+        const rootType = this._inferType(cur);
+        const elemType = this._bufferElemType(rootType);
+        if (!elemType) return null;
+        return { rootObj: cur, indices, elemType };
+    }
+
+    _compileBufferFlatIndex(bufLocalIdx, indices) {
+        const m = this.module;
+        const idx0 = this._autoCast(this._compileExpression(indices[0]), binaryen.i32);
+        if (indices.length === 1) {
+            return idx0;
+        }
+        const idx1 = this._autoCast(this._compileExpression(indices[1]), binaryen.i32);
+        const dim1 = m.call('horizon_buffer.buf_dim', [m.local.get(bufLocalIdx, binaryen.i32), m.i32.const(1)], binaryen.i32);
+        const flat2d = m.i32.add(m.i32.mul(idx0, dim1), idx1);
+        if (indices.length === 2) {
+            return flat2d;
+        }
+        const idx2 = this._autoCast(this._compileExpression(indices[2]), binaryen.i32);
+        const dim2 = m.call('horizon_buffer.buf_dim', [m.local.get(bufLocalIdx, binaryen.i32), m.i32.const(2)], binaryen.i32);
+        return m.i32.add(m.i32.mul(flat2d, dim2), idx2);
+    }
+
+    _compileBufferFill(bufExpr, elemType, valExpr) {
+        const m = this.module;
+        if (elemType === 'float32' || elemType === 'float') {
+            return m.call('horizon_buffer.buf_fill_f32', [bufExpr, this._autoCast(valExpr, binaryen.f32)], binaryen.none);
+        }
+        if (elemType === 'float64' || elemType === 'double') {
+            return m.call('horizon_buffer.buf_fill_f64', [bufExpr, this._autoCast(valExpr, binaryen.f64)], binaryen.none);
+        }
+        return m.call('horizon_buffer.buf_fill_i32', [bufExpr, this._autoCast(valExpr, binaryen.i32)], binaryen.none);
+    }
+
     // ─── Public API ──────────────────────────────────────────────
 
     /**
@@ -1265,6 +1347,16 @@ export class WasmEmitter {
     // ─── Variable Declaration ────────────────────────────────────
 
     _compileVarDecl(node) {
+        if (node.name === '_') {
+            if (!node.value) return this.module.nop();
+            const val = this._compileExpression(node.value);
+            if (!val) return this.module.nop();
+            const vt = binaryen.getExpressionType(val);
+            return (vt !== binaryen.none && vt !== binaryen.unreachable) ? this.module.drop(val) : val;
+        }
+        if (node.isGpu && node.value && node.value.type === 'BufferAllocExpression') {
+            node.value.isGpu = true;
+        }
         if (node.value && node.value.type === 'LambdaExpression') {
             if (!this.lambdaBindings) this.lambdaBindings = new Map();
             this.lambdaBindings.set(node.name, node.value);
@@ -1289,16 +1381,16 @@ export class WasmEmitter {
             return null;
         }
 
-        const wt = this._horizonTypeToBinaryen(node.varType);
-        const idx = this._addLocal(node.name, wt);
-
         let declaredType = node.varType;
-        if (declaredType === 'auto' && node.value) {
+        if ((!declaredType || declaredType === 'auto') && node.value) {
             const inferred = this._inferType(node.value);
             if (inferred) {
                 declaredType = inferred;
             }
         }
+
+        const wt = this._horizonTypeToBinaryen(declaredType);
+        const idx = this._addLocal(node.name, wt);
 
         // Register type in varTypeMap
         if (this.currentUnitName && this.currentMethodName) {
@@ -1330,6 +1422,12 @@ export class WasmEmitter {
     _compileAssignment(node) {
         if (node.target.type === 'Identifier') {
             const name = node.target.name;
+            if (name === '_') {
+                const val = this._compileExpression(node.value);
+                if (!val) return this.module.nop();
+                const vt = binaryen.getExpressionType(val);
+                return (vt !== binaryen.none && vt !== binaryen.unreachable) ? this.module.drop(val) : val;
+            }
             let idx = this._getLocal(name);
 
             // Handle implicit member access on `this`
@@ -1545,8 +1643,40 @@ export class WasmEmitter {
             return this._compileSliceAssignment(node.target, node.value);
         }
 
-        // Index access assignments: obj[idx] = value
+        // Index access assignments: obj[idx] = value (and Buffer<T> 1D/2D/3D buf[y, x] = value)
         if (node.target.type === 'IndexAccess') {
+            const bufChain = this._unwrapBufferIndexChain(node.target);
+            if (bufChain) {
+                const m = this.module;
+                const rootExpr = this._compileExpression(bufChain.rootObj);
+                const valExpr = this._compileExpression(node.value);
+                if (rootExpr && valExpr) {
+                    const bufIdx = this._addLocal(`$buf_set_${this._tempCounter++}`, binaryen.i32);
+                    const flatIdx = this._compileBufferFlatIndex(bufIdx, bufChain.indices);
+                    let setCall;
+                    if (bufChain.elemType === 'float32' || bufChain.elemType === 'float') {
+                        setCall = m.call('horizon_buffer.buf_set_f32', [
+                            m.local.get(bufIdx, binaryen.i32),
+                            flatIdx,
+                            this._autoCast(valExpr, binaryen.f32)
+                        ], binaryen.none);
+                    } else if (bufChain.elemType === 'float64' || bufChain.elemType === 'double') {
+                        setCall = m.call('horizon_buffer.buf_set_f64', [
+                            m.local.get(bufIdx, binaryen.i32),
+                            flatIdx,
+                            this._autoCast(valExpr, binaryen.f64)
+                        ], binaryen.none);
+                    } else {
+                        setCall = m.call('horizon_buffer.buf_set_i32', [
+                            m.local.get(bufIdx, binaryen.i32),
+                            flatIdx,
+                            this._autoCast(valExpr, binaryen.i32)
+                        ], binaryen.none);
+                    }
+                    return m.block(null, [m.local.set(bufIdx, rootExpr), setCall], binaryen.none);
+                }
+            }
+
             const objType = this._inferType(node.target.object);
             const objExpr = this._compileExpression(node.target.object);
             const idxExpr = this._compileExpression(node.target.index);
@@ -1693,6 +1823,16 @@ export class WasmEmitter {
         const m = this.module;
         const valExpr = this._compileExpression(valueNode);
         if (!valExpr) return m.nop();
+
+        // Fast path: Buffer<T> full slice fill `buf[:] = val`
+        const sliceObjType = this._inferType(sliceNode.object);
+        const bufElemType = this._bufferElemType(sliceObjType);
+        if (bufElemType && !sliceNode.start && !sliceNode.stop && !sliceNode.step) {
+            const bufExpr = this._compileExpression(sliceNode.object);
+            if (bufExpr) {
+                return this._compileBufferFill(bufExpr, bufElemType, valExpr);
+            }
+        }
 
         const valType = this._inferType(valueNode);
         const isListRhs = Boolean(valType && typeof valType === 'string' && valType.startsWith('[') && valType.endsWith(']'));
@@ -2310,6 +2450,27 @@ export class WasmEmitter {
                 return this._compileMemberAccess(node);
 
             case 'IndexAccess': {
+                const bufChain = this._unwrapBufferIndexChain(node);
+                if (bufChain) {
+                    const m = this.module;
+                    const rootExpr = this._compileExpression(bufChain.rootObj);
+                    if (rootExpr) {
+                        const bufIdx = this._addLocal(`$buf_get_${this._tempCounter++}`, binaryen.i32);
+                        const flatIdx = this._compileBufferFlatIndex(bufIdx, bufChain.indices);
+                        let getCall;
+                        let retBinType = binaryen.i32;
+                        if (bufChain.elemType === 'float32' || bufChain.elemType === 'float') {
+                            retBinType = binaryen.f32;
+                            getCall = m.call('horizon_buffer.buf_get_f32', [m.local.get(bufIdx, binaryen.i32), flatIdx], binaryen.f32);
+                        } else if (bufChain.elemType === 'float64' || bufChain.elemType === 'double') {
+                            retBinType = binaryen.f64;
+                            getCall = m.call('horizon_buffer.buf_get_f64', [m.local.get(bufIdx, binaryen.i32), flatIdx], binaryen.f64);
+                        } else {
+                            getCall = m.call('horizon_buffer.buf_get_i32', [m.local.get(bufIdx, binaryen.i32), flatIdx], binaryen.i32);
+                        }
+                        return m.block(null, [m.local.set(bufIdx, rootExpr), getCall], retBinType);
+                    }
+                }
                 const objType = this._inferType(node.object);
                 const objExpr = this._compileExpression(node.object);
                 const idxExpr = this._compileExpression(node.index);
@@ -2359,8 +2520,164 @@ export class WasmEmitter {
             }
 
             case 'ListAllocExpression': {
-                const sizeExpr = this._autoCast(this._compileExpression(node.size), binaryen.i32);
-                return this.module.call('horizon_collections.list_create', [sizeExpr], binaryen.i32);
+                const m = this.module;
+                const dims = (node.dims && node.dims.length > 0) ? node.dims : [node.size];
+                const d0Expr = dims[0] ? this._autoCast(this._compileExpression(dims[0]), binaryen.i32) : m.i32.const(0);
+
+                if (dims.length === 1) {
+                    if (!node.initValue) {
+                        return m.call('horizon_collections.list_create', [d0Expr], binaryen.i32);
+                    }
+                    const uid = this._tempCounter++;
+                    const idIdx = this._addLocal(`$lalloc_${uid}`, binaryen.i32);
+                    const initPacked = this._packListValue(this._compileExpression(node.initValue));
+                    return m.block(null, [
+                        m.local.set(idIdx, m.call('horizon_collections.list_create', [d0Expr], binaryen.i32)),
+                        m.call('horizon_collections.list_fill', [m.local.get(idIdx, binaryen.i32), initPacked], binaryen.none),
+                        m.local.get(idIdx, binaryen.i32),
+                    ], binaryen.i32);
+                }
+
+                if (dims.length === 2) {
+                    const uid = this._tempCounter++;
+                    const d0Idx = this._addLocal(`$la_d0_${uid}`, binaryen.i32);
+                    const d1Idx = this._addLocal(`$la_d1_${uid}`, binaryen.i32);
+                    const outerIdx = this._addLocal(`$la_out_${uid}`, binaryen.i32);
+                    const innerIdx = this._addLocal(`$la_in_${uid}`, binaryen.i32);
+                    const iIdx = this._addLocal(`$la_i_${uid}`, binaryen.i32);
+                    const d1Expr = this._autoCast(this._compileExpression(dims[1]), binaryen.i32);
+
+                    const stmts = [
+                        m.local.set(d0Idx, d0Expr),
+                        m.local.set(d1Idx, d1Expr),
+                        m.local.set(outerIdx, m.call('horizon_collections.list_create', [m.local.get(d0Idx, binaryen.i32)], binaryen.i32)),
+                        m.local.set(iIdx, m.i32.const(0)),
+                    ];
+                    let initIdx = -1;
+                    if (node.initValue) {
+                        initIdx = this._addLocal(`$la_init_${uid}`, binaryen.i32);
+                        stmts.push(m.local.set(initIdx, this._packListValue(this._compileExpression(node.initValue))));
+                    }
+                    const loopBody = [
+                        m.br_if(`$la_exit_${uid}`, m.i32.ge_s(m.local.get(iIdx, binaryen.i32), m.local.get(d0Idx, binaryen.i32))),
+                        m.local.set(innerIdx, m.call('horizon_collections.list_create', [m.local.get(d1Idx, binaryen.i32)], binaryen.i32)),
+                    ];
+                    if (initIdx !== -1) {
+                        loopBody.push(m.call('horizon_collections.list_fill', [m.local.get(innerIdx, binaryen.i32), m.local.get(initIdx, binaryen.i32)], binaryen.none));
+                    }
+                    loopBody.push(
+                        m.call('horizon_collections.list_set', [m.local.get(outerIdx, binaryen.i32), m.local.get(iIdx, binaryen.i32), m.local.get(innerIdx, binaryen.i32)], binaryen.none),
+                        m.local.set(iIdx, m.i32.add(m.local.get(iIdx, binaryen.i32), m.i32.const(1))),
+                        m.br(`$la_loop_${uid}`)
+                    );
+                    stmts.push(m.block(`$la_exit_${uid}`, [m.loop(`$la_loop_${uid}`, m.block(null, loopBody))]));
+                    stmts.push(m.local.get(outerIdx, binaryen.i32));
+                    return m.block(null, stmts, binaryen.i32);
+                }
+
+                // 3D list allocation: [[[T]]].alloc(d0, d1, d2, init?)
+                {
+                    const uid = this._tempCounter++;
+                    const d0Idx = this._addLocal(`$la3_d0_${uid}`, binaryen.i32);
+                    const d1Idx = this._addLocal(`$la3_d1_${uid}`, binaryen.i32);
+                    const d2Idx = this._addLocal(`$la3_d2_${uid}`, binaryen.i32);
+                    const outerIdx = this._addLocal(`$la3_out_${uid}`, binaryen.i32);
+                    const midIdx = this._addLocal(`$la3_mid_${uid}`, binaryen.i32);
+                    const innerIdx = this._addLocal(`$la3_in_${uid}`, binaryen.i32);
+                    const iIdx = this._addLocal(`$la3_i_${uid}`, binaryen.i32);
+                    const jIdx = this._addLocal(`$la3_j_${uid}`, binaryen.i32);
+                    const d1Expr = this._autoCast(this._compileExpression(dims[1]), binaryen.i32);
+                    const d2Expr = this._autoCast(this._compileExpression(dims[2]), binaryen.i32);
+
+                    const stmts = [
+                        m.local.set(d0Idx, d0Expr),
+                        m.local.set(d1Idx, d1Expr),
+                        m.local.set(d2Idx, d2Expr),
+                        m.local.set(outerIdx, m.call('horizon_collections.list_create', [m.local.get(d0Idx, binaryen.i32)], binaryen.i32)),
+                        m.local.set(iIdx, m.i32.const(0)),
+                    ];
+                    let initIdx = -1;
+                    if (node.initValue) {
+                        initIdx = this._addLocal(`$la3_init_${uid}`, binaryen.i32);
+                        stmts.push(m.local.set(initIdx, this._packListValue(this._compileExpression(node.initValue))));
+                    }
+                    const innerLoopBody = [
+                        m.br_if(`$la3_jexit_${uid}`, m.i32.ge_s(m.local.get(jIdx, binaryen.i32), m.local.get(d1Idx, binaryen.i32))),
+                        m.local.set(innerIdx, m.call('horizon_collections.list_create', [m.local.get(d2Idx, binaryen.i32)], binaryen.i32)),
+                    ];
+                    if (initIdx !== -1) {
+                        innerLoopBody.push(m.call('horizon_collections.list_fill', [m.local.get(innerIdx, binaryen.i32), m.local.get(initIdx, binaryen.i32)], binaryen.none));
+                    }
+                    innerLoopBody.push(
+                        m.call('horizon_collections.list_set', [m.local.get(midIdx, binaryen.i32), m.local.get(jIdx, binaryen.i32), m.local.get(innerIdx, binaryen.i32)], binaryen.none),
+                        m.local.set(jIdx, m.i32.add(m.local.get(jIdx, binaryen.i32), m.i32.const(1))),
+                        m.br(`$la3_jloop_${uid}`)
+                    );
+                    const outerLoopBody = [
+                        m.br_if(`$la3_iexit_${uid}`, m.i32.ge_s(m.local.get(iIdx, binaryen.i32), m.local.get(d0Idx, binaryen.i32))),
+                        m.local.set(midIdx, m.call('horizon_collections.list_create', [m.local.get(d1Idx, binaryen.i32)], binaryen.i32)),
+                        m.local.set(jIdx, m.i32.const(0)),
+                        m.block(`$la3_jexit_${uid}`, [m.loop(`$la3_jloop_${uid}`, m.block(null, innerLoopBody))]),
+                        m.call('horizon_collections.list_set', [m.local.get(outerIdx, binaryen.i32), m.local.get(iIdx, binaryen.i32), m.local.get(midIdx, binaryen.i32)], binaryen.none),
+                        m.local.set(iIdx, m.i32.add(m.local.get(iIdx, binaryen.i32), m.i32.const(1))),
+                        m.br(`$la3_iloop_${uid}`)
+                    ];
+                    stmts.push(m.block(`$la3_iexit_${uid}`, [m.loop(`$la3_iloop_${uid}`, m.block(null, outerLoopBody))]));
+                    stmts.push(m.local.get(outerIdx, binaryen.i32));
+                    return m.block(null, stmts, binaryen.i32);
+                }
+            }
+
+            case 'BufferAllocExpression': {
+                const m = this.module;
+                const elemKind = this._bufferElemKind(node.elementType);
+                const dims = node.dims || [];
+                const ndims = Math.max(1, Math.min(3, dims.length));
+                const d0 = dims[0] ? this._autoCast(this._compileExpression(dims[0]), binaryen.i32) : m.i32.const(0);
+                const d1 = dims[1] ? this._autoCast(this._compileExpression(dims[1]), binaryen.i32) : m.i32.const(1);
+                const d2 = dims[2] ? this._autoCast(this._compileExpression(dims[2]), binaryen.i32) : m.i32.const(1);
+                const isGpu = node.isGpu ? 1 : 0;
+                const allocCall = m.call('horizon_buffer.buf_alloc', [
+                    m.i32.const(elemKind),
+                    d0,
+                    d1,
+                    d2,
+                    m.i32.const(ndims),
+                    m.i32.const(isGpu)
+                ], binaryen.i32);
+                if (!node.initValue) {
+                    return allocCall;
+                }
+                const uid = this._tempCounter++;
+                const bufIdx = this._addLocal(`$balloc_${uid}`, binaryen.i32);
+                const initExpr = this._compileExpression(node.initValue);
+                return m.block(null, [
+                    m.local.set(bufIdx, allocCall),
+                    this._compileBufferFill(m.local.get(bufIdx, binaryen.i32), node.elementType, initExpr),
+                    m.local.get(bufIdx, binaryen.i32),
+                ], binaryen.i32);
+            }
+
+            case 'MoveExpression': {
+                const m = this.module;
+                if (node.expression && node.expression.type === 'Identifier') {
+                    const idx = this._getLocal(node.expression.name);
+                    if (idx !== undefined) {
+                        const entry = this.currentLocals.get(node.expression.name);
+                        const varType = entry ? entry.type : binaryen.i32;
+                        const tmpIdx = this._addLocal(`$move_${this._tempCounter++}`, varType);
+                        const zeroVal = varType === binaryen.f32 ? m.f32.const(0)
+                            : varType === binaryen.f64 ? m.f64.const(0)
+                            : varType === binaryen.i64 ? m.i64.const(0, 0)
+                            : m.i32.const(0);
+                        return m.block(null, [
+                            m.local.set(tmpIdx, m.local.get(idx, varType)),
+                            m.local.set(idx, zeroVal),
+                            m.local.get(tmpIdx, varType),
+                        ], varType);
+                    }
+                }
+                return this._compileExpression(node.expression);
             }
 
             case 'CatchFallbackExpression':
@@ -2660,6 +2977,16 @@ export class WasmEmitter {
                 if (node.member === 'vectors') {
                     return this.module.call('horizon_linalg.eigs_res_get_vectors', [objExpr], binaryen.i32);
                 }
+            }
+        }
+        if (this._bufferElemType(objType)) {
+            if (node.member === 'length' || node.member === 'size') {
+                const objExpr = this._compileExpression(node.object);
+                if (objExpr) return this.module.call('horizon_buffer.buf_len', [objExpr], binaryen.i32);
+            }
+            if (node.member === 'byteLength') {
+                const objExpr = this._compileExpression(node.object);
+                if (objExpr) return this.module.call('horizon_buffer.buf_byte_len', [objExpr], binaryen.i32);
             }
         }
         if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
@@ -3104,6 +3431,9 @@ export class WasmEmitter {
                 if (objType === 'Matrix') {
                     if (expr.member === 'rows' || expr.member === 'cols') return 'int32';
                 }
+                if (this._bufferElemType(objType)) {
+                    if (expr.member === 'length' || expr.member === 'size' || expr.member === 'byteLength') return 'int32';
+                }
                 if ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}'))) {
                     if (expr.member === 'length') return 'int32';
                 }
@@ -3116,6 +3446,12 @@ export class WasmEmitter {
         }
         if (expr.type === 'FunctionCall') {
             if (expr.callee.type === 'Identifier') {
+                if (expr.callee.name === 'Shared') {
+                    if (expr.typeArgs && expr.typeArgs[0]) return `Shared<${expr.typeArgs[0]}>`;
+                    const rawArg = (expr.args || [])[0];
+                    const inner = this._inferType(rawArg?.value || rawArg) || 'int32';
+                    return `Shared<${inner}>`;
+                }
                 const fn = this.topLevelFunctions.get(expr.callee.name);
                 if (fn) return fn.returnType;
                 if (this.structNames.has(expr.callee.name)) return expr.callee.name;
@@ -3129,15 +3465,40 @@ export class WasmEmitter {
                     }
                 }
                 if (objType && this.unitNames && this.unitNames.has(objType)) {
+                    if (methodName === 'isAlive') return 'bool';
                     const mNode = this._getUnitMethodNode(objType, methodName);
                     if (mNode && mNode.returnType) return mNode.returnType;
+                }
+                if (this._bufferElemType(objType)) {
+                    if (methodName === 'length' || methodName === 'size' || methodName === 'byteLength' || methodName === 'dim') {
+                        return 'int32';
+                    }
+                    if (methodName === 'isAlive' || methodName === 'isGpu') {
+                        return 'bool';
+                    }
+                    if (methodName === 'free' || methodName === 'fill') {
+                        return 'void';
+                    }
+                    if (methodName === 'toDevice' || methodName === 'fromDevice') {
+                        return objType;
+                    }
+                }
+                const sharedInner = this._sharedInnerType(objType);
+                if (sharedInner) {
+                    if (methodName === 'get') return sharedInner;
+                    if (methodName === 'refCount') return 'int32';
+                    if (methodName === 'isAlive') return 'bool';
+                    if (methodName === 'free') return 'void';
                 }
                 if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
                     if (methodName === 'length' || methodName === 'size' || methodName === 'indexOf') {
                         return 'int32';
                     }
-                    if (methodName === 'contains') {
+                    if (methodName === 'contains' || methodName === 'isAlive') {
                         return 'bool';
+                    }
+                    if (methodName === 'free' || methodName === 'fill') {
+                        return 'void';
                     }
                     if (methodName === 'slice' || methodName === 'filter') {
                         return objType;
@@ -3190,6 +3551,13 @@ export class WasmEmitter {
         if (expr.type === 'ListAllocExpression') {
             return `[${expr.elementType}]`;
         }
+        if (expr.type === 'BufferAllocExpression') {
+            const et = expr.elementType === 'byte' ? 'uint8' : (expr.elementType || 'uint8');
+            return `Buffer<${et}>`;
+        }
+        if (expr.type === 'MoveExpression') {
+            return this._inferType(expr.expression);
+        }
         if (expr.type === 'CatchFallbackExpression') {
             return this._inferType(expr.tryExpr) || this._inferType(expr.fallbackExpr);
         }
@@ -3197,6 +3565,8 @@ export class WasmEmitter {
             return this._inferType(expr.consequent) || this._inferType(expr.alternate);
         }
         if (expr.type === 'IndexAccess') {
+            const bufChain = this._unwrapBufferIndexChain(expr);
+            if (bufChain) return bufChain.elemType;
             const objType = this._inferType(expr.object);
             if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
                 if (this._isDictType(objType)) {
@@ -3343,6 +3713,9 @@ export class WasmEmitter {
 
                 if (methodName === 'kill') {
                     return this.module.call('horizon_rt.kill_unit', [objExpr], binaryen.none);
+                }
+                if (methodName === 'isAlive') {
+                    return this.module.call('horizon_rt.unit_is_alive', [objExpr], binaryen.i32);
                 }
                 if (methodName === 'waitUntilKilled') {
                     return this.module.nop();
@@ -3908,6 +4281,61 @@ export class WasmEmitter {
             if (node.callee.member === 'getChildren') {
                 return this.module.call('horizon_collections.list_create', [this.module.i32.const(0)], binaryen.i32);
             }
+            const bufElemType = this._bufferElemType(objType);
+            if (bufElemType) {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                const rawArgs = (node.args || []).map(a => this._compileExpression(a.value || a));
+                if (methodName === 'length' || methodName === 'size') {
+                    return this.module.call('horizon_buffer.buf_len', [objExpr], binaryen.i32);
+                }
+                if (methodName === 'byteLength') {
+                    return this.module.call('horizon_buffer.buf_byte_len', [objExpr], binaryen.i32);
+                }
+                if (methodName === 'dim') {
+                    const axisExpr = rawArgs[0] ? this._autoCast(rawArgs[0], binaryen.i32) : this.module.i32.const(0);
+                    return this.module.call('horizon_buffer.buf_dim', [objExpr, axisExpr], binaryen.i32);
+                }
+                if (methodName === 'free') {
+                    return this.module.call('horizon_buffer.buf_free', [objExpr], binaryen.none);
+                }
+                if (methodName === 'isAlive') {
+                    return this.module.call('horizon_buffer.buf_is_alive', [objExpr], binaryen.i32);
+                }
+                if (methodName === 'isGpu') {
+                    return this.module.call('horizon_buffer.buf_is_gpu', [objExpr], binaryen.i32);
+                }
+                if (methodName === 'fill') {
+                    const valExpr = rawArgs[0] || this.module.i32.const(0);
+                    return this._compileBufferFill(objExpr, bufElemType, valExpr);
+                }
+                if (methodName === 'toDevice') {
+                    const dstExpr = rawArgs[0] ? this._autoCast(rawArgs[0], binaryen.i32) : this.module.i32.const(0);
+                    return this.module.call('horizon_buffer.buf_to_device', [objExpr, dstExpr], binaryen.i32);
+                }
+                if (methodName === 'fromDevice') {
+                    const dstExpr = rawArgs[0] ? this._autoCast(rawArgs[0], binaryen.i32) : this.module.i32.const(0);
+                    return this.module.call('horizon_buffer.buf_from_device', [objExpr, dstExpr], binaryen.i32);
+                }
+            }
+            const sharedInner = this._sharedInnerType(objType);
+            if (sharedInner) {
+                const methodName = node.callee.member;
+                const objExpr = this._compileExpression(node.callee.object);
+                if (methodName === 'get') {
+                    const raw = this.module.call('horizon_rt.shared_get', [objExpr], binaryen.i32);
+                    return this._unpackListValue(raw, sharedInner);
+                }
+                if (methodName === 'refCount') {
+                    return this.module.call('horizon_rt.shared_refcount', [objExpr], binaryen.i32);
+                }
+                if (methodName === 'free') {
+                    return this.module.call('horizon_rt.shared_free', [objExpr], binaryen.none);
+                }
+                if (methodName === 'isAlive') {
+                    return this.module.call('horizon_rt.shared_is_alive', [objExpr], binaryen.i32);
+                }
+            }
             if (objType && ((objType.startsWith('[') && objType.endsWith(']')) || (objType.startsWith('{') && objType.endsWith('}')))) {
                 // Method call on a collection!
                 const methodName = node.callee.member;
@@ -3924,6 +4352,19 @@ export class WasmEmitter {
 
                 if (methodName === 'length' || methodName === 'size') {
                     return this.module.call('horizon_collections.list_len', [objExpr], binaryen.i32);
+                }
+
+                if (methodName === 'free') {
+                    return this.module.call('horizon_collections.list_free', [objExpr], binaryen.none);
+                }
+
+                if (methodName === 'isAlive') {
+                    return this.module.call('horizon_collections.list_is_alive', [objExpr], binaryen.i32);
+                }
+
+                if (methodName === 'fill') {
+                    const valExpr = callArgs[1] !== undefined ? this._packListValue(callArgs[1]) : this.module.i32.const(0);
+                    return this.module.call('horizon_collections.list_fill', [objExpr, valExpr], binaryen.none);
                 }
 
                 if (methodName === 'slice') {
@@ -4003,6 +4444,11 @@ export class WasmEmitter {
         let calleeName = '';
         if (node.callee.type === 'Identifier') {
             calleeName = node.callee.name;
+            if (calleeName === 'Shared') {
+                const rawArg = (node.args || [])[0];
+                const argExpr = rawArg ? this._compileExpression(rawArg.value || rawArg) : this.module.i32.const(0);
+                return this.module.call('horizon_rt.shared_create', [this._packListValue(argExpr)], binaryen.i32);
+            }
             if (this.topLevelFunctions.has(calleeName)) {
                 const fnDecl = this.topLevelFunctions.get(calleeName);
                 const params = fnDecl.parameters || [];

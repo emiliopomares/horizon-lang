@@ -404,6 +404,12 @@ export class CppEmitter {
         if (expr.type === 'ListAllocExpression') {
             return `Horizon::HorizonList<${this.mapType(expr.elementType)}>`;
         }
+        if (expr.type === 'BufferAllocExpression') {
+            return `Horizon::HorizonBuffer<${this.mapType(expr.elementType)}>`;
+        }
+        if (expr.type === 'MoveExpression') {
+            return this.getExpressionType(expr.expression);
+        }
         if (expr.type === 'FunctionCall') {
             if (expr._sliceBroadcast) {
                 return (!expr._sliceReturnType || expr._sliceReturnType === 'void')
@@ -503,6 +509,28 @@ export class CppEmitter {
                             return 'int32_t';
                         }
                     }
+                    if (objType.startsWith('HorizonBuffer<') || objType.startsWith('Horizon::HorizonBuffer<')) {
+                        const mName = expr.callee.member;
+                        const callArgs = expr.args || expr.arguments || [];
+                        if (mName === 'toDevice' || mName === 'fromDevice') {
+                            return callArgs.length === 0
+                                ? `Horizon::System::TaskFuture<${objType}>`
+                                : 'Horizon::System::TaskFuture<void>';
+                        }
+                        if (mName === 'length' || mName === 'size' || mName === 'byteLength' || mName === 'dim') {
+                            return 'size_t';
+                        }
+                        if (mName === 'isAlive' || mName === 'isGpu') {
+                            return 'bool';
+                        }
+                    }
+                    if (objType.startsWith('HorizonShared<') || objType.startsWith('Horizon::HorizonShared<')) {
+                        const elemCpp = objType.slice(objType.indexOf('<') + 1, objType.lastIndexOf('>'));
+                        const mName = expr.callee.member;
+                        if (mName === 'get') return elemCpp;
+                        if (mName === 'refCount') return 'int';
+                        if (mName === 'isAlive') return 'bool';
+                    }
                     const { baseClassName } = this._extractBaseClassName(objType);
                     const userRet = this.userMethodReturnTypes.get(`${baseClassName}.${expr.callee.member}`);
                     if (userRet) return this.mapType(userRet);
@@ -518,6 +546,12 @@ export class CppEmitter {
                     }
                 }
             } else if (expr.callee?.type === 'Identifier') {
+                if (expr.callee.name === 'Shared') {
+                    const rawArg = (expr.args || expr.arguments)?.[0];
+                    const arg = rawArg?.value ?? rawArg;
+                    const innerT = arg ? this.getExpressionType(arg) : null;
+                    return innerT ? `Horizon::HorizonShared<${innerT}>` : 'Horizon::HorizonShared<auto>';
+                }
                 const fnRet = _resolveUserFnCppType(expr.callee.name);
                 if (fnRet) return fnRet;
                 const found = this._findModuleSymbol(expr.callee.name);
@@ -534,6 +568,12 @@ export class CppEmitter {
             const objType = this.getExpressionType(expr.object);
             if (objType && (objType.startsWith('HorizonList<') || objType.startsWith('Horizon::HorizonList<'))) {
                 return objType.slice(objType.indexOf('<') + 1, objType.lastIndexOf('>'));
+            }
+            let root = expr.object;
+            while (root && root.type === 'IndexAccess') root = root.object;
+            const rootType = this.getExpressionType(root);
+            if (rootType && (rootType.startsWith('HorizonBuffer<') || rootType.startsWith('Horizon::HorizonBuffer<'))) {
+                return rootType.slice(rootType.indexOf('<') + 1, rootType.lastIndexOf('>'));
             }
         }
         return null;
@@ -577,6 +617,16 @@ export class CppEmitter {
                 return `Horizon::System::TaskFuture<${mappedInner}>`;
             }
 
+            if (t === 'Bytes') return 'Horizon::HorizonBuffer<uint8_t>';
+            if (t.startsWith('Buffer<') && t.endsWith('>')) {
+                const inner = t.slice(7, -1).trim();
+                return `Horizon::HorizonBuffer<${this.mapType(inner)}>`;
+            }
+            if (t.startsWith('Shared<') && t.endsWith('>')) {
+                const inner = t.slice(7, -1).trim();
+                return `Horizon::HorizonShared<${this.mapType(inner)}>`;
+            }
+
             if (t.startsWith('[') && t.endsWith(']')) {
                 return `Horizon::HorizonList<${this.mapType(t.slice(1, -1))}>`;
             }
@@ -608,7 +658,7 @@ export class CppEmitter {
             if (t === 'int16') return 'int16_t';
             if (t === 'int32' || t === 'Int32' || t === 'int') return 'int32_t';
             if (t === 'int64') return 'int64_t';
-            if (t === 'uint8') return 'uint8_t';
+            if (t === 'uint8' || t === 'byte') return 'uint8_t';
             if (t === 'uint16') return 'uint16_t';
             if (t === 'uint32') return 'uint32_t';
             if (t === 'uint64') return 'uint64_t';
@@ -1654,6 +1704,12 @@ export class CppEmitter {
             }
 
             case 'VariableDeclaration': {
+                if (node.name === '_') {
+                    return node.value ? `(void)(${this.visit(node.value)})` : '';
+                }
+                if (node.isGpu && node.value && node.value.type === 'BufferAllocExpression') {
+                    node.value.isGpu = true;
+                }
                 if (node._hoistedInState) {
                     this.declaredVars.add(node.name);
                     if (node.value) {
@@ -1693,6 +1749,11 @@ export class CppEmitter {
 
             case 'Assignment': {
                 const targetNode = node.target;
+                if (targetNode?.type === 'Identifier' && targetNode.name === '_') {
+                    const value = this.visit(node.value);
+                    if (node.operator === '.=') return `(void)((${value}).get())`;
+                    return `(void)(${value})`;
+                }
                 if (targetNode?.type === 'SliceExpression' || (targetNode?.type === 'MemberAccess' && targetNode._sliceBroadcast)) {
                     return this._emitSliceAssignment(targetNode, node.value, node.operator);
                 }
@@ -1871,12 +1932,45 @@ export class CppEmitter {
 
             case 'ListAllocExpression': {
                 const elemT = this.mapType(node.elementType);
-                const sz = this.visit(node.size);
-                return `Horizon::HorizonList<${elemT}>::alloc(${sz})`;
+                const listCpp = `Horizon::HorizonList<${elemT}>`;
+                const dims = (node.dims && node.dims.length > 0) ? node.dims : [node.size];
+                const dimStrs = dims.map(d => this.visit(d));
+                if (dims.length === 1) {
+                    if (node.initValue != null) {
+                        return `${listCpp}::alloc(${dimStrs[0]}, static_cast<${elemT}>(${this.visit(node.initValue)}))`;
+                    }
+                    return `${listCpp}::alloc(${dimStrs[0]})`;
+                }
+                if (node.initValue != null) {
+                    return `Horizon::allocListNDInit<${listCpp}>(${dimStrs.join(', ')}, ${this.visit(node.initValue)})`;
+                }
+                return `Horizon::allocListND<${listCpp}>(${dimStrs.join(', ')})`;
+            }
+
+            case 'BufferAllocExpression': {
+                const elemT = this.mapType(node.elementType);
+                const dims = (node.dims && node.dims.length > 0) ? node.dims : [];
+                const dimStrs = dims.length > 0
+                    ? dims.map(d => `static_cast<size_t>(${this.visit(d)})`)
+                    : ['static_cast<size_t>(0)'];
+                const gpuFlag = node.isGpu ? 'true' : 'false';
+                const allocExpr = `Horizon::HorizonBuffer<${elemT}>::alloc({${dimStrs.join(', ')}}, ${gpuFlag})`;
+                if (node.initValue != null) {
+                    return `([&]() { auto _buf = ${allocExpr}; _buf.fill(static_cast<${elemT}>(${this.visit(node.initValue)})); return _buf; }())`;
+                }
+                return allocExpr;
+            }
+
+            case 'MoveExpression': {
+                return `std::move(${this.visit(node.expression)})`;
             }
 
             case 'FunctionCall': {
                 if (node._sliceBroadcast) return this._emitSliceBroadcastCall(node);
+                if (node.callee?.type === 'Identifier' && node.callee.name === 'Shared') {
+                    const argsStr = (node.args || []).map(arg => this.visit(arg.value ?? arg)).join(', ');
+                    return `Horizon::makeShared(${argsStr})`;
+                }
                 if (node._isHierarchyQuery ||
                     (node.callee?.type === 'MemberAccess' &&
                      (node.callee.member === 'getChildren' || node.callee.member === 'getOffspring') &&
@@ -1950,6 +2044,9 @@ export class CppEmitter {
                 if (node.callee?.type === 'MemberAccess' && node.callee.member === 'length' && calleeStr.endsWith('.size()') && (!node.args || node.args.length === 0)) {
                     return calleeStr;
                 }
+                if (node.callee?.type === 'MemberAccess' && node.callee.member === 'byteLength' && calleeStr.endsWith('.byteLength()') && (!node.args || node.args.length === 0)) {
+                    return calleeStr;
+                }
 
                 return `${calleeStr}(${argsStr})`;
             }
@@ -1997,6 +2094,9 @@ export class CppEmitter {
                 if (objType === 'Horizon::System::State' && (node.member === 'parent' || node.member === 'children' || node.member === 'siblings')) {
                     return `${objStr}.${node.member}()`;
                 }
+                if (objType && (objType.startsWith('HorizonBuffer<') || objType.startsWith('Horizon::HorizonBuffer<')) && node.member === 'byteLength') {
+                    return `${objStr}.byteLength()`;
+                }
 
                 let op = '.';
                 if (objType) {
@@ -2004,7 +2104,10 @@ export class CppEmitter {
                                           !objType.includes('Dataflow::Inlet') &&
                                           !objType.includes('Dataflow::Outlet') &&
                                           !objType.endsWith('*');
-                    if (objType.startsWith('HorizonList<') || objType.startsWith('Horizon::HorizonList<') || objType.startsWith('Horizon::HorizonMap<')) {
+                    if (objType.startsWith('HorizonList<') || objType.startsWith('Horizon::HorizonList<') ||
+                        objType.startsWith('Horizon::HorizonMap<') ||
+                        objType.startsWith('HorizonBuffer<') || objType.startsWith('Horizon::HorizonBuffer<') ||
+                        objType.startsWith('HorizonShared<') || objType.startsWith('Horizon::HorizonShared<')) {
                         op = '.';
                     } else if (this._mapExceptionCppClass(objType) || objType.startsWith('Horizon::System::') && objType.endsWith('Exception')) {
                         op = '.';
@@ -2076,6 +2179,27 @@ export class CppEmitter {
                         return `(${obj})${acc}${node._customIndexMethod}(${idx})`;
                     }
                     return `([&]() { auto&& _wa = ${obj}; return _wa${acc}${node._customIndexMethod}(static_cast<int32_t>(Horizon::System::wrap_index(static_cast<int64_t>(${idx}), static_cast<size_t>(_wa${acc}${node._customSizeMethod}())))); }())`;
+                }
+                if (node.object?.type === 'IndexAccess') {
+                    const indices = [];
+                    let curr = node;
+                    while (curr && curr.type === 'IndexAccess') {
+                        indices.push({ index: curr.index, wrap: curr.wrap });
+                        curr = curr.object;
+                    }
+                    indices.reverse();
+                    const rootType = this.getExpressionType(curr);
+                    if (rootType && (rootType.startsWith('HorizonBuffer<') || rootType.startsWith('Horizon::HorizonBuffer<'))) {
+                        const rootStr = this.visit(curr);
+                        const idxStrs = indices.map((item, axis) => {
+                            const idxCode = this.visit(item.index);
+                            if (item.wrap) {
+                                return `Horizon::System::wrap_index(static_cast<int64_t>(${idxCode}), ${rootStr}.dim(${axis}))`;
+                            }
+                            return `static_cast<size_t>(${idxCode})`;
+                        });
+                        return `${rootStr}.at(${idxStrs.join(', ')})`;
+                    }
                 }
                 if (!node.wrap) {
                     return `${this.visit(node.object)}[${this.visit(node.index)}]`;

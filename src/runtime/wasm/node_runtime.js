@@ -25,6 +25,14 @@ export class NodeWasmRuntime {
         this.nextCollectionId = 1;
         this.globalHp = 0x10000;
 
+        // Horizon Contiguous Buffer mappings
+        this.buffers = new Map();
+        this.nextBufferId = 1;
+
+        // Horizon Shared<T> mappings
+        this.sharedStore = new Map();
+        this.nextSharedId = 1;
+
         // Linalg mappings
         this.linalgStore = new Map();
         this.nextLinalgId = 1;
@@ -174,6 +182,37 @@ export class NodeWasmRuntime {
                             if (i !== -1) list.splice(i, 1);
                         }
                     }
+                },
+                unit_is_alive: (unitPtr) => {
+                    return (unitPtr !== 0 && !self.killedUnits.has(unitPtr)) ? 1 : 0;
+                },
+                shared_create: (val) => {
+                    const id = self.nextSharedId++;
+                    self.sharedStore.set(id, { val, refCount: 1, alive: true });
+                    return id;
+                },
+                shared_get: (id) => {
+                    const box = self.sharedStore.get(id);
+                    return (box && box.alive) ? box.val : 0;
+                },
+                shared_refcount: (id) => {
+                    const box = self.sharedStore.get(id);
+                    return (box && box.alive) ? box.refCount : 0;
+                },
+                shared_free: (id) => {
+                    const box = self.sharedStore.get(id);
+                    if (box && box.alive) {
+                        box.refCount = Math.max(0, box.refCount - 1);
+                        if (box.refCount === 0) {
+                            box.alive = false;
+                            box.val = 0;
+                            self.sharedStore.delete(id);
+                        }
+                    }
+                },
+                shared_is_alive: (id) => {
+                    const box = self.sharedStore.get(id);
+                    return (box && box.alive) ? 1 : 0;
                 },
                 debug_i32: (val) => {
                     process.stderr.write(`[debug] i32: ${val}\n`);
@@ -560,7 +599,25 @@ export class NodeWasmRuntime {
                 },
                 list_len: (id) => {
                     const list = self.collections.get(id);
-                    return list ? list.data.length : 0;
+                    return (list && !list.freed) ? list.data.length : 0;
+                },
+                list_free: (id) => {
+                    const list = self.collections.get(id);
+                    if (list && list.type === 'list') {
+                        list.data.length = 0;
+                        list.freed = true;
+                        self.collections.delete(id);
+                    }
+                },
+                list_is_alive: (id) => {
+                    const list = self.collections.get(id);
+                    return (list && !list.freed) ? 1 : 0;
+                },
+                list_fill: (id, val) => {
+                    const list = self.collections.get(id);
+                    if (list && !list.freed && Array.isArray(list.data)) {
+                        list.data.fill(val);
+                    }
                 },
                 list_slice: (id, start, stop, step) => {
                     const list = self.collections.get(id);
@@ -698,6 +755,161 @@ export class NodeWasmRuntime {
                     self.output[self.output.length - 1] += s;
                 }
             },
+
+            horizon_buffer: (() => {
+                const makeTypedArray = (elemKind, count) => {
+                    switch (elemKind) {
+                        case 0: return new Uint8Array(count);
+                        case 1: return new Int32Array(count);
+                        case 2: return new Uint32Array(count);
+                        case 3: return new Float32Array(count);
+                        case 4: return new Float64Array(count);
+                        default: return new Int32Array(count);
+                    }
+                };
+                return {
+                    buf_alloc: (elemKind, d0, d1, d2, ndims, isGpu) => {
+                        const n = Math.max(1, Math.min(3, ndims | 0));
+                        const s0 = Math.max(0, d0 | 0);
+                        const s1 = n >= 2 ? Math.max(0, d1 | 0) : 1;
+                        const s2 = n >= 3 ? Math.max(0, d2 | 0) : 1;
+                        const shape = n === 3 ? [s0, s1, s2] : (n === 2 ? [s0, s1] : [s0]);
+                        const count = s0 * s1 * s2;
+                        const data = makeTypedArray(elemKind, count);
+                        const id = self.nextBufferId++;
+                        self.buffers.set(id, {
+                            data,
+                            elemKind,
+                            shape,
+                            count,
+                            isGpu: Boolean(isGpu),
+                            alive: true,
+                            generation: 1,
+                            gpuBuf: null,
+                        });
+                        return id;
+                    },
+                    buf_free: (id) => {
+                        const buf = self.buffers.get(id);
+                        if (!buf) return;
+                        buf.data = null;
+                        buf.alive = false;
+                        buf.count = 0;
+                        buf.generation++;
+                        if (buf.gpuBuf) {
+                            try { buf.gpuBuf.destroy(); } catch (e) {}
+                            buf.gpuBuf = null;
+                        }
+                    },
+                    buf_is_alive: (id) => {
+                        const buf = self.buffers.get(id);
+                        return (buf && buf.alive) ? 1 : 0;
+                    },
+                    buf_is_gpu: (id) => {
+                        const buf = self.buffers.get(id);
+                        return (buf && buf.alive && buf.isGpu) ? 1 : 0;
+                    },
+                    buf_len: (id) => {
+                        const buf = self.buffers.get(id);
+                        return (buf && buf.alive) ? buf.count : 0;
+                    },
+                    buf_byte_len: (id) => {
+                        const buf = self.buffers.get(id);
+                        return (buf && buf.alive && buf.data) ? buf.data.byteLength : 0;
+                    },
+                    buf_dim: (id, axis) => {
+                        const buf = self.buffers.get(id);
+                        return (buf && buf.alive && axis >= 0 && axis < buf.shape.length) ? buf.shape[axis] : 0;
+                    },
+                    buf_get_i32: (id, idx) => {
+                        const buf = self.buffers.get(id);
+                        return (buf && buf.alive && buf.data && idx >= 0 && idx < buf.count) ? (buf.data[idx] | 0) : 0;
+                    },
+                    buf_set_i32: (id, idx, val) => {
+                        const buf = self.buffers.get(id);
+                        if (buf && buf.alive && buf.data && idx >= 0 && idx < buf.count) buf.data[idx] = val;
+                    },
+                    buf_get_f32: (id, idx) => {
+                        const buf = self.buffers.get(id);
+                        return (buf && buf.alive && buf.data && idx >= 0 && idx < buf.count) ? Math.fround(buf.data[idx]) : 0.0;
+                    },
+                    buf_set_f32: (id, idx, val) => {
+                        const buf = self.buffers.get(id);
+                        if (buf && buf.alive && buf.data && idx >= 0 && idx < buf.count) buf.data[idx] = val;
+                    },
+                    buf_get_f64: (id, idx) => {
+                        const buf = self.buffers.get(id);
+                        return (buf && buf.alive && buf.data && idx >= 0 && idx < buf.count) ? Number(buf.data[idx]) : 0.0;
+                    },
+                    buf_set_f64: (id, idx, val) => {
+                        const buf = self.buffers.get(id);
+                        if (buf && buf.alive && buf.data && idx >= 0 && idx < buf.count) buf.data[idx] = val;
+                    },
+                    buf_fill_i32: (id, val) => {
+                        const buf = self.buffers.get(id);
+                        if (buf && buf.alive && buf.data) buf.data.fill(val);
+                    },
+                    buf_fill_f32: (id, val) => {
+                        const buf = self.buffers.get(id);
+                        if (buf && buf.alive && buf.data) buf.data.fill(val);
+                    },
+                    buf_fill_f64: (id, val) => {
+                        const buf = self.buffers.get(id);
+                        if (buf && buf.alive && buf.data) buf.data.fill(val);
+                    },
+                    buf_to_device: (srcId, dstId) => {
+                        const src = self.buffers.get(srcId);
+                        if (!src || !src.alive || !src.data) return 0;
+                        if (dstId > 0) {
+                            const dst = self.buffers.get(dstId);
+                            if (dst && dst.alive && dst.data) {
+                                dst.data.set(src.data.subarray(0, Math.min(src.data.length, dst.data.length)));
+                                dst.isGpu = true;
+                            }
+                            return dstId;
+                        }
+                        const cloned = makeTypedArray(src.elemKind, src.count);
+                        cloned.set(src.data);
+                        const newId = self.nextBufferId++;
+                        self.buffers.set(newId, {
+                            data: cloned,
+                            elemKind: src.elemKind,
+                            shape: src.shape.slice(),
+                            count: src.count,
+                            isGpu: true,
+                            alive: true,
+                            generation: 1,
+                            gpuBuf: null,
+                        });
+                        return newId;
+                    },
+                    buf_from_device: (srcId, dstId) => {
+                        const src = self.buffers.get(srcId);
+                        if (!src || !src.alive || !src.data) return 0;
+                        if (dstId > 0) {
+                            const dst = self.buffers.get(dstId);
+                            if (dst && dst.alive && dst.data) {
+                                dst.data.set(src.data.subarray(0, Math.min(src.data.length, dst.data.length)));
+                            }
+                            return dstId;
+                        }
+                        const cloned = makeTypedArray(src.elemKind, src.count);
+                        cloned.set(src.data);
+                        const newId = self.nextBufferId++;
+                        self.buffers.set(newId, {
+                            data: cloned,
+                            elemKind: src.elemKind,
+                            shape: src.shape.slice(),
+                            count: src.count,
+                            isGpu: false,
+                            alive: true,
+                            generation: 1,
+                            gpuBuf: null,
+                        });
+                        return newId;
+                    },
+                };
+            })(),
 
             horizon_async: {
                 delay: (seconds) => {
@@ -1243,6 +1455,12 @@ if (!isMainThread) {
                     check_delay: () => 1,
                     register_behavior: () => {},
                     kill_unit: () => {},
+                    unit_is_alive: () => 0,
+                    shared_create: () => 0,
+                    shared_get: () => 0,
+                    shared_refcount: () => 0,
+                    shared_free: () => {},
+                    shared_is_alive: () => 0,
                     debug_i32: (val) => process.stderr.write(`[worker-debug] i32: ${val}\n`),
                     grow_memory: () => -1,
                     parallel_for: () => {},
@@ -1292,7 +1510,30 @@ if (!isMainThread) {
                     list_get: () => 0,
                     list_set: () => {},
                     list_len: () => 0,
+                    list_free: () => {},
+                    list_is_alive: () => 0,
+                    list_fill: () => {},
                     list_to_string: () => 0,
+                },
+                horizon_buffer: {
+                    buf_alloc: () => 0,
+                    buf_free: () => {},
+                    buf_is_alive: () => 0,
+                    buf_is_gpu: () => 0,
+                    buf_len: () => 0,
+                    buf_byte_len: () => 0,
+                    buf_dim: () => 0,
+                    buf_get_i32: () => 0,
+                    buf_set_i32: () => {},
+                    buf_get_f32: () => 0.0,
+                    buf_set_f32: () => {},
+                    buf_get_f64: () => 0.0,
+                    buf_set_f64: () => {},
+                    buf_fill_i32: () => {},
+                    buf_fill_f32: () => {},
+                    buf_fill_f64: () => {},
+                    buf_to_device: () => 0,
+                    buf_from_device: () => 0,
                 },
                 horizon_linalg: {
                     matrix_create: (rows, cols) => {

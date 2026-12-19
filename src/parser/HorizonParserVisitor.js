@@ -660,6 +660,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#GenericTypeMethodExpr.
+	visitGenericTypeMethodExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#QualifiedNameExpr.
 	visitQualifiedNameExpr(ctx) {
 	  return this.visitChildren(ctx);
@@ -680,6 +686,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#AsyncBlockExpr.
 	visitAsyncBlockExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#MoveExpr.
+	visitMoveExpr(ctx) {
 	  return this.visitChildren(ctx);
 	}
 

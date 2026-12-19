@@ -227,6 +227,15 @@ namespace Horizon {
         static HorizonList<T> alloc(size_t size) {
             return HorizonList<T>(size);
         }
+        static HorizonList<T> alloc(size_t size, const T& initVal) {
+            return HorizonList<T>(size, initVal);
+        }
+
+        void free() {
+            this->clear();
+            this->shrink_to_fit();
+        }
+        bool isAlive() const { return true; }
 
         void append(const T& val) { this->push_back(val); }
         void remove(const T& val) { auto it = std::find(this->begin(), this->end(), val); if (it != this->end()) this->erase(it); }
@@ -482,6 +491,42 @@ namespace Horizon {
             return ss.str();
         }
     };
+
+    // Recursive N-D HorizonList allocation helpers
+    template<typename ListT>
+    inline ListT allocListND(size_t d0) {
+        return ListT::alloc(d0);
+    }
+
+    template<typename ListT, typename... RestDims>
+    requires (sizeof...(RestDims) > 0)
+    inline ListT allocListND(size_t d0, RestDims... rest) {
+        using InnerT = typename ListT::value_type;
+        ListT result;
+        result.reserve(d0);
+        for (size_t i = 0; i < d0; ++i) {
+            result.push_back(allocListND<InnerT>(rest...));
+        }
+        return result;
+    }
+
+    template<typename ListT, typename InitT>
+    inline ListT allocListNDInit(size_t d0, const InitT& initVal) {
+        using ElemT = typename ListT::value_type;
+        return ListT::alloc(d0, static_cast<ElemT>(initVal));
+    }
+
+    template<typename ListT, typename... RestArgs>
+    requires (sizeof...(RestArgs) > 1)
+    inline ListT allocListNDInit(size_t d0, RestArgs&&... rest) {
+        using InnerT = typename ListT::value_type;
+        ListT result;
+        result.reserve(d0);
+        for (size_t i = 0; i < d0; ++i) {
+            result.push_back(allocListNDInit<InnerT>(std::forward<RestArgs>(rest)...));
+        }
+        return result;
+    }
 
     template<typename K, typename V> class HorizonMap : public std::map<K, V> {
     public:
@@ -2064,6 +2109,7 @@ namespace Horizon {
                 static BaseUnit* current() { return current_unit; }
 
                 bool _isKilledNode() const override { return _is_killed.load(std::memory_order_acquire); }
+                bool isAlive() const { return !_is_killed.load(std::memory_order_acquire); }
                 void _killIfUnit() override { this->kill(); }
 
                 inline void wait();
@@ -3432,11 +3478,279 @@ namespace Horizon {
 
     }
     
+    // ─── HorizonBuffer<T> (contiguous N-D buffer with RAII, .free(), generational counter, @gpu) ───
+    template<typename T>
+    class HorizonBuffer {
+    public:
+        struct Impl {
+            std::unique_ptr<T[]> data;
+            size_t count = 0;
+            std::vector<size_t> shape;
+            uint32_t generation = 1;
+            bool gpuResident = false;
+            bool alive = false;
+        };
+
+        std::shared_ptr<Impl> impl;
+
+        HorizonBuffer() = default;
+        explicit HorizonBuffer(std::shared_ptr<Impl> p) : impl(std::move(p)) {}
+
+        static HorizonBuffer<T> alloc(std::initializer_list<size_t> dims, bool gpu = false) {
+            return alloc(std::vector<size_t>(dims.begin(), dims.end()), gpu);
+        }
+
+        static HorizonBuffer<T> alloc(const std::vector<size_t>& dims, bool gpu = false) {
+            auto blk = std::make_shared<Impl>();
+            size_t total = dims.empty() ? 0 : 1;
+            for (size_t d : dims) {
+                total *= d;
+            }
+            blk->shape = dims;
+            blk->count = total;
+            blk->gpuResident = gpu;
+            blk->alive = true;
+            blk->generation = 1;
+            if (total > 0) {
+                blk->data = std::make_unique<T[]>(total);
+            }
+            return HorizonBuffer<T>(std::move(blk));
+        }
+
+        size_t length() const { return (impl && impl->alive) ? impl->count : 0; }
+        size_t size() const { return length(); }
+        size_t byteLength() const { return length() * sizeof(T); }
+        size_t dim(size_t axis) const {
+            return (impl && impl->alive && axis < impl->shape.size()) ? impl->shape[axis] : 0;
+        }
+        uint32_t generation() const { return impl ? impl->generation : 0; }
+
+        void free() {
+            if (impl && impl->alive) {
+                impl->data.reset();
+                impl->count = 0;
+                impl->shape.clear();
+                impl->alive = false;
+                impl->generation++;
+            }
+        }
+
+        bool isAlive() const { return impl && impl->alive; }
+        bool isGpu() const { return impl && impl->gpuResident; }
+
+        T* data_ptr() { return (impl && impl->alive) ? impl->data.get() : nullptr; }
+        const T* data_ptr() const { return (impl && impl->alive) ? impl->data.get() : nullptr; }
+
+        void _checkAlive() const {
+            if (!impl || !impl->alive) {
+                throw Horizon::System::KilledException("Buffer use after free or move");
+            }
+        }
+
+        void fill(const T& val) {
+            _checkAlive();
+            if (impl->data && impl->count > 0) {
+                std::fill(impl->data.get(), impl->data.get() + impl->count, val);
+            }
+        }
+
+        T& operator[](size_t idx) {
+            _checkAlive();
+            if (idx >= impl->count) {
+                throw Horizon::System::RuntimeException("Buffer index out of bounds: " + std::to_string(idx) + " >= " + std::to_string(impl->count));
+            }
+            return impl->data[idx];
+        }
+
+        const T& operator[](size_t idx) const {
+            _checkAlive();
+            if (idx >= impl->count) {
+                throw Horizon::System::RuntimeException("Buffer index out of bounds: " + std::to_string(idx) + " >= " + std::to_string(impl->count));
+            }
+            return impl->data[idx];
+        }
+
+        T& at(size_t i0) { return (*this)[i0]; }
+        const T& at(size_t i0) const { return (*this)[i0]; }
+
+        T& at(size_t i0, size_t i1) {
+            _checkAlive();
+            if (impl->shape.size() < 2) {
+                throw Horizon::System::RuntimeException("Buffer rank mismatch for 2D indexing");
+            }
+            if (i0 >= impl->shape[0] || i1 >= impl->shape[1]) {
+                throw Horizon::System::RuntimeException("Buffer 2D index out of bounds");
+            }
+            return impl->data[i0 * impl->shape[1] + i1];
+        }
+
+        const T& at(size_t i0, size_t i1) const {
+            _checkAlive();
+            if (impl->shape.size() < 2) {
+                throw Horizon::System::RuntimeException("Buffer rank mismatch for 2D indexing");
+            }
+            if (i0 >= impl->shape[0] || i1 >= impl->shape[1]) {
+                throw Horizon::System::RuntimeException("Buffer 2D index out of bounds");
+            }
+            return impl->data[i0 * impl->shape[1] + i1];
+        }
+
+        T& at(size_t i0, size_t i1, size_t i2) {
+            _checkAlive();
+            if (impl->shape.size() < 3) {
+                throw Horizon::System::RuntimeException("Buffer rank mismatch for 3D indexing");
+            }
+            if (i0 >= impl->shape[0] || i1 >= impl->shape[1] || i2 >= impl->shape[2]) {
+                throw Horizon::System::RuntimeException("Buffer 3D index out of bounds");
+            }
+            return impl->data[(i0 * impl->shape[1] + i1) * impl->shape[2] + i2];
+        }
+
+        const T& at(size_t i0, size_t i1, size_t i2) const {
+            _checkAlive();
+            if (impl->shape.size() < 3) {
+                throw Horizon::System::RuntimeException("Buffer rank mismatch for 3D indexing");
+            }
+            if (i0 >= impl->shape[0] || i1 >= impl->shape[1] || i2 >= impl->shape[2]) {
+                throw Horizon::System::RuntimeException("Buffer 3D index out of bounds");
+            }
+            return impl->data[(i0 * impl->shape[1] + i1) * impl->shape[2] + i2];
+        }
+
+        T& at(size_t i0, size_t i1, size_t i2, size_t i3) {
+            _checkAlive();
+            if (impl->shape.size() < 4) {
+                throw Horizon::System::RuntimeException("Buffer rank mismatch for 4D indexing");
+            }
+            if (i0 >= impl->shape[0] || i1 >= impl->shape[1] || i2 >= impl->shape[2] || i3 >= impl->shape[3]) {
+                throw Horizon::System::RuntimeException("Buffer 4D index out of bounds");
+            }
+            return impl->data[((i0 * impl->shape[1] + i1) * impl->shape[2] + i2) * impl->shape[3] + i3];
+        }
+
+        const T& at(size_t i0, size_t i1, size_t i2, size_t i3) const {
+            _checkAlive();
+            if (impl->shape.size() < 4) {
+                throw Horizon::System::RuntimeException("Buffer rank mismatch for 4D indexing");
+            }
+            if (i0 >= impl->shape[0] || i1 >= impl->shape[1] || i2 >= impl->shape[2] || i3 >= impl->shape[3]) {
+                throw Horizon::System::RuntimeException("Buffer 4D index out of bounds");
+            }
+            return impl->data[((i0 * impl->shape[1] + i1) * impl->shape[2] + i2) * impl->shape[3] + i3];
+        }
+
+        HorizonBuffer<T> _clone(bool targetGpu) const {
+            _checkAlive();
+            HorizonBuffer<T> out = HorizonBuffer<T>::alloc(impl->shape, targetGpu);
+            if (impl->count > 0 && impl->data && out.impl->data) {
+                std::copy(impl->data.get(), impl->data.get() + impl->count, out.impl->data.get());
+            }
+            return out;
+        }
+
+        Horizon::System::TaskFuture<HorizonBuffer<T>> toDevice() const {
+            HorizonBuffer<T> selfCopy = *this;
+            return Horizon::System::spawn_task([selfCopy]() {
+                return selfCopy._clone(true);
+            });
+        }
+
+        Horizon::System::TaskFuture<void> toDevice(HorizonBuffer<T>& dst) const {
+            HorizonBuffer<T> selfCopy = *this;
+            HorizonBuffer<T> dstCopy = dst;
+            return Horizon::System::spawn_task([selfCopy, dstCopy]() mutable {
+                selfCopy._checkAlive();
+                dstCopy._checkAlive();
+                size_t n = std::min(selfCopy.impl->count, dstCopy.impl->count);
+                if (n > 0 && selfCopy.impl->data && dstCopy.impl->data) {
+                    std::copy(selfCopy.impl->data.get(), selfCopy.impl->data.get() + n, dstCopy.impl->data.get());
+                }
+                dstCopy.impl->gpuResident = true;
+            });
+        }
+
+        Horizon::System::TaskFuture<HorizonBuffer<T>> fromDevice() const {
+            HorizonBuffer<T> selfCopy = *this;
+            return Horizon::System::spawn_task([selfCopy]() {
+                return selfCopy._clone(false);
+            });
+        }
+
+        Horizon::System::TaskFuture<void> fromDevice(HorizonBuffer<T>& dst) const {
+            HorizonBuffer<T> selfCopy = *this;
+            HorizonBuffer<T> dstCopy = dst;
+            return Horizon::System::spawn_task([selfCopy, dstCopy]() mutable {
+                selfCopy._checkAlive();
+                dstCopy._checkAlive();
+                size_t n = std::min(selfCopy.impl->count, dstCopy.impl->count);
+                if (n > 0 && selfCopy.impl->data && dstCopy.impl->data) {
+                    std::copy(selfCopy.impl->data.get(), selfCopy.impl->data.get() + n, dstCopy.impl->data.get());
+                }
+                dstCopy.impl->gpuResident = false;
+            });
+        }
+
+        std::string toString() const {
+            if (!impl || !impl->alive) return "Buffer(<freed>)";
+            std::stringstream ss;
+            ss << "Buffer(";
+            for (size_t i = 0; i < impl->shape.size(); ++i) {
+                if (i > 0) ss << "x";
+                ss << impl->shape[i];
+            }
+            if (impl->gpuResident) ss << ", @gpu";
+            ss << ")";
+            return ss.str();
+        }
+    };
+
+    // ─── HorizonShared<T> (opt-in refcounted wrapper) ───
+    template<typename T>
+    class HorizonShared {
+    public:
+        std::shared_ptr<T> ptr;
+
+        HorizonShared() = default;
+        explicit HorizonShared(std::shared_ptr<T> p) : ptr(std::move(p)) {}
+        explicit HorizonShared(const T& val) : ptr(std::make_shared<T>(val)) {}
+        explicit HorizonShared(T&& val) : ptr(std::make_shared<T>(std::move(val))) {}
+
+        T& get() {
+            if (!ptr) throw Horizon::System::KilledException("Shared reference has been freed or moved");
+            return *ptr;
+        }
+        const T& get() const {
+            if (!ptr) throw Horizon::System::KilledException("Shared reference has been freed or moved");
+            return *ptr;
+        }
+        T* operator->() { return &get(); }
+        const T* operator->() const { return &get(); }
+        int refCount() const { return ptr ? static_cast<int>(ptr.use_count()) : 0; }
+        void free() { ptr.reset(); }
+        bool isAlive() const { return static_cast<bool>(ptr); }
+
+        std::string toString() const {
+            if (!ptr) return "Shared(<freed>)";
+            return "Shared(" + horizon_to_string(*ptr) + ")";
+        }
+    };
+
+    template<typename T>
+    inline HorizonShared<std::decay_t<T>> makeShared(T&& v) {
+        return HorizonShared<std::decay_t<T>>(std::make_shared<std::decay_t<T>>(std::forward<T>(v)));
+    }
+
     // Forward declarations of horizon_to_string overloads
     inline std::string horizon_to_string(char v);
+    inline std::string horizon_to_string(signed char v);
+    inline std::string horizon_to_string(unsigned char v);
+    inline std::string horizon_to_string(short v);
+    inline std::string horizon_to_string(unsigned short v);
     inline std::string horizon_to_string(bool v);
     template<typename T> inline std::string horizon_to_string(const HorizonList<T>& val);
     template<typename K, typename V> inline std::string horizon_to_string(const HorizonMap<K, V>& val);
+    template<typename T> inline std::string horizon_to_string(const HorizonBuffer<T>& val);
+    template<typename T> inline std::string horizon_to_string(const HorizonShared<T>& val);
     inline std::string horizon_to_string(const std::string& v);
     inline std::string horizon_to_string(int v);
     inline std::string horizon_to_string(unsigned int v);
@@ -5992,9 +6306,15 @@ namespace Horizon {
         return "obj";
     }
     inline std::string horizon_to_string(char v) { return std::string(1, v); }
+    inline std::string horizon_to_string(signed char v) { return std::to_string(static_cast<int>(v)); }
+    inline std::string horizon_to_string(unsigned char v) { return std::to_string(static_cast<unsigned int>(v)); }
+    inline std::string horizon_to_string(short v) { return std::to_string(static_cast<int>(v)); }
+    inline std::string horizon_to_string(unsigned short v) { return std::to_string(static_cast<unsigned int>(v)); }
     inline std::string horizon_to_string(bool v) { return v ? "true" : "false"; }
     template<typename T> inline std::string horizon_to_string(const HorizonList<T>& val) { return val.toString(); }
     template<typename K, typename V> inline std::string horizon_to_string(const HorizonMap<K, V>& val) { return val.toString(); }
+    template<typename T> inline std::string horizon_to_string(const HorizonBuffer<T>& val) { return val.toString(); }
+    template<typename T> inline std::string horizon_to_string(const HorizonShared<T>& val) { return val.toString(); }
     inline std::string horizon_to_string(const std::string& v) { return v; }
     inline std::string horizon_to_string(int v) { return std::to_string(v); }
     inline std::string horizon_to_string(unsigned int v) { return std::to_string(v); }

@@ -28,6 +28,7 @@ CFOR        : 'cfor' ;
 CWHILE      : 'cwhile' ;
 GOTO        : 'goto' ;
 NEW         : 'new' ;
+MOVE        : 'move' ;
 SINGLETON   : 'singleton' ;
 SUPER       : 'super' ;
 DO          : 'do' ;

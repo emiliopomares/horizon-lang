@@ -133,8 +133,8 @@ declaration
     : LET MUT? IDENT (COLON type)? (ASSIGN | AWAIT_ASSIGN) expression                      # LetDeclaration
     | CONST IDENT (COLON type)? ASSIGN expression                                          # ConstDeclaration
     | (LET MUT?)? LPAREN destructParam (COMMA destructParam)+ RPAREN (ASSIGN | AWAIT_ASSIGN) expression # DestructuringDecl
-    | (visibility? INHERIT? (INLET | OUTLET)?) IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
-    | (visibility? INHERIT? (INLET | OUTLET)?) IDENT COLON type                                     # UninitializedDeclaration
+    | (decorator nl*)* (visibility? INHERIT? (INLET | OUTLET)?) IDENT COLON type (ASSIGN | AWAIT_ASSIGN) expression  # TypedDeclaration
+    | (decorator nl*)* (visibility? INHERIT? (INLET | OUTLET)?) IDENT COLON type                                     # UninitializedDeclaration
     ;
 
 // ─── Return Statement ───────────────────────────────────────────────
@@ -274,7 +274,7 @@ parameterList
     ;
 
 parameter
-    : IDENT COLON type (ASSIGN expression)?
+    : (decorator nl*)* IDENT COLON type (ASSIGN expression)?
     ;
 
 // ─── Assignment ─────────────────────────────────────────────────────
@@ -315,6 +315,7 @@ importItem
 expression
     : LPAREN expression RPAREN                                                         # ParenExpr
     | LBRACKET type RBRACKET DOT IDENT LPAREN argumentList? RPAREN                     # ListTypeMethodExpr
+    | IDENT LT type (COMMA type)* GT DOT IDENT LPAREN argumentList? RPAREN             # GenericTypeMethodExpr
     | expression nl* DOT IDENT                                                         # MemberAccessExpr
     | expression nl* DOT_CARET IDENT LPAREN argumentList? RPAREN                       # RequestExpr
     | expression LT type (COMMA type)* GT LPAREN argumentList? RPAREN                  # GenericCallExpr
@@ -348,6 +349,7 @@ expression
     | VOID                                                                             # VoidLitExpr
     | CHAR_LIT                                                                         # CharLitExpr
     | NEW type LPAREN argumentList? RPAREN                                             # NewExpr
+    | MOVE expression                                                                  # MoveExpr
     | matchExpr                                                                        # MatchExprNode
     | LPAREN parameterList? RPAREN (ARROW_RIGHT type)? (LBRACE nl* (statement nl*)* RBRACE | FAT_ARROW bodyExpr=expression) # LambdaExpression
     | LPAREN IDENT (COMMA IDENT)* RPAREN (LBRACE nl* (statement nl*)* RBRACE | FAT_ARROW bodyExpr=expression)               # UntypedLambdaExpression

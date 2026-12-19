@@ -146,8 +146,16 @@ function SliceExpression(object, start, stop, step) {
     return { type: 'SliceExpression', object, start, stop, step };
 }
 
-function ListAllocExpression(elementType, size) {
-    return { type: 'ListAllocExpression', elementType, size };
+function ListAllocExpression(elementType, size, dims = null, initValue = null) {
+    return { type: 'ListAllocExpression', elementType, size, dims: dims || [size], initValue };
+}
+
+function BufferAllocExpression(elementType, dims, initValue = null, isGpu = false) {
+    return { type: 'BufferAllocExpression', elementType, dims, initValue, isGpu };
+}
+
+function MoveExpression(expression) {
+    return { type: 'MoveExpression', expression };
 }
 
 // ─── Modules ────────────────────────────────────────────────────────
@@ -453,6 +461,8 @@ export {
     IndexAccess,
     SliceExpression,
     ListAllocExpression,
+    BufferAllocExpression,
+    MoveExpression,
     ModuleDeclaration,
     ImportDeclaration,
     StructDeclaration,
