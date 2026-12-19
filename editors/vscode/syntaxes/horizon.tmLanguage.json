@@ -1,0 +1,201 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Horizon",
+  "scopeName": "source.horizon",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#annotations" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#operators" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.horizon",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.horizon",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.interpolated.horizon",
+          "begin": "\\$\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.horizon",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.embedded.expression.horizon",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": { "name": "punctuation.section.interpolation.begin.horizon" }
+              },
+              "endCaptures": {
+                "0": { "name": "punctuation.section.interpolation.end.horizon" }
+              },
+              "patterns": [
+                { "include": "$self" }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.horizon",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.horizon",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.horizon",
+          "match": "'([^'\\\\]|\\\\.)'"
+        }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "name": "storage.modifier.attribute.horizon",
+          "match": "@(?:parallel|gpu|distributed|[a-zA-Z_][a-zA-Z0-9_]*)\\b"
+        },
+        {
+          "name": "keyword.control.directive.horizon",
+          "match": "#meta\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(singleton\\s+)?(unit|class|struct|interface|enum)\\s+([A-Z][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.modifier.horizon" },
+            "2": { "name": "storage.type.horizon" },
+            "3": { "name": "entity.name.type.horizon" }
+          }
+        },
+        {
+          "match": "^\\s*(\\+)\\s*([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "keyword.operator.actor-public.horizon" },
+            "2": { "name": "entity.name.function.method.public.horizon" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.horizon",
+          "match": "\\b(if|else|for|while|loop|match|in|return|break|continue|goto|do|catch|defer|throw|entry|exit|behavior|state|on|exclusive|parallel|concurrent|cfor|cwhile|await|from|import|as|export|module)\\b"
+        },
+        {
+          "name": "storage.type.horizon",
+          "match": "\\b(unit|singleton|class|struct|interface|enum|constructor|override|inherit|const|let|mut|inlet|outlet|meta)\\b"
+        },
+        {
+          "name": "keyword.operator.new.horizon",
+          "match": "\\b(new)\\b"
+        },
+        {
+          "name": "variable.language.horizon",
+          "match": "\\b(this|super)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.horizon",
+          "match": "\\b(int8|int16|int32|int64|uint8|uint16|uint32|uint64|float32|float64|complex32|complex64|quat32|quat64|string|bool|char|void|auto|function|Future)\\b"
+        },
+        {
+          "name": "entity.name.type.horizon",
+          "match": "\\b[A-Z][a-zA-Z0-9_]*\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.horizon",
+          "match": "\\b(true|false|null)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.horizon",
+          "match": "\\b0[xX][0-9a-fA-F]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.horizon",
+          "match": "\\b[0-9]+\\.[0-9]+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.horizon",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.async.horizon",
+          "match": "\\.=|\\.\\^|\\^|->|<-|=>"
+        },
+        {
+          "name": "keyword.operator.range.horizon",
+          "match": "\\.\\.=|\\.\\."
+        },
+        {
+          "name": "keyword.operator.comparison.horizon",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.logical.horizon",
+          "match": "&&|\\|\\||!"
+        },
+        {
+          "name": "keyword.operator.assignment.horizon",
+          "match": "\\+=|-=|\\*=|/=|="
+        },
+        {
+          "name": "keyword.operator.arithmetic.horizon",
+          "match": "\\+\\+|--|\\+|-|\\*|/|%"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "match": "\\b([a-z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.horizon" }
+          }
+        }
+      ]
+    }
+  }
+}

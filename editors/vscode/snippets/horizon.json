@@ -1,0 +1,54 @@
+{
+  "Stage Controller Unit": {
+    "prefix": "stage",
+    "body": [
+      "from Horizon.System import IO",
+      "",
+      "unit ${1:StageController} {",
+      "    constructor() {",
+      "        IO.Console.log(\"${1:StageController} initialized\")",
+      "    }",
+      "",
+      "    +onEnter() {",
+      "        $0",
+      "    }",
+      "",
+      "    +onExit() {",
+      "    }",
+      "}"
+    ],
+    "description": "Create a Serpent Stage Controller unit in Horizon"
+  },
+  "Actor Unit": {
+    "prefix": "unit",
+    "body": [
+      "unit ${1:MyUnit} {",
+      "    ${2:state}: ${3:int32} = ${4:0}",
+      "",
+      "    constructor() {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "Create a Horizon actor unit"
+  },
+  "Value Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:MyStruct} {",
+      "    ${2:x}: ${3:float32} = ${4:0.0}",
+      "    $0",
+      "}"
+    ],
+    "description": "Create a Horizon value struct"
+  },
+  "For Range Loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:i}: int32 in ${2:0}..${3:10} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Horizon range for-loop"
+  }
+}
