@@ -1,28 +1,54 @@
 # Horizon — Agent Handoff & Engineering Memory
 
-> **Last updated:** 2026-12-08  
-> **Branch:** `main` (synced with `origin/main` at `2721920`)  
-> **Companion docs:** [AGENT.md](AGENT.md) · [SPEC.md](SPEC.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md)
+> **Last updated:** 2026-12-20  
+> **Branch:** `main` (public repo `https://github.com/emiliopomares/horizon-lang.git`, synced at `3233c18+`)  
+> **Live Production Site:** **https://horizon-lang.org** (`root@134.209.18.222`, `/opt/horizon-lang`, systemd `horizon-web.service` on `127.0.0.1:4200` behind Nginx + Let's Encrypt HTTPS)  
+> **Companion docs:** [AGENT.md](AGENT.md) · [SPEC.md](SPEC.md) · [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [docs/SIGNAL.md](docs/SIGNAL.md) · [.agents/skills/horizon-lang/SKILL.md](.agents/skills/horizon-lang/SKILL.md)
 
-This document captures the current state of the **Horizon** compiler (`hzc`), C++20 and WebAssembly runtimes, showcase demos, and—most importantly—a **postmortem catalog of recent bugs and their exact fixes** so work can resume seamlessly from another machine without re-hitting solved pitfalls.
+This document captures the current state of the **Horizon** compiler (`hzc`), C++20 and WebAssembly runtimes, live production website & browser-side compiler, showcase demos, user directives, and a **postmortem catalog of solved bugs** so any agent on any machine can continue work immediately without re-hitting solved pitfalls.
 
 ---
 
-## 1. Strategic Status (3-Line Roadmap)
+## 0. Working Directives & Agreements
 
-1. **Line 1 — WASM Compatibility & Lazy Capability Loading (`DONE`):**
-   - `21 / 21` repository examples compile to validated `.hzc` WebAssembly bytecode.
-   - `NodeWasmRuntime` (`src/runtime/wasm/node_runtime.js`) and the Web Playground (`website/playground.js`) introspect `WebAssembly.Module.imports(mod)` to instantiate only the host namespaces a `.hzc` actually uses.
-   - GUI `.hzc` binaries auto-launch the portable browser canvas host (`src/runtime/wasm/browser_host.js`) on `hzc run <file.hzc>`.
-2. **Line 2 — Showcase Demos, Editorial Website & Web Playground (`ACTIVE / NEARLY COMPLETE`):**
-   - White/Clear editorial landing page (`website/index.html`, `website/landing.css`), matching Playground (`website/playground.html`, `website/playground.css`), and official SVG horizon brush logo (`website/logo.svg`).
-   - Curated demos in `website/demos/` (and native C++20 counterparts in `examples/`):
-     - **Invaders Hurdle!** (`website/demos/invaders_hurdle.hz`, `examples/invaders_hurdle.hz`): flagship Harel Statecharts showcase (`MasterController` → ephemeral `GameSession` → `PlayerShip` with orthogonal `behavior: parallel` `flight || shield`, `EnemySquadron` common parent with Time-Dilation Ramp HSM, 10 `AlienInvader`s, `PowerUpDrop` HSM, 3-bus FM Audio Graph with selective `timeScale` routing via `->`).
-     - **Easing & Signal Piping (`->`)** (`website/demos/easing_piping_web.hz`, `examples/easing_piping_demo.hz`): `BinaryButton -> LinearRamp -> {EaseIn, EaseOut, EaseBounce} -> 5 ReactiveSprites`.
-     - **YOI! Dubstep Synth** (`website/demos/yoi_web.hz`): 8-voice FM synth + formant/lowpass/clipper + kick/snare running real Horizon DSP in WASM over Web Audio API.
-     - **Mandelbrot C64** (`website/demos/mandelbrot_web.hz`), **Gamepad Tester** (`website/demos/gamepad_web.hz`), **Piping Circuit** (`website/demos/piping_web.hz`).
-3. **Line 3 — Next Major Horizon Milestones (`NEXT`, see `ROADMAP.md`):**
-   - Retire unnecessary Node.js runtime dependency, native LLVM backend plan, WebGPU/WGSL `@gpu` in WASM, and language core proposals (Generics, FFI, Compile-Time Reflection, Fixed Stack Arrays + `@realtime`, `select` + `@qos`, Tagged `enum`).
+1. **Always `git push origin main` by default** whenever a feature or fix builds cleanly and passes tests (unless the user explicitly says not to).
+2. **Compiler verification discipline:**
+   - Run `npm run test:errors` after any compiler/grammar change (must stay **`76 / 76 PASS`**).
+   - Run `node --check` on edited JS files.
+   - Whenever editing the compiler (`src/compiler/`, `src/targets/wasm/`, `src/parser/`) or `lib/`, rebuild the browser Web Worker bundle with **`npm run build:web-compiler`** (and bump `?v=N` in `website/playground.js` if needed).
+   - Whenever editing curated web demos (`website/demos/*.hz`) or `WasmEmitter.js`, regenerate **`node scripts/prebuild-web-demos.mjs`**.
+   - Keep `src/runtime/wasm/imports.js`, `src/runtime/wasm/node_runtime.js`, and `website/playground.js` 100% ABI-synced.
+3. **Clean git staging:** Never stage untracked temporary files (`debug.wat`, `scratch/`, `experiments/`, `tests/fixtures/*.hzc`, `.github/workflows/bump-version.yml`, etc.) — always `git add` explicit paths.
+4. **Parsimonious idiomatic Horizon:** Prefer slice broadcasting (`arr[:] = 0`, `sprites[:].setVisible(false)`), guarded/ternary statements (`i < 0 ? return`), `.indexOf()`, `[[T]].alloc(r, c, init?)`, functional pipelines (`.filter()`, `.map()`, `.fold()`, `.reduce()`), and `Horizon.System.Signal` / `Horizon.Math.Easing` over verbose manual loops.
+
+---
+
+## 1. Strategic Status (Dec 20, 2026)
+
+1. **Production Website & Browser-Side Compiler (`LIVE at https://horizon-lang.org`):**
+   - Editorial landing page (`website/index.html`, `website/landing.css`, `website/i18n.js`) in **7 languages** (`EN, ES, IT, FR, DE, NL, JA`) with 5 narrative feature blocks, Game Boy LCD marquee, prominent logo backdrop, 6-card closing grid, and automatic `v0.1 alpha · #<build>` version badge (`/api/version`).
+   - **Browser Web Worker Compiler (`esbuild`):** `website/compiler-worker.entry.js` bundles ANTLR4 + `ASTBuilder` + `SemanticAnalyzer` + `WasmEmitter` + Binaryen + all **36 `lib/**/*.hz` stdlib files** into `website/compiler-worker.bundle.js.gz` (**2.74 MB gzip**, cached 24h). User edits compile **100% in the browser** with real-time progress bar & ANSI-colored compiler diagnostics (**0% CPU / 0 MB extra RAM on Droplet**). Untouched curated demos load in `< 5 ms` from `GET /api/prebuilt/<sha256>` (`Cache-Control: no-cache`).
+   - **Web Playground (`website/playground.html`, `website/playground.js`):**
+     - **7 Interactive Web Demos** (`Invaders Hurdle!`, `Path Tracer 3D (WebGPU @gpu WGSL + DoF Bokeh)`, `Easing & Signal Piping`, `YOI! Dubstep Synth`, `Mandelbrot Fractal` (no C64 branding), `Gamepad Tester`, `Piping Circuit`) with full mouse + touch + pinch-to-zoom + double-tap→`Space` controls and iOS/macOS Safari audio fixes.
+     - **Core Language Examples** including **`Functional Pipelines (Lambdas, Filter, Map, Fold)`** and **`Memory Lifecycle (Buffer<T>, move, Shared<T>, @gpu)`**.
+2. **Major Language & Compiler Capabilities Landed (C++20 + WASM Parity):**
+   - **WebGPU/WGSL `@gpu` in WASM** (`WgslEmitter.js`) + progressive non-blocking PathTracer (`website/demos/pathtracer_web.hz`).
+   - **ANTLR4 Two-Stage Parsing (`SLL → LL`)** + `stateHookDecl` SLL conflict removal (`6d96d77`, warm `invaders_hurdle.hz` parse dropped from `8.4s` → `~108ms`).
+   - **Slice Broadcasting (C++20 & WASM):** `arr[:] = 0`, `arr[1:3] = otherList`, `units[:].hp = 50`, `raw = units[:].hp`, `units[:].damage(15)` (including builtin/stdlib types like `[Sprite]`), `hps = units[:].getHp()`.
+   - **Guarded & Ternary Syntax (C++20 & WASM):** `cond ? stmt`, `cond ? stmt1 : stmt2`, and ternary expressions `cond ? a : b`.
+   - **Arrow/Block Lambdas & Functional Combinators (C++20 & WASM):** `x => x * 2`, `(acc, x) => acc + x`, `(x) { ... }` with local capture, `.filter()`, `.map()`, `.fold(init, fn)`, `.reduce(fn)`, `.indexOf(val)`, `.contains(val)` (zero-overhead inline WASM loops).
+   - **Full Memory Lifecycle (C++20 & WASM):**
+     - `byte` → `uint8`, `Bytes` → `Buffer<uint8>`.
+     - Multi-dimensional `[T].alloc(n, init?)`, `[[T]].alloc(r, c, init?)`, `[[[T]]].alloc(...)`, plus `.free()` & `.isAlive()`.
+     - Contiguous N-D **`Buffer<T>`** (`HorizonBuffer<T>` in C++20; `horizon_buffer` TypedArray + WebGPU `GPUBuffer` in WASM) with `buf[i]` / `buf[y, x]` / `buf[z, y, x]`, `buf[:] = val`, `.length()`, `.byteLength()`, `.dim(axis)`, `.free()`, `.isAlive()`, `.isGpu()`.
+     - **`@gpu Buffer<T>`** with compile-time guard forbidding scalar CPU indexing (`dev[i]`) and symmetric async DMA transfers (`.= host.toDevice()`, `.= dev.fromDevice()`, plus in-place `.= host.toDevice(dev)` / `.= dev.fromDevice(host)`).
+     - **`move x`** (O(1) ownership transfer + compile-time *use-after-move* error + null-out), **`Shared<T>`** (`Shared(val)` opt-in refcounting), **`unit.isAlive()`**, and compile-time error on discarded `.alloc(...)` (silenceable via `_ = ...`).
+   - **Standard Library Additions:**
+     - `lib/Horizon/System/Signal.hz` (`RisingEdge`, `FallingEdge`, `DoOnce`, `Debounce` — 3 flavors: inline call-site desugaring in `ASTBuilder.js` with HSM state auto-reset, explicit `.test()`/`.reset()`, and reactive `inlet -> outlet` piping) + `docs/SIGNAL.md`.
+     - `lib/Horizon/Math/Easing.hz` (`LinearRamp`, `SmoothDamp`, `EaseIn`, `EaseOut`, `EaseInOut`, `EaseBack` with configurable speed/power/overshoot).
+   - **Tooling & Editor Integration:**
+     - `hzc emit-cpp <file.hz> -o <out.cpp>` CLI subcommand (`a05d94e`) and generic method calls `expr.method<T>(args)` (`3233c18`) for Serpent Engine / native DLL integration.
+     - VS Code extension in `editors/vscode/` (`6bc5486`).
 
 ---
 
@@ -65,41 +91,56 @@ This document captures the current state of the **Horizon** compiler (`hzc`), C+
 | 14 | **Music slowdown too extreme at `0.1x` and affecting SFX** | `timeScaleOut` was routed to both `MusicNode` and `EnemySfxNode`, and `0.1x` tempo/pitch was too slow musically. | Disconnected `EnemySfxNode` from `timeScaleOut` (all SFX 1:1), mapped enemy `[0.1, 1.0]` → musical `[0.5, 1.0]` (exact 1/2 tempo & 1 octave down) + `LowPassNode` sweep (`1800–7200 Hz`), extracted `const SLOW_DURATION: float32 = 6.0`. (`3001d23`, `6d96ad0`) |
 | 15 | **Windows native: invisible sprites, no Xbox gamepad, ~32 FPS sluggishness, hang + `terminate called recursively` on window close** | (a) Win32 `FrameBufferCanvas` skipped `sprites` and `Sprite::drawLayout` was a no-op outside X11; (b) `horizon_gamepad.hpp` was `#ifdef __linux__`-only; (c) Windows default 15.625ms OS timer rounded 16ms sleeps to 31.25ms; (d) Win32 `WM_CLOSE` didn't set `g_sigint_received`, and C++ `behavior` threads didn't catch `KilledException`. | Added Win32 GDI masked sprite blitting (`SRCAND`+`SRCPAINT`), dynamic-loaded Win32 XInput (`xinput1_4.dll`), dynamic `winmm.dll` `timeBeginPeriod(1)` for true 60 FPS, `WM_CLOSE` → `g_sigint_received` + `frameManager->close()`, and `catch (const KilledException&) { return; }` in `CppEmitter.js`. |
 | 16 | **Heavy demos (`pathtracer_dfor.hz`, `mandelbrot_c64.hz`) blocked UI/mode switching until slow render finished** | No first-class syntax to spawn a cancelable background task from sync code or abort `@parallel`/`@distributed` chunk dispatch. | Added `.{ ... }` (`AsyncBlockExpression` → `Future<T>`), `TaskFuture<T>` with `.cancel()`/`.isDone()`/`.isCancelled()`, chunk-boundary `current_abort_flag` propagation in `horizon_runtime.hpp` and `horizon_dfor.hpp` (including guarding the post-join drain loop with `if (!isAborted())`), and refactored both demos to cancel in-flight renders immediately. |
+| 17 | **Droplet OOM (`502` / non-JSON error) compiling `invaders_hurdle.hz` on 458 MiB VPS** | ANTLR4 JS parsing 2,300+ lines on cold DFA exceeded default heap + Nginx 100 KB body / 60s timeout. | Added SHA-256 prebuilt demo cache (`scripts/prebuild-web-demos.mjs` + `website/prebuilt-cache/*.json`), raised Droplet `--max-old-space-size=512`, Nginx `client_max_body_size 300k` / `proxy_read_timeout 120s`, enabled SLL→LL two-stage parsing + fixed `stateHookDecl` SLL conflict (`6d96d77`), and moved compilation into a browser Web Worker (`8e22a64`). |
+| 18 | **macOS/iOS Safari Web Audio choppy or silent** | (a) iOS requires `AudioContext` creation/resume synchronously inside a click/touch gesture; (b) macOS Safari throttled `setTimeout(16)` ticks and starved a small 1024-sample ring buffer. | Added synchronous `unlockAudio()` + `sharedAudioCtx` (`ae4b417`), raised ring buffer to `32768`, `ScriptProcessorNode` to `2048`, `95ms` pre-buffer, and switched `WasmRunner` to `requestAnimationFrame` fixed-timestep 60.000 Hz accumulator (`f6b5464`, `d57d7c9`). |
+| 19 | **Mandelbrot `@parallel` crashed with `memory access out of bounds` (4× faster on 16 cores than 4 cores)** | `_emitParallelForSetup` bumped WASM global `__hp` by ~180 bytes on every frame with zero reclamation, overflowing 256 KB initial memory after ~1,200 frames; `/api/prebuilt/<hash>` also had `max-age=3600` serving stale `.hzc`. | Lazily allocate each `@parallel` capture context **once** in a per-loop WASM global `__pfor_ctx_<id>` (0 bytes leaked/frame), raised `WasmMemory` `INITIAL_PAGES` from 4 → 16 (1 MB), moved `allocStr` scratch to top of linear memory, and set `/api/prebuilt/` to `Cache-Control: no-cache` + added build hash `#xxxx` to `/api/version` (`67a6069`, `0a808e2`). |
+| 20 | **C++ slice assignment (`arr[:] = 0`) failed to compile; WASM slice broadcast on `[Sprite]` was a no-op** | `CppEmitter.js` emitted `.slice(...) = 0` on a temporary copy; `WasmEmitter.js` `_compileSliceMethodCall` returned `nop` for non-user/builtin element types (`Sprite`). | Added `_emitSliceAssignment` in `CppEmitter.js` (with generic-lambda `if constexpr` for scalar vs list RHS) and builtin/stdlib fallback delegation in `WasmEmitter.js` (`3814a90`). |
+| 21 | **WASM functional lambdas returned `0` for all parameters** | `_compileLambdaInline` stored `{ index: pIdx, type }` in `this.currentLocals`, while `_getLocal()` reads `entry.idx`. | Fixed to `{ idx: pIdx, type: pBinType }` (`8755180`). |
 
 ---
 
 ## 3. Critical Gotchas & Rules for Future Sessions
 
 - **Horizon Syntax Gotchas:**
-  - `state` is a reserved keyword — never name a variable/field `state`.
+  - `state` and `move` are reserved keywords — never name a variable/field `state` or `move`.
   - Never separate statements with `;` on one line — use newlines inside `{ ... }`.
   - In WASM coroutines, **local variables do NOT survive `.= Async.delay(...)`**; promote any counter/flag needed across an `Async.delay` to a field on the `unit`.
   - Avoid `.= Async.delay(...)` inside `ForRangeStatement` in WASM (use `while` with a unit field counter).
   - Never use `this.pcCounter++` in `WasmEmitter.js` — always use pre-increment `++this.pcCounter`.
-- **Untracked local files:** Do not stage temporary files (`debug.wat`, `scratch/`, `experiments/`, `tests/fixtures/*.hzc`, etc.) — always `git add` explicit paths.
-- **Verification Discipline:**
-  - Whenever touching `src/compiler/` or `src/targets/`, run `npm run test:errors` (must stay `68 / 68`).
-  - Whenever touching `website/playground.js` or `website/server.js`, run `node --check website/playground.js && node --check website/server.js`.
-  - Remember to restart `node website/server.js` after editing `WasmEmitter.js` or `server.js` (and `Ctrl+Shift+R` in the browser for `playground.js`).
+  - In `WasmEmitter.js`, `this.currentLocals` entries MUST use `{ idx, type }` (never `{ index, type }`).
+- **Production Deployment (`root@134.209.18.222` — Ubuntu 24.04, Node `/opt/node/bin/node`, `458 MiB` RAM + `2 GiB` swap):**
+  ```bash
+  # Rebuild web artifacts first if compiler/lib/demos changed:
+  npm run build:web-compiler
+  node scripts/prebuild-web-demos.mjs
+
+  # Deploy changed files and restart service:
+  tar -czf - <files...> | ssh -o BatchMode=yes root@134.209.18.222 \
+    "tar -xzf - -C /opt/horizon-lang && systemctl restart horizon-web.service && sleep 2 && systemctl is-active horizon-web.service"
+  curl -s https://horizon-lang.org/api/version
+  ```
 
 ---
 
 ## 4. Quick-Start Commands on a New Machine
 
 ```bash
-# 1. Verify compiler error suite (68/68)
+# 1. Verify compiler error suite (must stay 76/76)
 npm run test:errors
 
-# 2. Run native C++20 showcase demos (Esc or Select quits cleanly)
+# 2. Rebuild browser Web Worker compiler + prebuilt demo cache
+npm run build:web-compiler
+node scripts/prebuild-web-demos.mjs
+
+# 3. Run native C++20 showcase demos (Esc or Select quits cleanly)
 node src/index.js run examples/invaders_hurdle.hz
 node src/index.js run examples/easing_piping_demo.hz
 
-# 3. Compile & validate WASM directly
+# 4. Compile & validate WASM directly
 node src/index.js compile-wasm website/demos/invaders_hurdle.hz -o /tmp/invaders.hzc
-node src/index.js compile-wasm website/demos/yoi_web.hz -o /tmp/yoi.hzc
-node src/index.js compile-wasm website/demos/easing_piping_web.hz -o /tmp/easing.hzc
+node src/index.js run /tmp/invaders.hzc --headless
 
-# 4. Launch Web Playground (http://localhost:8080/playground.html)
+# 5. Launch local Web Playground (http://localhost:8080/playground.html)
 node website/server.js
 ```
 
@@ -107,7 +148,7 @@ node website/server.js
 
 ## 5. Pending / Next Up
 
-1. **User smoke-test of `2721920` in browser:** Confirm `Invaders Hurdle!` plays cleanly end-to-end in both Linux & Windows browsers (single swarm, full wave progression `warp_out → fade → WAVE 2 → warp_in`, clean Game Over teardown & restart, quartz-stable FM audio, NSW & Windows gamepad).
-2. **Keep `examples/invaders_hurdle.hz` in sync** if any further gameplay tweaks are made to `website/demos/invaders_hurdle.hz` (note: `website/demos/invaders_hurdle.hz` has the unit-field coroutine counters `fadeStep`/`centering`/`gameoverRem` and `teardown()` `this.kill()` calls; `examples/invaders_hurdle.hz` has native `website/assets/...` paths, `Esc`/`Select` quit, `audio.shutdown()`, and `waitUntilKilled()`).
-3. **Optional compiler improvement:** Automatically spill WASM coroutine locals that live across `.= Async.delay(...)` onto the unit frame (so users don't have to manually promote loop counters to unit fields).
-4. **Move into Line 3 (`ROADMAP.md`):** Native LLVM backend planning, WebGPU/WGSL `@gpu` in WASM, and retiring Node.js runtime dependency.
+1. **Real WebGPU/OpenCL/CUDA backing for `@gpu Buffer<T>` inside `@gpu for` kernels:** `Buffer<T>` + `.toDevice()` / `.fromDevice()` + compile-time CPU-index guard are live in both C++20 and WASM; next step is zero-copy binding of persistent `@gpu Buffer<T>` handles directly into `WgslEmitter` / OpenCL / CUDA kernel dispatches (and updating `pathtracer_web.hz` to hold its accumulation buffer in a persistent `@gpu Buffer<uint32>`).
+2. **Automatic WASM loop-temporary reclamation & coroutine local spilling:** Automatically reclaim transient lists/strings allocated inside `loop { ... }` iterations and spill locals surviving `.= Async.delay(...)` onto the unit frame.
+3. **Serpent Engine integration:** Validate `emit-cpp`, `expr.method<T>(...)`, and `Horizon.System.Signal` (`RisingEdge`, `FallingEdge`, `DoOnce`, `Debounce`) inside Serpent Engine's native DLL workflow.
+4. **Line 3 (`ROADMAP.md`):** Native LLVM backend planning and retiring Node.js runtime dependency.
