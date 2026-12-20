@@ -478,31 +478,130 @@ html, body {
 ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--ink-3); }
 
-/* ─── Responsive ──────────────────────────────────────────────────── */
+/* ─── Responsive (Mobile-First Ergonomic Vertical Stack) ──────────── */
 @media (max-width: 1024px) {
+    html, body {
+        height: auto;
+        overflow-x: hidden;
+    }
     .playground-page {
         height: auto;
-        overflow: auto;
+        overflow-y: auto;
+        overflow-x: hidden;
     }
     .app-container {
+        display: flex;
         flex-direction: column;
         height: auto;
-    }
-    .editor-col, .output-col {
         width: 100%;
-        height: auto;
     }
-    .editor-col {
-        border-right: none;
+    /* Unwrap desktop columns so child panels reorder cleanly into the mobile flow */
+    .editor-col,
+    .output-col {
+        display: contents;
+    }
+
+    /* 1. Top bar: Logo + Demo Selector */
+    .panel-header {
+        order: 1;
+        height: auto;
+        padding: 10px 14px;
+        flex-wrap: wrap;
+        gap: 8px;
+        border-bottom: 1px solid var(--line);
+        background: var(--bg);
+    }
+    .logo {
+        font-size: 15px;
+        gap: 8px;
+    }
+    .logo-badge {
+        font-size: 10px;
+    }
+    .dropdown {
+        width: 100%;
+        max-width: none;
+        padding: 10px 12px;
+        font-size: 14px;
+        min-height: 42px;
+    }
+
+    /* 2. Run / Stop / Clear Controls + Progress Bar */
+    .toolbar {
+        order: 2;
+        padding: 10px 14px;
+        gap: 8px;
+        position: sticky;
+        top: 0;
+        z-index: 30;
+        background: rgba(255, 255, 255, 0.96);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
         border-bottom: 1px solid var(--line);
     }
-    .editor-area {
-        height: 360px;
+    .toolbar .btn {
+        flex: 1;
+        min-height: 42px;
+        font-size: 13.5px;
+        padding: 9px 10px;
+        justify-content: center;
     }
+    .compile-progress {
+        order: 3;
+        padding: 8px 14px 10px;
+    }
+
+    /* 3. Interactive Canvas Output (immediately visible above the fold!) */
     .canvas-panel {
-        height: 440px;
+        order: 4;
+        height: auto;
+        border-bottom: 1px solid var(--line);
+        background: var(--bg-subtle);
     }
+    .panel-subheader {
+        padding: 8px 14px;
+        height: auto;
+        min-height: 38px;
+    }
+    .canvas-wrapper {
+        padding: 10px;
+    }
+    #playground-canvas {
+        width: 100%;
+        height: auto;
+        max-height: 62vh;
+        touch-action: none;
+    }
+
+    /* 4. Console Logs right below the canvas */
     .console-panel {
-        height: 240px;
+        order: 5;
+        height: 190px;
+        border-bottom: 1px solid var(--line);
+    }
+    .console-wrapper {
+        padding: 10px 14px;
+    }
+    .console-line {
+        font-size: 12px;
+    }
+
+    /* 5. Code Editor below logs */
+    .editor-area {
+        order: 6;
+        height: 360px;
+        flex: none;
+        border-bottom: 1px solid var(--line);
+    }
+    .code-editor {
+        padding: 12px 14px;
+        font-size: 14px;
+        line-height: 1.55;
+    }
+
+    /* 6. Custom Sprite Uploads at the bottom */
+    .upload-section {
+        order: 7;
+        padding: 12px 14px 24px;
     }
 }
