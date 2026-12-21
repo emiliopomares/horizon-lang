@@ -111,7 +111,7 @@
         },
         {
           "name": "storage.type.horizon",
-          "match": "\\b(unit|singleton|class|struct|interface|enum|constructor|override|inherit|const|let|mut|inlet|outlet|meta)\\b"
+          "match": "\\b(unit|singleton|class|struct|interface|enum|constructor|override|inherit|var|const|let|mut|inlet|outlet|meta)\\b"
         },
         {
           "name": "keyword.operator.new.horizon",
