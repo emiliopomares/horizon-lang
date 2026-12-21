@@ -129,6 +129,7 @@ const METHOD_DOCS = {
     'InputControl.connect':            { sig: '(fromNode: string, fromPort: string, toNode: string, toPort: string) -> bool', doc: 'Conecta `fromNode.fromPort` → `toNode.toPort` en el Input Stream Graph en runtime.' },
     'InputControl.disconnect':         { sig: '(fromNode: string, toNode: string) -> bool', doc: 'Desconecta cualquier cable entre `fromNode` y `toNode` en el Input Stream Graph.' },
     'InputControl.disconnectAll':      { sig: '(nodeName: string) -> bool', doc: 'Desconecta todas las entradas y salidas de `nodeName` en el Input Stream Graph.' },
+    'LinearRamp.value':                { sig: ': float32', doc: 'Lee el valor interpolado actual o asigna un valor inmediato (snap sin rampa).' },
     'LinearRamp.target':               { sig: ': float32', doc: 'Valor objetivo al que se desliza suavemente el `Linear Ramp`.' },
     'LinearRamp.duration':             { sig: ': float32', doc: 'Duración de la rampa en segundos.' },
     'InputControl.channel':            { sig: '(channelName: string) -> InputChannelHandle', doc: 'Obtiene un handle a un canal de entrada del Input Graph.' },
