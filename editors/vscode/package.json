@@ -2,9 +2,13 @@
   "name": "horizon-lang",
   "displayName": "Horizon Language",
   "description": "Syntax highlighting, language configuration, and snippets for the Horizon (.hz) programming language.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "emiliopomares",
   "license": "MIT",
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:horizon"
+  ],
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -13,6 +17,27 @@
     "Snippets"
   ],
   "contributes": {
+    "configuration": {
+      "title": "Horizon Language",
+      "properties": {
+        "horizon.nodePath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit path to the Node.js binary used by the Horizon Language Server."
+        },
+        "horizon.pluginManifest": {
+          "type": "string",
+          "default": "",
+          "description": "Path to a Horizon plugin manifest.json (e.g. Serpent Engine's serpent_horizon_plugin/manifest.json)."
+        },
+        "horizon.pluginManifests": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Additional Horizon plugin manifest.json paths."
+        }
+      }
+    },
     "languages": [
       {
         "id": "horizon",
