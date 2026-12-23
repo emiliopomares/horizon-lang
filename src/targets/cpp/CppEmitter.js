@@ -600,6 +600,20 @@ export class CppEmitter {
         return map[name] || null;
     }
 
+    _buildFixedListInit(typeStr, dims) {
+        if (!dims || dims.length === 0) return `${typeStr}{}`;
+        const n = dims[0];
+        if (dims.length === 1) {
+            return `${typeStr}(${n})`;
+        }
+        const prefix = 'Horizon::HorizonList<';
+        if (typeStr.startsWith(prefix) && typeStr.endsWith('>')) {
+            const innerType = typeStr.slice(prefix.length, -1);
+            return `${typeStr}(${n}, ${this._buildFixedListInit(innerType, dims.slice(1))})`;
+        }
+        return `${typeStr}(${n})`;
+    }
+
     mapType(t) {
         if (!t) return 'void';
         if (typeof t === 'string') {
@@ -1428,7 +1442,10 @@ export class CppEmitter {
                 for (const prop of props) {
                     const typeStr = this.mapType(prop.varType || prop.type);
                     this.varTypeMap.set(`${node.name}.${prop.name}`, typeStr);
-                    const defVal = prop.isInherit ? ' = nullptr' : '';
+                    let defVal = prop.isInherit ? ' = nullptr' : '';
+                    if (!defVal && prop.varTypeFixedDims && prop.varTypeFixedDims.length > 0) {
+                        defVal = ` = ${this._buildFixedListInit(typeStr, prop.varTypeFixedDims)}`;
+                    }
                     this.output += this.indent() + `${typeStr} ${prop.name}${defVal};\n`;
                 }
 
@@ -1549,7 +1566,10 @@ export class CppEmitter {
                     this.varTypeMap.set(`${node.name}.${prop.name}`, typeStr);
                     const typeAlias = `_Type_${prop.name}`;
                     this.output += this.indent() + `using ${typeAlias} = ${typeStr};\n`;
-                    const initSuffix = prop.isInherit ? ' = nullptr' : '';
+                    let initSuffix = prop.isInherit ? ' = nullptr' : '';
+                    if (!initSuffix && prop.varTypeFixedDims && prop.varTypeFixedDims.length > 0) {
+                        initSuffix = ` = ${this._buildFixedListInit(typeStr, prop.varTypeFixedDims)}`;
+                    }
                     this.output += this.indent() + `${typeAlias} ${prop.name}${initSuffix};\n`;
                 }
 
@@ -1742,6 +1762,8 @@ export class CppEmitter {
                 if (node.value) {
                     const valStr = this.visit(node.value);
                     if (valStr) init = ` = ${valStr}`;
+                } else if (node.varTypeFixedDims && node.varTypeFixedDims.length > 0) {
+                    init = ` = ${this._buildFixedListInit(typeStr, node.varTypeFixedDims)}`;
                 }
                 const target = isMemberVar ? `this->${node.name}` : `${constPrefix}${typeStr} ${node.name}`;
                 return `${target}${init}`;
