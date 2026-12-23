@@ -1,0 +1,25 @@
+from Serpent import SerpentContext
+
+unit Counter {
+    cells: [int8; 16]
+    score: int16 = 0
+    hits: uint8 = 0
+
+    +bump(i: int32): int8 {
+        cells[i] = cells[i] + 1
+        score = score + 1
+        return cells[i]
+    }
+
+    +run(ctx: SerpentContext) {
+        ctx.canvas.clear(0)
+        while (true) {
+            ctx.waitForNextFrame()
+            if (ctx.input.rawButton("a")) {
+                this.bump(ctx.randomInt(0, 15))
+            }
+            ctx.canvas.fillRect(0, 0, 8, 8, 255)
+            ctx.waitSeconds(1).get()
+        }
+    }
+}

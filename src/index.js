@@ -27,6 +27,7 @@ import { runPkgCommand, resolvePackageModulePath } from './pkg/manager.js';
 import { loadPluginsFromArgs } from './plugins/loader.js';
 import { pluginRegistry } from './plugins/registry.js';
 import { startNodeDaemon } from './distributed/node_daemon.js';
+import { validateLowspec, formatDiagnostic } from './compiler/LowspecValidator.js';
 
 function main() {
     const args = process.argv.slice(2);
@@ -124,6 +125,13 @@ function main() {
             break;
         }
 
+        case 'emit-c':
+            emitCCommand(args.slice(1), metaOverrides).catch((e) => {
+                console.error(`[hzc] emit-c failed: ${e && e.stack ? e.stack : e}`);
+                process.exit(2);
+            });
+            break;
+
         case 'build-hzp': {
             const hzpOpts = parseBuildHzpArgs(args.slice(1));
             if (!hzpOpts.filePath) {
@@ -214,6 +222,9 @@ function printUsage() {
 Usage:
   hzc run <file.hz|file.hzc>            Compile & run a Horizon file (or run .hzc bytecode)
   hzc build <file.hz> [-o output]       Compile to native C++ binary (default) or WASM
+  hzc emit-c --profile=lowspec <file.hz> -o out.c --plugin manifest.json [--header-out out.h] [--check]
+                                          Lower a lowspec-profile unit to freestanding C99
+                                          (--check validates only: prints file:line:col CODE message, exit 1 on errors)
   hzc build-hzp <file.hz> [options]     Compile & package a Horizon plugin (.hzp)
   hzc compile-wasm <file.hz> [-o out]   Compile to WASM bytecode (.hzc)
   hzc node [--port <N>] [--name <id>]   Start a Horizon distributed dfor LAN worker daemon
@@ -502,6 +513,110 @@ function emitCppOnly(filePath, outputPath, metaOverrides = {}) {
         .filter(s => s.type === 'UnitDeclaration')
         .map(s => s.name);
     console.log(`[hzc] Emitted C++ -> ${outPath} (units: ${units.join(', ')})`);
+}
+
+function parseEmitCArgs(restArgs) {
+    const opts = { filePath: null, outputPath: null, headerOut: null, profile: null, check: false, manifests: [] };
+    for (let i = 0; i < restArgs.length; i++) {
+        const arg = restArgs[i];
+        if (arg === '-o' || arg === '--output') opts.outputPath = restArgs[++i] || null;
+        else if (arg.startsWith('--output=')) opts.outputPath = arg.slice(9);
+        else if (arg === '--header-out') opts.headerOut = restArgs[++i] || null;
+        else if (arg.startsWith('--header-out=')) opts.headerOut = arg.slice(13);
+        else if (arg === '--profile') opts.profile = restArgs[++i] || null;
+        else if (arg.startsWith('--profile=')) opts.profile = arg.slice(10);
+        else if (arg === '--check') opts.check = true;
+        else if (arg === '--plugin' || arg === '--load-plugin' || arg === '--exclude-plugin') {
+            const v = restArgs[++i];
+            if (arg === '--plugin' && v) opts.manifests.push(v);
+        } else if (arg.startsWith('--plugin=')) opts.manifests.push(arg.slice(9));
+        else if (arg === '--target') i++;
+        else if (arg.startsWith('-')) continue;
+        else if (!opts.filePath) opts.filePath = arg;
+    }
+    return opts;
+}
+
+/** Merges the `symbols` tables of the given plugin manifests (file or directory paths). */
+function loadMergedManifest(manifestPaths) {
+    const merged = { symbols: {} };
+    for (const mp of manifestPaths) {
+        const file = fs.existsSync(mp) && fs.statSync(mp).isDirectory() ? path.join(mp, 'manifest.json') : mp;
+        const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (!merged.name) { merged.name = json.name; merged.namespace = json.namespace; }
+        Object.assign(merged.symbols, json.symbols || {});
+    }
+    return merged;
+}
+
+async function emitCCommand(restArgs, metaOverrides = {}) {
+    const opts = parseEmitCArgs(restArgs);
+    if (!opts.filePath) {
+        console.error('Error: No input file specified.');
+        process.exit(1);
+    }
+    if (opts.profile !== 'lowspec') {
+        console.error(`Error: emit-c requires --profile=lowspec (got '${opts.profile || 'none'}').`);
+        process.exit(1);
+    }
+
+    let manifest;
+    try {
+        manifest = loadMergedManifest(opts.manifests);
+    } catch (e) {
+        console.error(`Error: cannot read plugin manifest: ${e.message}`);
+        process.exit(1);
+    }
+
+    const ast = loadAst(opts.filePath);
+    const analyzer = new SemanticAnalyzer();
+    try {
+        analyzer.analyze(ast, fileToSource);
+    } catch (e) {
+        if (e.prettyPrint) console.error(e.prettyPrint());
+        else console.error('Semantic Error:', e.message);
+        process.exit(1);
+    }
+
+    const { errors, warnings } = validateLowspec(ast, { manifest });
+    const lines = [
+        ...errors.map(d => formatDiagnostic(d, opts.filePath)),
+        ...warnings.map(d => formatDiagnostic(d, opts.filePath)),
+    ];
+    if (opts.check) {
+        for (const l of lines) console.log(l);
+        process.exit(errors.length > 0 ? 1 : 0);
+    }
+    for (const l of lines) console.error(l);
+    if (errors.length > 0) process.exit(1);
+
+    let emitC;
+    try {
+        ({ emitC } = await import('./targets/c/CEmitter.js'));
+    } catch (e) {
+        if (e && (e.code === 'ERR_MODULE_NOT_FOUND' || e.code === 'MODULE_NOT_FOUND') && /CEmitter/.test(String(e.message))) {
+            console.error('[hzc] The C emitter (src/targets/c/CEmitter.js) is not available in this checkout.');
+            process.exit(2);
+        }
+        throw e;
+    }
+    if (typeof emitC !== 'function') {
+        console.error('[hzc] src/targets/c/CEmitter.js does not export emitC(program, { manifest, profile }).');
+        process.exit(2);
+    }
+
+    const result = emitC(ast, { manifest, profile: 'lowspec', headerOut: opts.headerOut, metaOverrides });
+    const source = typeof result === 'string' ? result : result.source;
+    const header = typeof result === 'string' ? null : result.header;
+    const outPath = opts.outputPath || path.join('build', `${path.basename(opts.filePath, path.extname(opts.filePath))}.c`);
+    fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+    fs.writeFileSync(outPath, source);
+    if (opts.headerOut && header) {
+        fs.mkdirSync(path.dirname(path.resolve(opts.headerOut)), { recursive: true });
+        fs.writeFileSync(opts.headerOut, header);
+    }
+    const units = ast.statements.filter(st => st.type === 'UnitDeclaration').map(st => st.name);
+    console.log(`[hzc] Emitted C (lowspec) -> ${outPath} (units: ${units.join(', ')}; ${warnings.length} warning(s))`);
 }
 
 function getPlatformCompileFlags(cppCode = '') {

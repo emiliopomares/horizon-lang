@@ -40,7 +40,42 @@ class ASTBuilder extends HorizonParserVisitor {
         const rawStmts = ctx.statement() ? ctx.statement().map(stmt => this.visit(stmt)).filter(Boolean) : [];
         const { body, catchClauses } = this._foldCatchClauses(rawStmts, true);
         this._desugarInlineSignals(body);
+        this._normalizeFixedArrayTypes(body);
         return AST.Program(body, metadata, catchClauses);
+    }
+
+    /**
+     * Fixed-size array types are written `[T; N]` (nested: `[[T; 4]; 8]`).
+     * To stay compatible with every list-aware consumer, the type string is
+     * rewritten to the plain list form (`[T]`, `[[T]]`) and the declared sizes are
+     * recorded outermost-first on the owning node as `<key>FixedDims`
+     * (e.g. `node.varTypeFixedDims = [8, 4]`). Absent => ordinary dynamic list.
+     */
+    _normalizeFixedArrayTypes(node) {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) {
+            for (const n of node) this._normalizeFixedArrayTypes(n);
+            return;
+        }
+        for (const key of Object.keys(node)) {
+            const v = node[key];
+            if ((key === 'varType' || key === 'returnType') && typeof v === 'string' && v.includes(';')) {
+                const { type, dims } = ASTBuilder._peelFixedArray(v);
+                if (dims.length > 0) {
+                    node[key] = type;
+                    node[`${key}FixedDims`] = dims;
+                }
+            } else if (v && typeof v === 'object') {
+                this._normalizeFixedArrayTypes(v);
+            }
+        }
+    }
+
+    static _peelFixedArray(t) {
+        const m = /^\[(.*);\s*(\d+)\]$/.exec(t);
+        if (!m) return { type: t, dims: [] };
+        const inner = ASTBuilder._peelFixedArray(m[1].trim());
+        return { type: `[${inner.type}]`, dims: [parseInt(m[2], 10), ...inner.dims] };
     }
 
     _desugarInlineSignals(stmts) {
@@ -1430,6 +1465,10 @@ class ASTBuilder extends HorizonParserVisitor {
 
     visitListType(ctx) {
         return `[${this.visit(ctx.type())}]`;
+    }
+
+    visitFixedArrayType(ctx) {
+        return `[${this.visit(ctx.type())}; ${ctx.INTEGER_LIT().getText()}]`;
     }
 
     visitDictType(ctx) {

@@ -1,0 +1,372 @@
+{
+  "name": "serpent",
+  "namespace": "Serpent",
+  "horizonModule": "Serpent",
+  "aliases": [],
+  "loadByDefault": true,
+  "symbols": {
+    "SerpentContext": {
+      "type": "Struct",
+      "properties": {
+        "video":     { "type": "VideoControl" },
+        "audio":     { "type": "AudioControl" },
+        "input":     { "type": "InputControl" },
+        "canvas":    { "type": "Canvas2D" },
+        "transform": { "type": "Transform3D" },
+        "sprite":    { "type": "Sprite2D" },
+        "anim":      { "type": "AnimController" },
+        "physics":   { "type": "PhysicsBody" },
+        "bus":       { "type": "EventBusControl" }
+      },
+      "methods": {
+        "waitForNextFrame": { "returnType": "float32" },
+        "waitSeconds":      { "returnType": "WaitTask" },
+        "log":              { "returnType": "void" },
+        "warn":             { "returnType": "void" },
+        "cameraYaw":        { "returnType": "float32" },
+        "atan2":            { "returnType": "float32" },
+        "sqrt":             { "returnType": "float32" },
+        "setOpacity":       { "returnType": "void" },
+        "getOpacity":       { "returnType": "float32" },
+        "setProgress":      { "returnType": "void" },
+        "getProgress":      { "returnType": "float32" },
+        "setPosition":      { "returnType": "void" },
+        "setPosition3D":    { "returnType": "void" },
+        "getPositionX":     { "returnType": "float32" },
+        "getPositionY":     { "returnType": "float32" },
+        "getPositionZ":     { "returnType": "float32" },
+        "setRotationY":     { "returnType": "void" },
+        "setVisible":       { "returnType": "void" },
+        "isVisible":        { "returnType": "bool" },
+        "isInsideTrigger":  { "returnType": "bool" },
+        "setFlag":          { "returnType": "void" },
+        "getFlag":          { "returnType": "float32" },
+        "emitEvent":        { "returnType": "void" },
+        "consumeEvent":     { "returnType": "bool" },
+        "setText":          { "returnType": "void" },
+        "spawn":            { "returnType": "void" },
+        "setTimeScale":     { "returnType": "void" },
+        "getTimeScale":     { "returnType": "float32" },
+        "destroy":          { "returnType": "void" },
+        "destroyEntity":    { "returnType": "void" },
+        "self":             { "returnType": "SerpentEntity" },
+        "exposedEntity":    { "returnType": "SerpentEntity" },
+        "exposedFloat":     { "returnType": "float32" },
+        "exposedInt":       { "returnType": "int32" },
+        "exposedBool":         { "returnType": "bool" },
+        "exposedString":       { "returnType": "string" },
+        "exposedListCount":    { "returnType": "int32" },
+        "exposedListEntityAt": { "returnType": "SerpentEntity" },
+        "randomInt":           { "returnType": "int32" }
+      }
+    },
+    "VideoControl": {
+      "type": "Struct",
+      "methods": {
+        "findNode":      { "returnType": "T" },
+        "addNode":       { "returnType": "bool" },
+        "removeNode":    { "returnType": "bool" },
+        "connect":       { "returnType": "bool" },
+        "disconnect":    { "returnType": "bool" },
+        "disconnectAll": { "returnType": "bool" }
+      }
+    },
+    "AudioControl": {
+      "type": "Struct",
+      "methods": {
+        "findNode":      { "returnType": "T" },
+        "playNote":      { "returnType": "void" },
+        "playSpatial":   { "returnType": "void" },
+        "addNode":       { "returnType": "bool" },
+        "removeNode":    { "returnType": "bool" },
+        "connect":       { "returnType": "bool" },
+        "disconnect":    { "returnType": "bool" },
+        "disconnectAll": { "returnType": "bool" }
+      }
+    },
+    "InputControl": {
+      "type": "Struct",
+      "methods": {
+        "findNode":      { "returnType": "T" },
+        "channel":       { "returnType": "InputChannelHandle" },
+        "axis":          { "returnType": "float32" },
+        "rawButton":     { "returnType": "bool" },
+        "action":        { "returnType": "bool" },
+        "addNode":       { "returnType": "bool" },
+        "removeNode":    { "returnType": "bool" },
+        "connect":       { "returnType": "bool" },
+        "disconnect":    { "returnType": "bool" },
+        "disconnectAll": { "returnType": "bool" }
+      }
+    },
+    "InputChannelHandle": {
+      "type": "Struct",
+      "methods": {
+        "axis":      { "returnType": "float32" },
+        "rawButton": { "returnType": "bool" },
+        "action":    { "returnType": "bool" },
+        "active":    { "returnType": "bool" }
+      }
+    },
+    "StreamNodeHandle": {
+      "type": "Struct",
+      "properties": {
+        "opacity":  { "type": "float32" },
+        "position": { "type": "float32" },
+        "volume":   { "type": "float32" },
+        "channel":  { "type": "float32" }
+      },
+      "methods": {
+        "get": { "returnType": "float32" },
+        "set": { "returnType": "void" }
+      }
+    },
+    "InputSwitch": {
+      "type": "Struct",
+      "properties": { "channel": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "VideoSwitch": {
+      "type": "Struct",
+      "properties": { "channel": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "AudioSwitch": {
+      "type": "Struct",
+      "properties": { "channel": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "VideoXFade": {
+      "type": "Struct",
+      "properties": { "position": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "ViewXFade": {
+      "type": "Struct",
+      "properties": { "position": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "AudioXFade": {
+      "type": "Struct",
+      "properties": { "position": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "Multiply": {
+      "type": "Struct",
+      "properties": { "opacity": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "Overlay": {
+      "type": "Struct",
+      "properties": { "opacity": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "PositionNode": {
+      "type": "Struct",
+      "properties": { "posX": { "type": "float32" }, "posY": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "OffsetNode": {
+      "type": "Struct",
+      "properties": { "offsetX": { "type": "float32" }, "offsetY": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "ScaleNode": {
+      "type": "Struct",
+      "properties": { "scaleX": { "type": "float32" }, "scaleY": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "PixelScaler": {
+      "type": "Struct",
+      "properties": { "fixedScale": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "DotMatrix": {
+      "type": "Struct",
+      "properties": { "pixelSize": { "type": "float32" }, "gridStrength": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "ColorAdjust": {
+      "type": "Struct",
+      "properties": { "brightness": { "type": "float32" }, "contrast": { "type": "float32" }, "saturation": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "VolumeNode": {
+      "type": "Struct",
+      "properties": { "volume": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "ReverbNode": {
+      "type": "Struct",
+      "properties": { "wet": { "type": "float32" }, "decay": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "PitchSpeedNode": {
+      "type": "Struct",
+      "properties": { "speed": { "type": "float32" }, "pitch": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "LinearRamp": {
+      "type": "Struct",
+      "properties": { "value": { "type": "float32" }, "target": { "type": "float32" }, "duration": { "type": "float32" } },
+      "methods": { "get": { "returnType": "float32" }, "set": { "returnType": "void" } }
+    },
+    "Canvas2D": {
+      "type": "Struct",
+      "methods": {
+        "begin":    { "returnType": "void" },
+        "clear":    { "returnType": "void" },
+        "fillRect": { "returnType": "void" },
+        "drawText": { "returnType": "void" },
+        "drawInt":  { "returnType": "void" },
+        "present":  { "returnType": "void" }
+      }
+    },
+    "Transform3D": {
+      "type": "Struct",
+      "properties": {
+        "x": { "type": "float32" }, "y": { "type": "float32" }, "z": { "type": "float32" },
+        "rotX": { "type": "float32" }, "rotY": { "type": "float32" }, "rotZ": { "type": "float32" },
+        "w": { "type": "float32" }, "h": { "type": "float32" }, "d": { "type": "float32" },
+        "timeScale": { "type": "float32" }
+      }
+    },
+    "Transform2D": {
+      "type": "Struct",
+      "properties": {
+        "x": { "type": "float32" }, "y": { "type": "float32" }, "z": { "type": "float32" },
+        "rotX": { "type": "float32" }, "rotY": { "type": "float32" }, "rotZ": { "type": "float32" },
+        "w": { "type": "float32" }, "h": { "type": "float32" }, "d": { "type": "float32" },
+        "timeScale": { "type": "float32" }
+      }
+    },
+    "Sprite2D": {
+      "type": "Struct",
+      "properties": { "opacity": { "type": "float32" }, "visible": { "type": "float32" } }
+    },
+    "AnimController": {
+      "type": "Struct",
+      "properties": { "x": { "type": "float32" }, "y": { "type": "float32" }, "speed": { "type": "float32" }, "crouch": { "type": "float32" } }
+    },
+    "PhysicsBody": {
+      "type": "Struct",
+      "properties": { "velY": { "type": "float32" }, "grounded": { "type": "float32" } }
+    },
+    "WaitTask": {
+      "type": "Struct",
+      "methods": {
+        "get": { "returnType": "void" }
+      }
+    },
+    "StageTask": {
+      "type": "Struct",
+      "methods": {
+        "isReady":  { "returnType": "bool" },
+        "progress": { "returnType": "float32" },
+        "get":      { "returnType": "void" }
+      }
+    },
+    "StageManager": {
+      "type": "Struct",
+      "methods": {
+        "replace": { "returnType": "StageTask" },
+        "load":    { "returnType": "StageTask" },
+        "add":     { "returnType": "StageTask" },
+        "unload":  { "returnType": "StageTask" },
+        "preload": { "returnType": "StageTask" }
+      }
+    },
+    "EntityTransform3D": {
+      "type": "Struct",
+      "properties": {
+        "primId": { "type": "uint32" }
+      },
+      "methods": {
+        "x":           { "returnType": "float32" },
+        "y":           { "returnType": "float32" },
+        "z":           { "returnType": "float32" },
+        "rotX":        { "returnType": "float32" },
+        "rotY":        { "returnType": "float32" },
+        "rotZ":        { "returnType": "float32" },
+        "setPosition": { "returnType": "void" },
+        "setRotation": { "returnType": "void" }
+      }
+    },
+    "SerpentEntity": {
+      "type": "Struct",
+      "properties": {
+        "primId": { "type": "uint32" }
+      },
+      "methods": {
+        "valid":        { "returnType": "bool" },
+        "isValid":      { "returnType": "bool" },
+        "name":         { "returnType": "string" },
+        "tag":          { "returnType": "string" },
+        "visible":      { "returnType": "bool" },
+        "setVisible":   { "returnType": "void" },
+        "timeScale":    { "returnType": "float32" },
+        "setTimeScale": { "returnType": "void" },
+        "parent":       { "returnType": "SerpentEntity" },
+        "emit":         { "returnType": "void" },
+        "on":           { "returnType": "bool" },
+        "hasEvent":     { "returnType": "bool" },
+        "listen":          { "returnType": "bool" },
+        "transform3D":     { "returnType": "EntityTransform3D" },
+        "setOutputEntity": { "returnType": "void" },
+        "outputEntity":    { "returnType": "SerpentEntity" }
+      }
+    },
+    "EventBusControl": {
+      "type": "Struct",
+      "methods": {
+        "publish":  { "returnType": "void" },
+        "on":       { "returnType": "bool" },
+        "hasEvent": { "returnType": "bool" },
+        "listen":   { "returnType": "bool" },
+        "emitOn":   { "returnType": "void" },
+        "onEntity": { "returnType": "bool" }
+      }
+    }
+  },
+  "cpp": {
+    "header": "serpent_script_abi.hpp",
+    "types": {
+      "SerpentContext":     "Serpent::SerpentContext",
+      "VideoControl":       "Serpent::VideoControl",
+      "AudioControl":       "Serpent::AudioControl",
+      "InputControl":       "Serpent::InputControl",
+      "InputChannelHandle": "Serpent::InputChannelHandle",
+      "StreamNodeHandle":   "Serpent::StreamNodeHandle",
+      "InputSwitch":        "Serpent::InputSwitch",
+      "VideoSwitch":        "Serpent::VideoSwitch",
+      "AudioSwitch":        "Serpent::AudioSwitch",
+      "VideoXFade":         "Serpent::VideoXFade",
+      "ViewXFade":          "Serpent::ViewXFade",
+      "AudioXFade":         "Serpent::AudioXFade",
+      "Multiply":           "Serpent::Multiply",
+      "Overlay":            "Serpent::Overlay",
+      "PositionNode":       "Serpent::PositionNode",
+      "OffsetNode":         "Serpent::OffsetNode",
+      "ScaleNode":          "Serpent::ScaleNode",
+      "PixelScaler":        "Serpent::PixelScaler",
+      "DotMatrix":          "Serpent::DotMatrix",
+      "ColorAdjust":        "Serpent::ColorAdjust",
+      "VolumeNode":         "Serpent::VolumeNode",
+      "ReverbNode":         "Serpent::ReverbNode",
+      "PitchSpeedNode":     "Serpent::PitchSpeedNode",
+      "LinearRamp":         "Serpent::LinearRamp",
+      "Canvas2D":           "Serpent::Canvas2D",
+      "Transform3D":        "Serpent::Transform3D",
+      "Transform2D":        "Serpent::Transform2D",
+      "Sprite2D":           "Serpent::Sprite2D",
+      "AnimController":     "Serpent::AnimController",
+      "PhysicsBody":        "Serpent::PhysicsBody",
+      "WaitTask":           "Serpent::WaitTask",
+      "StageTask":          "Serpent::StageTask",
+      "StageManager":       "Serpent::StageManager",
+      "EntityTransform3D":  "Serpent::EntityTransform3D",
+      "SerpentEntity":      "Serpent::SerpentEntity",
+      "EventBusControl":    "Serpent::EventBusControl"
+    }
+  }
+}

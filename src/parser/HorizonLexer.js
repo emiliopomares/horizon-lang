@@ -1,4 +1,4 @@
-// Generated from grammar/HorizonLexer.g4 by ANTLR 4.13.1
+// Generated from HorizonLexer.g4 by ANTLR 4.13.2
 // jshint ignore: start
 import antlr4 from 'antlr4';
 

@@ -410,6 +410,7 @@ type
     | AUTO                                                      # AutoType
     | FUTURE LT type GT                                         # FutureType
     | LBRACKET type RBRACKET                                    # ListType
+    | LBRACKET type SEMI INTEGER_LIT RBRACKET                   # FixedArrayType
     | LBRACE type (COLON | COMMA) type RBRACE                   # DictType
     | INLET type                                                # InletType
     | OUTLET type                                               # OutletType
