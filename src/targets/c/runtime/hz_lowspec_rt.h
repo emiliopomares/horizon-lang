@@ -14,8 +14,29 @@
 
 #include <stdint.h>
 
+#if defined(HZ_LOWSPEC_RT_EXTERN) && !defined(HZ_LOWSPEC_RT_IMPLEMENTATION)
+typedef int32_t hz_f32;
+#define HZ_F32_ONE  65536L
+#define HZ_F32_MAX  0x7FFFFFFFL
+#define HZ_F32_MIN  (-0x7FFFFFFFL - 1L)
+hz_f32 hz_f32_from_int(int32_t v);
+int32_t hz_f32_to_int(hz_f32 a);
+hz_f32 hz_f32_floor(hz_f32 a);
+hz_f32 hz_f32_add(hz_f32 a, hz_f32 b);
+hz_f32 hz_f32_sub(hz_f32 a, hz_f32 b);
+hz_f32 hz_f32_neg(hz_f32 a);
+hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b);
+hz_f32 hz_f32_div(hz_f32 a, hz_f32 b);
+int8_t hz_f32_cmp(hz_f32 a, hz_f32 b);
+int32_t hz_f32_frames(hz_f32 secs, hz_f32 dt);
+#else
+
 #ifndef HZ_LOWSPEC_INLINE
+#ifdef HZ_LOWSPEC_RT_IMPLEMENTATION
+#define HZ_LOWSPEC_INLINE
+#else
 #define HZ_LOWSPEC_INLINE static inline
+#endif
 #endif
 
 typedef int32_t hz_f32;
@@ -144,5 +165,7 @@ HZ_LOWSPEC_INLINE int32_t hz_f32_frames(hz_f32 secs, hz_f32 dt)
     q = hz_f32_div(secs, dt);
     return (int32_t)(q >> 16) + (((q & 0xFFFFL) != 0L) ? 1L : 0L);
 }
+
+#endif /* HZ_LOWSPEC_RT_EXTERN */
 
 #endif /* HZ_LOWSPEC_RT_H */
