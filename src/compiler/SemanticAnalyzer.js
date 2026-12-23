@@ -1852,7 +1852,7 @@ class SemanticAnalyzer {
                 let isLocalFile = Boolean(stmt._hzLoadedFile || (stmt._hzNamespaceImports && stmt._hzNamespaceImports.length > 0));
                 if (!isLocalFile && stmt._sourceFile) {
                     const baseDir = path.dirname(stmt._sourceFile);
-                    const importPath = path.join(baseDir, moduleName);
+                    const importPath = path.join(baseDir, moduleName.replace(/\./g, '/'));
                     if (fs.existsSync(importPath) || fs.existsSync(importPath + '.hz') || fs.existsSync(path.join(importPath, 'mod.hz'))) {
                         isLocalFile = true;
                     }

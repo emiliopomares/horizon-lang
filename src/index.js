@@ -362,7 +362,8 @@ function loadAst(filePath, loadedFiles = new Set(), statements = [], isImported 
 
             if (true) {
                 // Try local first
-                let importPath = path.join(baseDir, modNameStr);
+                const localRelPath = modNameStr.replace(/\./g, '/');
+                let importPath = path.join(baseDir, localRelPath);
                 let found = fs.existsSync(importPath) || fs.existsSync(importPath + '.hz');
                 
                 const __filename = fileURLToPath(import.meta.url);
