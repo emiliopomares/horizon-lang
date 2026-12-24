@@ -102,5 +102,63 @@ test('CLI --check: violations exit 1 with file:line:col CODE', () => {
     if (!new RegExp(`${tmp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:2:\\d+ LOWSPEC_E_DYNAMIC_LIST `).test(r.stdout)) throw new Error(r.stdout);
 });
 
+test('manifest handle type, generic getComponent<T>, and handle method call validate clean', () => {
+    const customManifest = {
+        namespace: 'Serpent',
+        types: { WidgetHandle: 'Serpent::WidgetHandle' },
+        symbols: {
+            SerpentContext: {
+                type: 'Struct',
+                methods: {
+                    getComponent: { returnType: 'T' },
+                    setPosition: { returnType: 'void' },
+                },
+            },
+            WidgetHandle: {
+                type: 'Struct',
+                methods: {
+                    setString: { returnType: 'void' },
+                    isInState: { returnType: 'bool' },
+                },
+            },
+        },
+    };
+    const src = `from Serpent import SerpentContext, WidgetHandle
+unit U {
+    +helper(w: WidgetHandle): bool {
+        return w.isInState("Idle")
+    }
+    +run(ctx: SerpentContext) {
+        w: WidgetHandle = ctx.getComponent<WidgetHandle>()
+        w.setString("mode", "fast")
+        ctx.setPosition("Hero", 10.0, 20.0)
+        this.helper(w)
+    }
+}
+`;
+    const { errors } = validateLowspec(parse(src), { manifest: customManifest });
+    if (errors.length) throw new Error(JSON.stringify(errors));
+});
+test('unknown method on manifest handle type reports LOWSPEC_E_UNKNOWN_EXTERN', () => {
+    const customManifest = {
+        namespace: 'Serpent',
+        symbols: {
+            SerpentContext: { type: 'Struct', methods: { getComponent: { returnType: 'T' } } },
+            WidgetHandle: { type: 'Struct', methods: { ping: { returnType: 'void' } } },
+        },
+    };
+    const src = `unit U {
+    +run(ctx: SerpentContext) {
+        w: WidgetHandle = ctx.getComponent<WidgetHandle>()
+        w.bogus()
+    }
+}
+`;
+    const { errors } = validateLowspec(parse(src), { manifest: customManifest });
+    if (!errors.some(e => e.code === 'LOWSPEC_E_UNKNOWN_EXTERN')) {
+        throw new Error(`expected LOWSPEC_E_UNKNOWN_EXTERN, got ${JSON.stringify(errors)}`);
+    }
+});
+
 console.log(`\nPassed: ${passed} / ${total}`);
 if (passed !== total) process.exit(1);

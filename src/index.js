@@ -537,14 +537,15 @@ function parseEmitCArgs(restArgs) {
     return opts;
 }
 
-/** Merges the `symbols` tables of the given plugin manifests (file or directory paths). */
+/** Merges the `symbols` and `types` tables of the given plugin manifests (file or directory paths). */
 function loadMergedManifest(manifestPaths) {
-    const merged = { symbols: {} };
+    const merged = { symbols: {}, types: {} };
     for (const mp of manifestPaths) {
         const file = fs.existsSync(mp) && fs.statSync(mp).isDirectory() ? path.join(mp, 'manifest.json') : mp;
         const json = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (!merged.name) { merged.name = json.name; merged.namespace = json.namespace; }
         Object.assign(merged.symbols, json.symbols || {});
+        Object.assign(merged.types, json.types || {}, (json.cpp && json.cpp.types) || {});
     }
     return merged;
 }

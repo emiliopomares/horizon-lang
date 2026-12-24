@@ -81,6 +81,11 @@ class Emitter {
         this.program = program;
         this.manifest = manifest || {};
         this.symbols = this.manifest.symbols || {};
+        this.manifestTypes = new Set([
+            ...Object.keys(this.manifest.types || {}),
+            ...Object.keys((this.manifest.cpp && this.manifest.cpp.types) || {}),
+        ]);
+        this.contextTypes = new Set();
         this.ns = this.manifest.namespace || 'Serpent';
         this.units = new Map();
         this.funcs = new Map();
@@ -93,6 +98,18 @@ class Emitter {
     isExtern(t) {
         const s = this.symbols[t];
         return !!s && s.type === 'Struct';
+    }
+    isManifestType(t) {
+        return this.isExtern(t) || this.manifestTypes.has(t);
+    }
+    isContextExtern(t) {
+        if (this.contextTypes.has(t)) return true;
+        const sym = this.symbols[t];
+        if (!sym || sym.type !== 'Struct') return false;
+        if (t === `${this.ns}Context`) return true;
+        if (sym.methods && (sym.methods.waitForNextFrame || sym.methods.waitSeconds)) return true;
+        if (sym.properties && Object.values(sym.properties).some((p) => p && this.isExtern(p.type))) return true;
+        return false;
     }
     externCName(t) {
         const base = t.startsWith(this.ns) && t.length > this.ns.length ? t.slice(this.ns.length) : t;
@@ -107,6 +124,7 @@ class Emitter {
         if (isInt(t)) return INT_TYPES[t].c;
         if (isArr(t)) return `${this.cType(elemOf(t), node)}*`;
         if (this.units.has(t)) return t;
+        if (this.isManifestType(t)) return 'int16_t';
         throw new CEmitError(`unsupported type '${t}' for the lowspec C target`, node);
     }
     checkType(t, node) {
@@ -116,7 +134,7 @@ class Emitter {
             this.checkType(elemOf(t), node);
             return t;
         }
-        if (this.isExtern(t) || this.units.has(t)) return t;
+        if (this.isManifestType(t) || this.units.has(t)) return t;
         throw new CEmitError(`unsupported type '${t}' for the lowspec C target`, node);
     }
 
@@ -279,7 +297,12 @@ class Emitter {
                     body: m.body, node: m, isPrivate: m.visibility === 'private', unit: info,
                 };
                 info.methods.set(m.name, mi);
-                if (m.name === 'run') info.run = mi;
+                if (m.name === 'run') {
+                    info.run = mi;
+                    for (const p of params) {
+                        if (this.isExtern(p.type)) this.contextTypes.add(p.type);
+                    }
+                }
             } else if (m.type === 'ExpressionStatement' || m.type === 'VoidLiteral') {
                 continue;
             } else {
@@ -302,7 +325,7 @@ class Emitter {
         const ps = [];
         if (unit) ps.push(`${unit.name}* self`);
         for (const p of fn.params) {
-            if (this.isExtern(p.type)) continue;
+            if (this.isContextExtern(p.type)) continue;
             ps.push(this.cParamDecl(p, fn.node));
         }
         return ps.length ? ps.join(', ') : 'void';
@@ -410,7 +433,7 @@ class Emitter {
         env.ret = fn.ret;
         env.push();
         for (const p of fn.params) {
-            if (this.isExtern(p.type)) env.declare(p.name, { kind: 'extern', type: p.type, cname: p.name });
+            if (this.isContextExtern(p.type)) env.declare(p.name, { kind: 'extern', type: p.type, cname: p.name });
             else env.declare(p.name, { kind: 'local', type: p.type, cname: p.name, isPtr: this.units.has(p.type) });
         }
         const st = new StmtEmitter(this, env, null);
@@ -428,7 +451,7 @@ class Emitter {
         env.ret = 'void';
         env.push();
         for (const p of fn.params) {
-            if (this.isExtern(p.type)) env.declare(p.name, { kind: 'extern', type: p.type, cname: p.name });
+            if (this.isContextExtern(p.type)) env.declare(p.name, { kind: 'extern', type: p.type, cname: p.name });
             else throw new CEmitError(`run parameter '${p.name}' must be a Serpent context`, fn.node);
         }
         const run = { counter: 0, u };
@@ -680,33 +703,70 @@ class Emitter {
                 if (m === env.unit.run) throw new CEmitError("'run' cannot be called directly", node);
                 return this.unitCall(m, args, env, node);
             }
-            // extern: ctx.method(..) or ctx.member.method(..)
+            // extern: ctx.method(..) / ctx.member.method(..), or handle.method(..)
             let owner = null;
+            let handleArg = null;
             if (obj.type === 'Identifier') {
-                const v = env.get(obj.name);
-                if (v && v.kind === 'extern') owner = v.type;
+                const v = this.lookup(env, obj.name, node);
+                if (v.kind === 'extern') owner = v.type;
+                else if (this.isManifestType(v.type)) {
+                    owner = v.type;
+                    handleArg = v.cname;
+                }
             } else if (obj.type === 'MemberAccess') {
                 const base = argVal(obj.object);
+                let matchedCtxMember = false;
                 if (base.type === 'Identifier') {
                     const v = env.get(base.name);
                     if (v && v.kind === 'extern') {
                         const prop = ((this.symbols[v.type] || {}).properties || {})[obj.member];
-                        if (prop) owner = prop.type;
+                        if (prop) {
+                            owner = prop.type;
+                            matchedCtxMember = true;
+                        }
                     }
+                }
+                if (!matchedCtxMember) {
+                    const r = this.expr(obj, env);
+                    if (this.isManifestType(r.type) && !r.ext) {
+                        owner = r.type;
+                        handleArg = stripOuterParens(r.code);
+                    }
+                }
+            } else {
+                const r = this.expr(obj, env);
+                if (this.isManifestType(r.type) && !r.ext) {
+                    owner = r.type;
+                    handleArg = stripOuterParens(r.code);
                 }
             }
             if (owner) {
                 const sym = this.symbols[owner] || {};
                 const md = (sym.methods || {})[callee.member];
-                if (!md) throw new CEmitError(`'${owner}' has no method '${callee.member}' in the plugin manifest`, node);
-                const ptypes = md.params || md.parameters || null;
+                if (!md && this.isExtern(owner)) {
+                    throw new CEmitError(`'${owner}' has no method '${callee.member}' in the plugin manifest`, node);
+                }
+                const effMd = md || { returnType: 'void' };
+                const ptypes = effMd.params || effMd.parameters || null;
                 const cargs = args.map((a, i) => {
                     const r = this.expr(a, env);
                     const pt = ptypes && ptypes[i] ? normType(typeof ptypes[i] === 'string' ? ptypes[i] : ptypes[i].type) : null;
                     return stripOuterParens((pt ? this.conv(r, pt, node) : r).code);
                 });
-                const rt = normType(md.returnType || 'void');
-                return { code: `${this.externCName(owner)}_${callee.member}(${cargs.join(', ')})`, type: rt === 'void' ? 'void' : this.checkType(rt, node) };
+                if (handleArg !== null) cargs.unshift(handleArg);
+                const rawRt = effMd.returnType || 'void';
+                let fnSuffix = callee.member;
+                let rt = normType(rawRt);
+                if ((rawRt === 'T' || rawRt === '<T>') && node.typeArgs && node.typeArgs.length === 1) {
+                    const ta = normType(node.typeArgs[0]);
+                    this.checkType(ta, node);
+                    fnSuffix = `${callee.member}_${ta}`;
+                    rt = ta;
+                }
+                return {
+                    code: `${this.externCName(owner)}_${fnSuffix}(${cargs.join(', ')})`,
+                    type: rt === 'void' ? 'void' : this.checkType(rt, node),
+                };
             }
             // unit-typed field or local: sub.method(...)
             if (obj.type === 'Identifier') {
@@ -737,7 +797,7 @@ class Emitter {
         const cargs = [];
         let ai = 0;
         for (const p of m.params) {
-            if (this.isExtern(p.type)) { ai++; continue; }
+            if (this.isContextExtern(p.type)) { ai++; continue; }
             if (ai >= args.length) throw new CEmitError(`too few arguments calling '${m.name}'`, node);
             const r = this.expr(args[ai++], env);
             if (this.units.has(p.type)) {

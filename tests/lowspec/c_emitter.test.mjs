@@ -197,6 +197,72 @@ int main(void) {
             if (run.status !== 0) throw new Error(`harness failed (${run.status}): ${run.stderr}`);
         }
     });
+    test('generic manifest handle lowering: getComponent<T>() -> int16_t & Serpent_<T>_<method>(h, ...)', async () => {
+        const antlr4 = (await import('antlr4')).default;
+        const HorizonLexer = (await import(path.join(repoRoot, 'src', 'parser', 'HorizonLexer.js'))).default;
+        const HorizonParser = (await import(path.join(repoRoot, 'src', 'parser', 'HorizonParser.js'))).default;
+        const { ASTBuilder } = await import(path.join(repoRoot, 'src', 'compiler', 'ASTBuilder.js'));
+        const { preprocess } = await import(path.join(repoRoot, 'src', 'compiler', 'preprocessor.js'));
+        const { emitC } = await import(path.join(repoRoot, 'src', 'targets', 'c', 'CEmitter.js'));
+
+        const customManifest = {
+            namespace: 'Serpent',
+            types: { CustomRig: 'Serpent::CustomRig' },
+            symbols: {
+                SerpentContext: {
+                    type: 'Struct',
+                    methods: {
+                        getComponent: { returnType: 'T' },
+                        setPosition: { returnType: 'void' },
+                        waitForNextFrame: { returnType: 'float32' },
+                    },
+                },
+                CustomRig: {
+                    type: 'Struct',
+                    methods: {
+                        setString: { returnType: 'void' },
+                        isInState: { returnType: 'bool' },
+                    },
+                },
+            },
+        };
+        const hzSource = `from Serpent import SerpentContext, CustomRig
+unit RigDriver {
+    +checkState(r: CustomRig): uint8 {
+        if (r.isInState("Active")) {
+            return 1
+        }
+        return 0
+    }
+    +run(ctx: SerpentContext) {
+        rig: CustomRig = ctx.getComponent<CustomRig>()
+        rig.setString("dir", "left")
+        ctx.setPosition("Actor", 4.0, -8.0)
+        flag: uint8 = this.checkState(rig)
+        ctx.waitForNextFrame()
+    }
+}
+`;
+        const parser = new HorizonParser(new antlr4.CommonTokenStream(new HorizonLexer(new antlr4.InputStream(preprocess(hzSource)))));
+        const ast = new ASTBuilder().visit(parser.program());
+        const out = emitC(ast, { manifest: customManifest, profile: 'lowspec', headerOut: 'rig_driver.h' });
+        if (!out.header.includes('int16_t r_rig;')) throw new Error(`missing int16_t handle field:\n${out.header}`);
+        if (!out.header.includes('uint8_t RigDriver_checkState(RigDriver* self, int16_t r);')) {
+            throw new Error(`missing int16_t handle param:\n${out.header}`);
+        }
+        if (!out.source.includes('self->r_rig = Serpent_Context_getComponent_CustomRig();')) {
+            throw new Error(`missing generic getComponent lowering:\n${out.source}`);
+        }
+        if (!out.source.includes('Serpent_CustomRig_setString(self->r_rig, "dir", "left");')) {
+            throw new Error(`missing handle method lowering:\n${out.source}`);
+        }
+        if (!out.source.includes('Serpent_CustomRig_isInState(r, "Active")')) {
+            throw new Error(`missing handle param method lowering:\n${out.source}`);
+        }
+        if (!out.source.includes('Serpent_Context_setPosition("Actor",')) {
+            throw new Error(`missing setPosition lowering:\n${out.source}`);
+        }
+    });
 } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
 }

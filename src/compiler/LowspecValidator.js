@@ -127,14 +127,21 @@ function elementBase(typeStr) {
     return t;
 }
 
-/** Builds extern lookup tables from the plugin manifest (symbols table). */
+/** Builds extern lookup tables from the plugin manifest (symbols and types tables). */
 function buildExternTables(manifest) {
     const symbols = (manifest && manifest.symbols) || {};
     const structs = new Map();
+    const types = new Set([
+        ...Object.keys((manifest && manifest.types) || {}),
+        ...Object.keys((manifest && manifest.cpp && manifest.cpp.types) || {}),
+    ]);
     for (const [name, sym] of Object.entries(symbols)) {
-        if (sym && typeof sym === 'object') structs.set(name, sym);
+        if (sym && typeof sym === 'object') {
+            structs.set(name, sym);
+            if (sym.type === 'Struct') types.add(name);
+        }
     }
-    return { structs };
+    return { structs, types };
 }
 
 class LowspecChecker {
@@ -231,8 +238,12 @@ class LowspecChecker {
         }
         if (SCALAR_TYPES.has(typeStr)) return;
         if (this.unitNames.has(typeStr)) return;
-        if (this.externs.structs.has(typeStr) && role === 'param') return;
+        if (this.isManifestType(typeStr)) return;
         this.error(node, C.E_TYPE, `type '${typeStr}' is not available in the lowspec profile (allowed: int8, uint8, int16, uint16, int32, uint32, bool, float32/float64 (emulated), fixed arrays and units)`);
+    }
+
+    isManifestType(typeStr) {
+        return this.externs.structs.has(typeStr) || this.externs.types.has(typeStr);
     }
 
     // ── Declarations ────────────────────────────────────────────────────
@@ -463,6 +474,28 @@ class LowspecChecker {
         return sym && sym.methods && sym.methods[name] ? sym.methods[name] : null;
     }
 
+    /** Validates a manifest extern method call, including generic `<T>` return instantiation. */
+    checkExternCall(node, ownerType, methodName, missingPrefix) {
+        const hasStruct = this.externs.structs.has(ownerType);
+        const m = this.externMethod(ownerType, methodName);
+        if (!m) {
+            if (hasStruct) {
+                this.error(node, C.E_UNKNOWN_EXTERN, `'${missingPrefix}.${methodName}' is not declared by the plugin manifest (type '${ownerType}')`);
+            }
+            return;
+        }
+        if (node.typeArgs && node.typeArgs.length > 0) {
+            if ((m.returnType === 'T' || m.returnType === '<T>') && node.typeArgs.length === 1) {
+                this.checkType(node.typeArgs[0], node, null, 'return');
+                if (FLOAT_TYPES.has(node.typeArgs[0])) this.warnFloat(node, 'extern float return');
+            } else {
+                this.error(node, C.E_GENERIC, `generic call '${missingPrefix}.${methodName}' is not available in the lowspec profile`);
+            }
+            return;
+        }
+        this.noteExternFloat(node, m);
+    }
+
     memberCall(node, callee) {
         const obj = callee.object;
         // ctx.<method>(...)
@@ -471,7 +504,7 @@ class LowspecChecker {
             if (!this.externMethod(ctxType, callee.member)) {
                 this.error(node, C.E_UNKNOWN_EXTERN, `'${obj.name}.${callee.member}' is not declared by the plugin manifest`);
             } else {
-                this.noteExternFloat(node, this.externMethod(ctxType, callee.member));
+                this.checkExternCall(node, ctxType, callee.member, obj.name);
             }
             return;
         }
@@ -484,12 +517,7 @@ class LowspecChecker {
             if (!prop) {
                 this.error(node, C.E_UNKNOWN_EXTERN, `'${obj.object.name}.${obj.member}' is not declared by the plugin manifest`);
             } else {
-                const m = this.externMethod(prop.type, callee.member);
-                if (!m) {
-                    this.error(node, C.E_UNKNOWN_EXTERN, `'${obj.object.name}.${obj.member}.${callee.member}' is not declared by the plugin manifest (type '${prop.type}')`);
-                } else {
-                    this.noteExternFloat(node, m);
-                }
+                this.checkExternCall(node, prop.type, callee.member, `${obj.object.name}.${obj.member}`);
             }
             return;
         }
@@ -498,11 +526,15 @@ class LowspecChecker {
             this.checkUnitCall(node, this.unit, callee.member);
             return;
         }
-        // field.method(...) where the field is a unit-typed member
+        // field/local.method(...) where the target is a unit or manifest handle type
         if (obj.type === 'Identifier') {
             const t = (this.scope && this.scope.get(obj.name)) || (this.fields && this.fields.get(obj.name) && this.fields.get(obj.name).varType);
             if (typeof t === 'string' && this.unitNames.has(t)) {
                 this.checkUnitCall(node, t, callee.member);
+                return;
+            }
+            if (typeof t === 'string' && this.isManifestType(t)) {
+                this.checkExternCall(node, t, callee.member, obj.name);
                 return;
             }
         }
