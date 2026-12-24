@@ -103,6 +103,108 @@ HZ_LOWSPEC_INLINE hz_f32 hz_f32_neg(hz_f32 a)
     return -a;
 }
 
+#ifdef __SDCC
+/* 16x16->32 unsigned multiply built from 8x8->16 partial products (avoids __mullong on SM83). */
+HZ_LOWSPEC_INLINE uint32_t hz_f32__mul16x16(uint16_t x, uint16_t y)
+{
+    uint8_t xh = (uint8_t)(x >> 8);
+    uint8_t xl = (uint8_t)x;
+    uint8_t yh = (uint8_t)(y >> 8);
+    uint8_t yl = (uint8_t)y;
+    uint16_t ll;
+    uint16_t lh;
+    uint16_t hl;
+    uint16_t hh;
+    uint16_t m;
+    uint8_t carry;
+    uint16_t lo;
+    uint16_t hi;
+
+    if (xh == 0u && yh == 0u) {
+        return (uint32_t)((uint16_t)((uint8_t)xl * (uint8_t)yl));
+    }
+    ll = (uint16_t)((uint8_t)xl * (uint8_t)yl);
+    lh = yh ? (uint16_t)((uint8_t)xl * (uint8_t)yh) : 0u;
+    hl = xh ? (uint16_t)((uint8_t)xh * (uint8_t)yl) : 0u;
+    hh = (xh && yh) ? (uint16_t)((uint8_t)xh * (uint8_t)yh) : 0u;
+    m = (uint16_t)(ll >> 8) + lh;
+    carry = (uint8_t)(m < lh);
+    m += hl;
+    if (m < hl) carry++;
+    lo = (uint16_t)(ll & 0x00FFu) | (uint16_t)(m << 8);
+    hi = hh + (uint16_t)(m >> 8) + (uint16_t)((uint16_t)carry << 8);
+    return ((uint32_t)hi << 16) | (uint32_t)lo;
+}
+
+/* Upper 16 bits of (x * y) using 8x8->16 partial products. */
+HZ_LOWSPEC_INLINE uint16_t hz_f32__mul16x16_hi(uint16_t x, uint16_t y)
+{
+    uint8_t xh = (uint8_t)(x >> 8);
+    uint8_t xl = (uint8_t)x;
+    uint8_t yh = (uint8_t)(y >> 8);
+    uint8_t yl = (uint8_t)y;
+    uint16_t ll = (uint16_t)((uint8_t)xl * (uint8_t)yl);
+    uint16_t lh = (uint16_t)((uint8_t)xl * (uint8_t)yh);
+    uint16_t hl = (uint16_t)((uint8_t)xh * (uint8_t)yl);
+    uint16_t hh = (uint16_t)((uint8_t)xh * (uint8_t)yh);
+    uint16_t m = (uint16_t)(ll >> 8) + lh;
+    uint8_t carry = (uint8_t)(m < lh);
+
+    m += hl;
+    if (m < hl) carry++;
+    return hh + (uint16_t)(m >> 8) + (uint16_t)((uint16_t)carry << 8);
+}
+
+/* Truncating 16.16 multiply for SM83/SDCC via 16-bit partial products (zero int64_t / __mullong). */
+HZ_LOWSPEC_INLINE hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b)
+{
+    uint32_t ua;
+    uint32_t ub;
+    uint32_t acc = 0UL;
+    uint32_t limit;
+    uint16_t a_hi;
+    uint16_t a_lo;
+    uint16_t b_hi;
+    uint16_t b_lo;
+    uint8_t neg;
+
+    if (a == 0 || b == 0) return 0;
+    if (a == HZ_F32_ONE) return b;
+    if (b == HZ_F32_ONE) return a;
+    if (a == -HZ_F32_ONE) return hz_f32_neg(b);
+    if (b == -HZ_F32_ONE) return hz_f32_neg(a);
+    neg = (uint8_t)((a < 0) != (b < 0));
+    limit = neg ? 0x80000000UL : 0x7FFFFFFFUL;
+    ua = hz_f32__mag(a);
+    ub = hz_f32__mag(b);
+    a_hi = (uint16_t)(ua >> 16);
+    a_lo = (uint16_t)ua;
+    b_hi = (uint16_t)(ub >> 16);
+    b_lo = (uint16_t)ub;
+
+    if (a_hi && b_hi) {
+        uint32_t hh = hz_f32__mul16x16(a_hi, b_hi);
+        if (hh >= 0x8000UL) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+        acc = hh << 16;
+    }
+    if (a_hi && b_lo) {
+        uint32_t t = hz_f32__mul16x16(a_hi, b_lo);
+        if (t > limit - acc) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+        acc += t;
+    }
+    if (a_lo && b_hi) {
+        uint32_t t = hz_f32__mul16x16(a_lo, b_hi);
+        if (t > limit - acc) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+        acc += t;
+    }
+    if (a_lo && b_lo) {
+        uint32_t t = (uint32_t)hz_f32__mul16x16_hi(a_lo, b_lo);
+        if (t > limit - acc) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+        acc += t;
+    }
+    return neg ? (hz_f32)((uint32_t)0 - acc) : (hz_f32)acc;
+}
+#else
 /* Truncating 16.16 multiply built from 16x16->32 partial products. */
 HZ_LOWSPEC_INLINE hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b)
 {
@@ -112,17 +214,26 @@ HZ_LOWSPEC_INLINE hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b)
     uint32_t bh = ub >> 16, bl = ub & 0xFFFFUL;
     uint32_t hh = ah * bh;
     uint32_t acc;
+    uint32_t limit;
+    uint32_t t;
     uint8_t neg = (uint8_t)((a < 0) != (b < 0));
 
-    if (hh > 0x7FFFUL) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+    if (a == 0 || b == 0) return 0;
+    limit = neg ? 0x80000000UL : 0x7FFFFFFFUL;
+    if (hh >= 0x8000UL) return neg ? HZ_F32_MIN : HZ_F32_MAX;
     acc = hh << 16;
-    acc += ah * bl;
-    if (acc > 0x7FFFFFFFUL) return neg ? HZ_F32_MIN : HZ_F32_MAX;
-    acc += al * bh;
-    if (acc > 0x7FFFFFFFUL) return neg ? HZ_F32_MIN : HZ_F32_MAX;
-    acc += (al * bl) >> 16;
+    t = ah * bl;
+    if (t > limit - acc) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+    acc += t;
+    t = al * bh;
+    if (t > limit - acc) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+    acc += t;
+    t = (al * bl) >> 16;
+    if (t > limit - acc) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+    acc += t;
     return hz_f32__apply_sign(acc, neg);
 }
+#endif
 
 /* 16.16 divide by restoring long division; no 64-bit intermediates. */
 HZ_LOWSPEC_INLINE hz_f32 hz_f32_div(hz_f32 a, hz_f32 b)
