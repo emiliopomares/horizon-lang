@@ -33,6 +33,9 @@ hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b);
 hz_f32 hz_f32_div(hz_f32 a, hz_f32 b);
 int8_t hz_f32_cmp(hz_f32 a, hz_f32 b);
 int32_t hz_f32_frames(hz_f32 secs, hz_f32 dt);
+hz_f32 hz_f32_abs(hz_f32 a);
+hz_f32 hz_f32_sin(hz_f32 rad);
+hz_f32 hz_f32_cos(hz_f32 rad);
 hz_q8 hz_q8_from_int(int32_t v);
 int16_t hz_q8_to_int(hz_q8 a);
 hz_q8 hz_q8_from_f32(hz_f32 a);
@@ -471,6 +474,103 @@ HZ_LOWSPEC_INLINE hz_q8 hz_q8_div(hz_q8 a, hz_q8 b)
     }
     if (quot > 32767UL) return HZ_Q8_MAX;
     return (hz_q8)quot;
+}
+
+/* ============================================================================
+ * Standard Math.abs / Math.sin / Math.cos in Q16.16 via 65-entry quarter-wave LUT.
+ * Zero 32-bit multiplies, zero divisions, zero 32-bit ternaries (816-tcc & SDCC safe).
+ * ============================================================================ */
+
+HZ_LOWSPEC_INLINE hz_f32 hz_f32_abs(hz_f32 a)
+{
+    if (a < 0) return hz_f32_neg(a);
+    return a;
+}
+
+static const int32_t hz_f32__sinQuarterLut[65] = {
+    0L, 1608L, 3216L, 4821L, 6424L, 8022L, 9616L, 11204L,
+    12785L, 14359L, 15924L, 17479L, 19024L, 20557L, 22078L, 23586L,
+    25080L, 26558L, 28020L, 29466L, 30893L, 32303L, 33692L, 35062L,
+    36410L, 37736L, 39040L, 40320L, 41576L, 42806L, 44011L, 45190L,
+    46341L, 47464L, 48559L, 49624L, 50660L, 51665L, 52639L, 53581L,
+    54491L, 55368L, 56212L, 57022L, 57798L, 58538L, 59244L, 59914L,
+    60547L, 61145L, 61705L, 62228L, 62714L, 63162L, 63572L, 63944L,
+    64277L, 64571L, 64827L, 65043L, 65220L, 65358L, 65457L, 65516L,
+    65536L
+};
+
+HZ_LOWSPEC_INLINE hz_f32 hz_f32__sin_nonneg(uint32_t mag)
+{
+    uint8_t quad = 0u;
+    uint16_t u;
+    uint16_t d;
+    uint8_t bit;
+    uint8_t idx = 0u;
+    int32_t val;
+
+    /* O(1) reduction of mag mod 2*pi (411775 in Q16.16). */
+    {
+        uint32_t step2pi = 411775UL << 12;
+        uint8_t s;
+        for (s = 0u; s < 13u; ++s) {
+            if (mag >= step2pi) mag -= step2pi;
+            step2pi >>= 1;
+        }
+    }
+    while (mag >= 411775UL) mag -= 411775UL;
+    while (mag >= 102944UL) {
+        mag -= 102944UL;
+        quad++;
+    }
+    if (quad & 1u) {
+        mag = 102944UL - mag;
+    }
+
+    u = (uint16_t)(mag >> 1);
+    d = (uint16_t)(804u << 5);
+    bit = 32u;
+    while (bit != 0u) {
+        if (u >= d) {
+            u = (uint16_t)(u - d);
+            idx = (uint8_t)(idx | bit);
+        }
+        d >>= 1;
+        bit >>= 1;
+    }
+    if (idx >= 64u) {
+        val = hz_f32__sinQuarterLut[64];
+    } else {
+        int32_t a = hz_f32__sinQuarterLut[idx];
+        int32_t diff = hz_f32__sinQuarterLut[idx + 1u] - a;
+        uint16_t rem = u;
+        int32_t step = diff >> 1;
+        uint8_t k;
+        val = a;
+        for (k = 0u; k < 7u; ++k) {
+            rem <<= 1;
+            if (rem >= 804u) {
+                rem = (uint16_t)(rem - 804u);
+                val += step;
+            }
+            step >>= 1;
+        }
+    }
+    if (quad >= 2u) return -val;
+    return val;
+}
+
+HZ_LOWSPEC_INLINE hz_f32 hz_f32_sin(hz_f32 rad)
+{
+    uint32_t mag = hz_f32__mag(rad);
+    hz_f32 res = hz_f32__sin_nonneg(mag);
+    if (rad < 0) return -res;
+    return res;
+}
+
+HZ_LOWSPEC_INLINE hz_f32 hz_f32_cos(hz_f32 rad)
+{
+    uint32_t mag = hz_f32__mag(rad);
+    return hz_f32__sin_nonneg(mag + 102944UL);
 }
 
 #endif /* HZ_LOWSPEC_RT_EXTERN */

@@ -529,6 +529,14 @@ class LowspecChecker {
 
     memberCall(node, callee) {
         const obj = callee.object;
+        // Standard Math module (Math.sin, Math.cos, Math.abs -> fixed-point Q16.16 LUT)
+        if (obj.type === 'Identifier' && obj.name === 'Math') {
+            if (callee.member === 'sin' || callee.member === 'cos' || callee.member === 'abs') {
+                return;
+            }
+            this.error(node, C.E_UNSUPPORTED, `'Math.${callee.member}' is not available in the lowspec profile (supported: Math.sin, Math.cos, Math.abs)`);
+            return;
+        }
         // ctx.<method>(...)
         if (obj.type === 'Identifier' && this.ctxParams && this.ctxParams.has(obj.name)) {
             const ctxType = this.scope.get(obj.name);

@@ -804,6 +804,14 @@ class Emitter {
                 if (m === env.unit.run) throw new CEmitError("'run' cannot be called directly", node);
                 return this.unitCall(m, rawArgs, env, node);
             }
+            if (obj.type === 'Identifier' && obj.name === 'Math') {
+                const args = rawArgs.map(argVal);
+                if ((callee.member === 'sin' || callee.member === 'cos' || callee.member === 'abs') && args.length === 1) {
+                    const a = this.conv(this.expr(args[0], env), 'float32', node);
+                    return { code: `hz_f32_${callee.member}(${stripOuterParens(a.code)})`, type: 'float32' };
+                }
+                throw new CEmitError(`'Math.${callee.member}' is not supported by the lowspec C target`, node);
+            }
             // extern: ctx.method(..) / ctx.member.method(..), or handle.method(..)
             let owner = null;
             let handleArg = null;
