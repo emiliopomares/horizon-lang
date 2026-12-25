@@ -989,6 +989,10 @@ class SemanticAnalyzer {
             if (node._isHierarchyQuery && node._hierarchyTypeArg) {
                 return `[${node._hierarchyTypeArg}]`;
             }
+            if (node.callee?.type === 'MemberAccess' && node.callee.member === 'as' &&
+                node.typeArgs && node.typeArgs.length === 1) {
+                return node.typeArgs[0];
+            }
             if (node.callee?.type === 'MemberAccess' &&
                 (node.callee.member === 'getChildren' || node.callee.member === 'getOffspring') &&
                 node.typeArgs && node.typeArgs.length === 1) {
@@ -998,6 +1002,9 @@ class SemanticAnalyzer {
                 const rawRet = this.resolveType(node.callee, ctx);
                 if (rawRet === 'T' || rawRet === '<T>') {
                     return node.typeArgs[0];
+                }
+                if (rawRet === '[T]' || rawRet === '[<T>]' || rawRet === '[Entity]' || rawRet === '[SerpentEntity]') {
+                    return `[${node.typeArgs[0]}]`;
                 }
             }
             const calleeStr = this.getCalleeString(node.callee);
@@ -2640,6 +2647,9 @@ class SemanticAnalyzer {
             }
 
             const resolvedObjType = this.resolveType(node.object, ctx);
+            if (node.member === 'as') {
+                return 'function';
+            }
             if ((node.member === 'getChildren' || node.member === 'getOffspring') &&
                 this._isClassOrUnitType(resolvedObjType, node.object, ctx)) {
                 return 'function';
@@ -2770,7 +2780,25 @@ class SemanticAnalyzer {
         } else if (node.type === 'FunctionCall') {
             this.checkNode(node.callee, ctx);
 
-            if (node.callee.type === 'MemberAccess' && (node.callee.member === 'getChildren' || node.callee.member === 'getOffspring')) {
+            if (node.callee.type === 'MemberAccess' && node.callee.member === 'as') {
+                if (!node.typeArgs || node.typeArgs.length !== 1) {
+                    this.error(`'.as<T>()' requires exactly 1 type argument, e.g. expr.as<float32>()`, node, ctx);
+                }
+                if ((node.args || node.arguments || []).length !== 0) {
+                    this.error(`'.as<T>()' takes no arguments`, node, ctx);
+                }
+                const targetType = node.typeArgs[0];
+                if (!this.isValidType(targetType, ctx)) {
+                    this.error(`Type '${targetType}' is not defined${this._suggestImportHint(targetType)}`, node, ctx);
+                }
+                node._isAsCast = true;
+                node._resolvedReturnType = targetType;
+                return targetType;
+            }
+
+            if (node.callee.type === 'MemberAccess' &&
+                (node.callee.member === 'getChildren' || node.callee.member === 'getOffspring') &&
+                this._isClassOrUnitType(this.resolveType(node.callee.object, ctx), node.callee.object, ctx)) {
                 if (!node.typeArgs || node.typeArgs.length !== 1) {
                     this.error(`'${node.callee.member}' requires exactly 1 type argument, e.g. ${node.callee.member}<T>()`, node, ctx);
                 }

@@ -1174,7 +1174,8 @@ class ASTBuilder extends HorizonParserVisitor {
     }
 
     visitMemberAccessExpr(ctx) {
-        return AST.MemberAccess(this.visit(ctx.expression()), ctx.IDENT().getText());
+        const name = ctx.IDENT() ? ctx.IDENT().getText() : ctx.AS().getText();
+        return AST.MemberAccess(this.visit(ctx.expression()), name);
     }
 
     visitRequestExpr(ctx) {

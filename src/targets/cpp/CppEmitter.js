@@ -416,6 +416,10 @@ export class CppEmitter {
                     ? 'void'
                     : `Horizon::HorizonList<${this.mapType(expr._sliceReturnType)}>`;
             }
+            if (expr.callee?.type === 'MemberAccess' && expr.callee.member === 'as' &&
+                expr.typeArgs && expr.typeArgs.length === 1) {
+                return this.mapType(expr.typeArgs[0]);
+            }
             if (expr._isHierarchyQuery && expr._hierarchyTypeArg) {
                 return `Horizon::HorizonList<${this.mapType(expr._hierarchyTypeArg)}>`;
             }
@@ -535,7 +539,17 @@ export class CppEmitter {
                     const userRet = this.userMethodReturnTypes.get(`${baseClassName}.${expr.callee.member}`);
                     if (userRet) return this.mapType(userRet);
                     const found = this._findModuleSymbol(baseClassName);
-                    const mRet = this._resolveSymbolReturnType(found?.sym?.methods?.[expr.callee.member]);
+                    const mSym = found?.sym?.methods?.[expr.callee.member];
+                    if (mSym && expr.typeArgs && expr.typeArgs.length === 1) {
+                        const rawRet = mSym.returnType;
+                        if (rawRet === 'T' || rawRet === '<T>') {
+                            return this.mapType(expr.typeArgs[0]);
+                        }
+                        if (rawRet === '[T]' || rawRet === '[<T>]' || rawRet === '[Entity]' || rawRet === '[SerpentEntity]') {
+                            return `Horizon::HorizonList<${this.mapType(expr.typeArgs[0])}>`;
+                        }
+                    }
+                    const mRet = this._resolveSymbolReturnType(mSym);
                     if (mRet) return mRet;
                     for (const mod of ModuleRegistry.allModules()) {
                         const cppRoot = mod.cppRoot || mod.cppNamespace;
@@ -2011,6 +2025,12 @@ export class CppEmitter {
                                   objExpr.endsWith('::instance()') ||
                                   Boolean(objCpp && objCpp.endsWith('*'));
                     return isPtr ? `${objExpr}->template ${method}<${rawCpp}>()` : `${objExpr}.template ${method}<${rawCpp}>()`;
+                }
+                if (node.callee?.type === 'MemberAccess' && node.callee.member === 'as' &&
+                    node.typeArgs && node.typeArgs.length === 1) {
+                    const targetCpp = this.mapType(node.typeArgs[0]);
+                    const objExpr = this.visit(node.callee.object);
+                    return `static_cast<${targetCpp}>(${objExpr})`;
                 }
                 if (node.callee?.type === 'MemberAccess' && node.typeArgs && node.typeArgs.length > 0) {
                     const objExpr = this.visit(node.callee.object);

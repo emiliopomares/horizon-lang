@@ -316,7 +316,7 @@ expression
     : LPAREN expression RPAREN                                                         # ParenExpr
     | LBRACKET type RBRACKET DOT IDENT LPAREN argumentList? RPAREN                     # ListTypeMethodExpr
     | IDENT LT type (COMMA type)* GT DOT IDENT LPAREN argumentList? RPAREN             # GenericTypeMethodExpr
-    | expression nl* DOT IDENT                                                         # MemberAccessExpr
+    | expression nl* DOT (IDENT | AS)                                                  # MemberAccessExpr
     | expression nl* DOT_CARET IDENT LPAREN argumentList? RPAREN                       # RequestExpr
     | expression LT type (COMMA type)* GT LPAREN argumentList? RPAREN                  # GenericCallExpr
     | expression LPAREN argumentList? RPAREN                                           # FunctionCallExpr

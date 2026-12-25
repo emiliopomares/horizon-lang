@@ -746,17 +746,63 @@ class Emitter {
         return !!v && v.kind === 'extern' && !!((this.symbols[v.type] || {}).methods || {})[name];
     }
 
+    reorderCallArgs(rawArgs, paramSpecs, calleeName, node) {
+        if (!rawArgs || rawArgs.length === 0) return [];
+        const hasNamed = rawArgs.some((a) => a && a.name);
+        if (!hasNamed) return rawArgs.map(argVal);
+        if (!paramSpecs || paramSpecs.length === 0) return rawArgs.map(argVal);
+        const paramNames = paramSpecs.map((p) => (typeof p === 'string' ? null : (p && p.name) || null));
+        if (!paramNames.some(Boolean)) return rawArgs.map(argVal);
+        const slots = new Array(paramSpecs.length).fill(undefined);
+        let posIdx = 0;
+        let seenNamed = false;
+        for (const a of rawArgs) {
+            if (a && a.name) {
+                seenNamed = true;
+                const idx = paramNames.indexOf(a.name);
+                if (idx === -1) {
+                    throw new CEmitError(`unknown named argument '${a.name}' calling '${calleeName}'`, node);
+                }
+                if (slots[idx] !== undefined) {
+                    throw new CEmitError(`duplicate argument '${a.name}' calling '${calleeName}'`, node);
+                }
+                slots[idx] = argVal(a);
+            } else {
+                if (seenNamed) {
+                    throw new CEmitError(`positional argument cannot follow named argument calling '${calleeName}'`, node);
+                }
+                if (posIdx >= slots.length) {
+                    throw new CEmitError(`too many arguments calling '${calleeName}'`, node);
+                }
+                slots[posIdx++] = argVal(a);
+            }
+        }
+        while (slots.length > 0 && slots[slots.length - 1] === undefined) {
+            slots.pop();
+        }
+        for (let i = 0; i < slots.length; i++) {
+            if (slots[i] === undefined) {
+                throw new CEmitError(`missing argument for parameter '${paramNames[i] || i}' calling '${calleeName}'`, node);
+            }
+        }
+        return slots;
+    }
+
     call(node, env) {
         const callee = node.callee;
-        const args = (node.args || []).map(argVal);
+        const rawArgs = node.args || [];
         if (callee.type === 'MemberAccess') {
+            if (callee.member === 'as' && node.typeArgs && node.typeArgs.length === 1) {
+                const target = this.checkType(node.typeArgs[0], node);
+                return this.conv(this.expr(callee.object, env), target, node);
+            }
             if (this.waitKind(node, env)) throw new CEmitError('waitForNextFrame/waitSeconds must be used as a statement or a direct initializer inside `run`', node);
             const obj = argVal(callee.object);
             if (obj.type === 'Identifier' && obj.name === 'this') {
                 const m = env.unit && env.unit.methods.get(callee.member);
                 if (!m) throw new CEmitError(`unknown method 'this.${callee.member}'`, node);
                 if (m === env.unit.run) throw new CEmitError("'run' cannot be called directly", node);
-                return this.unitCall(m, args, env, node);
+                return this.unitCall(m, rawArgs, env, node);
             }
             // extern: ctx.method(..) / ctx.member.method(..), or handle.method(..)
             let owner = null;
@@ -803,7 +849,8 @@ class Emitter {
                 }
                 const effMd = md || { returnType: 'void' };
                 const ptypes = effMd.params || effMd.parameters || null;
-                const cargs = args.map((a, i) => {
+                const orderedArgs = this.reorderCallArgs(rawArgs, ptypes, callee.member, node);
+                const cargs = orderedArgs.map((a, i) => {
                     const r = this.expr(a, env);
                     const pt = ptypes && ptypes[i] ? normType(typeof ptypes[i] === 'string' ? ptypes[i] : ptypes[i].type) : null;
                     return stripOuterParens((pt ? this.conv(r, pt, node) : r).code);
@@ -832,7 +879,7 @@ class Emitter {
                     if (!m) throw new CEmitError(`unknown method '${v.type}.${callee.member}'`, node);
                     if (m === targetUnit.run) throw new CEmitError("'run' cannot be called directly", node);
                     const selfArg = v.kind === 'local' && v.isPtr ? v.cname : `&(${v.cname})`;
-                    return this.unitCall(m, args, env, node, false, selfArg);
+                    return this.unitCall(m, rawArgs, env, node, false, selfArg);
                 }
             }
             throw new CEmitError(`unsupported call target '${callee.member}'`, node);
@@ -840,15 +887,16 @@ class Emitter {
         if (callee.type === 'Identifier' && env.unit && env.unit.methods.has(callee.name)) {
             const m = env.unit.methods.get(callee.name);
             if (m === env.unit.run) throw new CEmitError("'run' cannot be called directly", node);
-            return this.unitCall(m, args, env, node);
+            return this.unitCall(m, rawArgs, env, node);
         }
         if (callee.type === 'Identifier' && this.funcs.has(callee.name)) {
-            return this.unitCall(this.funcs.get(callee.name), args, env, node, true);
+            return this.unitCall(this.funcs.get(callee.name), rawArgs, env, node, true);
         }
         throw new CEmitError(`unsupported call${callee.name ? ` to '${callee.name}'` : ''}`, node);
     }
 
-    unitCall(m, args, env, node, isFree = false, selfExpr = 'self') {
+    unitCall(m, rawArgs, env, node, isFree = false, selfExpr = 'self') {
+        const args = this.reorderCallArgs(rawArgs, m.params, m.name, node);
         const cargs = [];
         let ai = 0;
         for (const p of m.params) {
