@@ -1064,7 +1064,13 @@ class StmtEmitter {
             this.line(ind, `self->hz_pc = ${n};`);
             this.line(ind, 'return;');
             this.line(ind, `case ${n}:;`);
-            if (assignTo) this.line(ind, `${assignTo.code} = ${assignTo.float ? 'Serpent_Time_frameDtFixed()' : 'hz_f32_to_int(Serpent_Time_frameDtFixed())'};`);
+            if (assignTo) {
+                let dtExpr = 'hz_f32_to_int(Serpent_Time_frameDtFixed())';
+                if (assignTo.float) dtExpr = 'Serpent_Time_frameDtFixed()';
+                else if (assignTo.fixed === 'fixed16') dtExpr = 'hz_q8_from_f32(Serpent_Time_frameDtFixed())';
+                else if (assignTo.fixed === 'fixed32') dtExpr = 'Serpent_Time_frameDtFixed()';
+                this.line(ind, `${assignTo.code} = ${dtExpr};`);
+            }
             return;
         }
         const secs = em.conv(em.expr(w.arg, this.env), 'float32', node);
@@ -1098,7 +1104,7 @@ class StmtEmitter {
             const w = em.waitKind(d.value, env);
             if (w) {
                 if (w.kind === 'frame') {
-                    this.emitWait(w, { code: target, float: isFloat(type) }, ind, d);
+                    this.emitWait(w, { code: target, float: isFloat(type), fixed: type }, ind, d);
                     return;
                 }
                 throw new CEmitError('waitSeconds yields no value', d);
@@ -1141,7 +1147,7 @@ class StmtEmitter {
             const w = em.waitKind(s.value, env);
             if (w) {
                 if (w.kind !== 'frame') throw new CEmitError('waitSeconds yields no value', s);
-                this.emitWait(w, { code: t.code, float: isFloat(t.type) }, ind, s);
+                this.emitWait(w, { code: t.code, float: isFloat(t.type), fixed: t.type }, ind, s);
                 return;
             }
         }

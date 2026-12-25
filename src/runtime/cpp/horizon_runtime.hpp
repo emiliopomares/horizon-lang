@@ -561,14 +561,30 @@ namespace Horizon {
             inline double sin(double x) {
                 return std::sin(x);
             }
+            template <typename Raw, int FracBits>
+            inline Fixed<Raw, FracBits> sin(Fixed<Raw, FracBits> x) {
+                return Fixed<Raw, FracBits>(std::sin(static_cast<double>(x)));
+            }
             inline double cos(double x) {
                 return std::cos(x);
+            }
+            template <typename Raw, int FracBits>
+            inline Fixed<Raw, FracBits> cos(Fixed<Raw, FracBits> x) {
+                return Fixed<Raw, FracBits>(std::cos(static_cast<double>(x)));
             }
             inline double sqrt(double x) {
                 return std::sqrt(x);
             }
+            template <typename Raw, int FracBits>
+            inline Fixed<Raw, FracBits> sqrt(Fixed<Raw, FracBits> x) {
+                return Fixed<Raw, FracBits>(std::sqrt(static_cast<double>(x)));
+            }
             inline double abs(double x) {
                 return std::abs(x);
+            }
+            template <typename Raw, int FracBits>
+            inline Fixed<Raw, FracBits> abs(Fixed<Raw, FracBits> x) {
+                return Fixed<Raw, FracBits>::fromRaw(x.raw < 0 ? static_cast<Raw>(-x.raw) : x.raw);
             }
             inline double pow(double x, double y) {
                 return std::pow(x, y);
