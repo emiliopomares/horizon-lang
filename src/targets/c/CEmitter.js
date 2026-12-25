@@ -22,8 +22,10 @@ const INT_TYPES = {
     uint16: { c: 'uint16_t', bits: 16, signed: false },
     uint32: { c: 'uint32_t', bits: 32, signed: false },
 };
-const TYPE_ALIASES = { int: 'int32', uint: 'uint32', byte: 'uint8', float: 'float32', double: 'float32', float64: 'float32' };
+const TYPE_ALIASES = { int: 'int32', uint: 'uint32', byte: 'uint8', float: 'float32', double: 'float32', float64: 'float32', fixed32: 'float32' };
 const F32_MAX_RAW = 0x7FFFFFFF;
+const Q8_MAX_RAW = 32767;
+const Q8_MIN_RAW = -32768;
 
 export class CEmitError extends Error {
     constructor(message, node) {
@@ -40,11 +42,12 @@ function normType(t) {
     return TYPE_ALIASES[s] || s;
 }
 const isFloat = (t) => t === 'float32';
+const isFixed16 = (t) => t === 'fixed16';
 const isInt = (t) => Object.prototype.hasOwnProperty.call(INT_TYPES, t);
 const isArr = (t) => typeof t === 'string' && t.startsWith('[') && t.endsWith(']');
 const elemOf = (t) => t.slice(1, -1);
 const baseElemOf = (t) => { let r = t; while (isArr(r)) r = elemOf(r); return r; };
-const isNumeric = (t) => isInt(t) || isFloat(t);
+const isNumeric = (t) => isInt(t) || isFloat(t) || isFixed16(t);
 
 function strLit(s) {
     let o = '"';
@@ -121,6 +124,7 @@ class Emitter {
         if (t === 'bool') return 'uint8_t';
         if (t === 'string') return 'const char*';
         if (isFloat(t)) return 'hz_f32';
+        if (isFixed16(t)) return 'hz_q8';
         if (isInt(t)) return INT_TYPES[t].c;
         if (isArr(t)) return `${this.cType(elemOf(t), node)}*`;
         if (this.units.has(t)) return t;
@@ -466,7 +470,18 @@ class Emitter {
         target = normType(target);
         const src = r.type;
         if (target === src) return r;
+        if (isFixed16(target)) {
+            if (r.constFloat !== undefined) return this.fixed16Const(r.constFloat, node);
+            if (r.constInt !== undefined) return this.fixed16Const(r.constInt, node);
+            if (isFloat(src)) return { code: `hz_q8_from_f32(${stripOuterParens(r.code)})`, type: 'fixed16' };
+            if (isInt(src) || src === 'bool') return { code: `hz_q8_from_int(${stripOuterParens(r.code)})`, type: 'fixed16' };
+            throw new CEmitError(`cannot convert '${src}' to fixed16`, node);
+        }
         if (isFloat(target)) {
+            if (isFixed16(src)) {
+                if (r.constFixed16 !== undefined) return this.floatConst(r.constFixed16, node);
+                return { code: `hz_q8_to_f32(${stripOuterParens(r.code)})`, type: 'float32' };
+            }
             if (isInt(src) || src === 'bool') {
                 if (r.constInt !== undefined) return this.floatConst(r.constInt, node);
                 return { code: `hz_f32_from_int(${stripOuterParens(r.code)})`, type: 'float32' };
@@ -474,12 +489,13 @@ class Emitter {
             throw new CEmitError(`cannot convert '${src}' to float32`, node);
         }
         if (isInt(target)) {
+            if (isFixed16(src)) return { code: `((${INT_TYPES[target].c})hz_q8_to_int(${stripOuterParens(r.code)}))`, type: target };
             if (isFloat(src)) return { code: `((${INT_TYPES[target].c})hz_f32_to_int(${stripOuterParens(r.code)}))`, type: target };
             if (isInt(src) || src === 'bool') return { code: r.code, type: target, constInt: r.constInt };
             throw new CEmitError(`cannot convert '${src}' to ${target}`, node);
         }
         if (target === 'bool') {
-            if (isFloat(src)) return { code: `(${r.code} != 0)`, type: 'bool' };
+            if (isFloat(src) || isFixed16(src)) return { code: `(${r.code} != 0)`, type: 'bool' };
             if (isInt(src) || src === 'bool') return { code: r.code, type: 'bool' };
         }
         if (target === 'string' && src === 'string') return r;
@@ -494,6 +510,15 @@ class Emitter {
             raw = raw > 0 ? F32_MAX_RAW : -F32_MAX_RAW - 1;
         }
         return { code: `((hz_f32)${raw < 0 ? `(${raw}L)` : `${raw}L`})`, type: 'float32', constFloat: v };
+    }
+
+    fixed16Const(v, node) {
+        let raw = Math.round(v * 256);
+        if (raw > Q8_MAX_RAW || raw < Q8_MIN_RAW) {
+            this.warnings.push(`fixed16 constant ${v} out of Q8.8 range (-128..127.996); saturated` + (node && node.line ? ` (line ${node.line})` : ''));
+            raw = raw > 0 ? Q8_MAX_RAW : Q8_MIN_RAW;
+        }
+        return { code: `((hz_q8)${raw < 0 ? `(${raw})` : `${raw}`})`, type: 'fixed16', constFixed16: v };
     }
 
     intLit(n) {
@@ -552,11 +577,21 @@ class Emitter {
                 return { code, type: curType, lval: true };
             }
             case 'UnaryExpression': return this.unary(node, env);
+            case 'CastExpression': {
+                const target = this.checkType(node.targetType, node);
+                return this.conv(this.expr(node.expression, env), target, node);
+            }
             case 'BinaryExpression': return this.binary(node, env);
             case 'TernaryExpression': {
                 const c = this.expr(node.test, env);
                 let a = this.expr(node.consequent, env), b = this.expr(node.alternate, env);
-                if (isFloat(a.type) || isFloat(b.type)) { a = this.conv(a, 'float32', node); b = this.conv(b, 'float32', node); }
+                if (isFixed16(a.type) && (isFixed16(b.type) || b.constFloat !== undefined || b.constInt !== undefined)) {
+                    a = this.conv(a, 'fixed16', node); b = this.conv(b, 'fixed16', node);
+                } else if (isFixed16(b.type) && (a.constFloat !== undefined || a.constInt !== undefined)) {
+                    a = this.conv(a, 'fixed16', node); b = this.conv(b, 'fixed16', node);
+                } else if (isFloat(a.type) || isFloat(b.type) || isFixed16(a.type) || isFixed16(b.type)) {
+                    a = this.conv(a, 'float32', node); b = this.conv(b, 'float32', node);
+                }
                 const t = a.type === b.type ? a.type : (isNumeric(a.type) && isNumeric(b.type) ? 'int32' : a.type);
                 return { code: `(${stripOuterParens(this.truth(c))} ? ${a.code} : ${b.code})`, type: t };
             }
@@ -577,7 +612,7 @@ class Emitter {
     }
 
     truth(r) {
-        if (isFloat(r.type)) return `(${r.code} != 0)`;
+        if (isFloat(r.type) || isFixed16(r.type)) return `(${r.code} != 0)`;
         return r.code;
     }
 
@@ -601,6 +636,10 @@ class Emitter {
         const op = node.operator === 'not' ? '!' : node.operator;
         if (op === '!') return { code: `(!${this.truth(v)})`, type: 'bool' };
         if (op === '-') {
+            if (isFixed16(v.type)) {
+                if (v.constFixed16 !== undefined) return this.fixed16Const(-v.constFixed16, node);
+                return { code: `hz_q8_neg(${stripOuterParens(v.code)})`, type: 'fixed16' };
+            }
             if (isFloat(v.type)) {
                 if (v.constFloat !== undefined) return this.floatConst(-v.constFloat, node);
                 return { code: `hz_f32_neg(${stripOuterParens(v.code)})`, type: 'float32' };
@@ -628,14 +667,23 @@ class Emitter {
         const l = this.expr(node.left, env), r = this.expr(node.right, env);
         if (op === '&&' || op === '||') return { code: `(${this.truth(l)} ${op} ${this.truth(r)})`, type: 'bool' };
         if (['==', '!=', '<', '>', '<=', '>='].includes(op)) {
-            if (isFloat(l.type) || isFloat(r.type)) {
+            if ((isFixed16(l.type) && (isFixed16(r.type) || isInt(r.type) || r.constFloat !== undefined)) ||
+                (isFixed16(r.type) && (isInt(l.type) || l.constFloat !== undefined))) {
+                const a = this.conv(l, 'fixed16', node), b = this.conv(r, 'fixed16', node);
+                return { code: `(${a.code} ${op} ${b.code})`, type: 'bool' };
+            }
+            if (isFloat(l.type) || isFloat(r.type) || isFixed16(l.type) || isFixed16(r.type)) {
                 const a = this.conv(l, 'float32', node), b = this.conv(r, 'float32', node);
                 return { code: `(${a.code} ${op} ${b.code})`, type: 'bool' };
             }
             return { code: `(${l.code} ${op} ${r.code})`, type: 'bool' };
         }
         if (['+', '-', '*', '/', '%'].includes(op)) {
-            if (isFloat(l.type) || isFloat(r.type)) return this.floatArith(op, l, r, node);
+            if ((isFixed16(l.type) && (isFixed16(r.type) || isInt(r.type) || r.constFloat !== undefined)) ||
+                (isFixed16(r.type) && (isInt(l.type) || l.constFloat !== undefined))) {
+                return this.fixed16Arith(op, l, r, node);
+            }
+            if (isFloat(l.type) || isFloat(r.type) || isFixed16(l.type) || isFixed16(r.type)) return this.floatArith(op, l, r, node);
             if (!(isNumeric(l.type) || l.type === 'bool') || !(isNumeric(r.type) || r.type === 'bool')) {
                 throw new CEmitError(`operator '${op}' is not supported on '${l.type}' and '${r.type}'`, node);
             }
@@ -652,6 +700,13 @@ class Emitter {
             return { code: `(${l.code} ${op} ${r.code})`, type: this.promote(l.type, r.type) };
         }
         throw new CEmitError(`unsupported binary operator '${node.operator}'`, node);
+    }
+
+    fixed16Arith(op, l, r, node) {
+        if (op === '%') throw new CEmitError("'%' is not supported on fixed16 in the lowspec C target", node);
+        const a = this.conv(l, 'fixed16', node), b = this.conv(r, 'fixed16', node);
+        const fn = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }[op];
+        return { code: `hz_q8_${fn}(${stripOuterParens(a.code)}, ${stripOuterParens(b.code)})`, type: 'fixed16' };
     }
 
     floatArith(op, l, r, node) {

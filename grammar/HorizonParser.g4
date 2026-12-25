@@ -330,6 +330,7 @@ expression
     | LBRACKET nl* (expression (nl* COMMA nl* expression)* (nl* COMMA)?)? nl* RBRACKET # ListLiteral
     | LBRACE nl* (braceItem (nl* COMMA nl* braceItem)* (nl* COMMA)?)? nl* RBRACE       # BraceLiteral
     | (MINUS | NOT) expression                                                         # UnaryExpr
+    | expression AS type                                                               # CastExpr
     | expression (STAR | SLASH | PERCENT) expression                                   # MulDivExpr
     | expression (PLUS | MINUS) expression                                             # AddSubExpr
     | expression (LT | LTE | GT | GTE) expression                                      # ComparisonExpr
@@ -399,6 +400,9 @@ type
     | UINT64                                                    # Uint64Type
     | FLOAT32                                                   # Float32Type
     | FLOAT64                                                   # Float64Type
+    | FIXED16                                                   # Fixed16Type
+    | FIXED32                                                   # Fixed32Type
+    | FIXED64                                                   # Fixed64Type
     | COMPLEX32                                                 # Complex32Type
     | COMPLEX64                                                 # Complex64Type
     | QUAT32                                                    # Quat32Type

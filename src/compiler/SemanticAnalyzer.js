@@ -14,7 +14,8 @@ const BUILTIN_EXCEPTION_TYPES = [
 const NUMERIC_TYPES = new Set([
     'int8', 'int16', 'int32', 'int64',
     'uint8', 'uint16', 'uint32', 'uint64',
-    'float32', 'float64', 'int', 'float'
+    'float32', 'float64', 'int', 'float',
+    'fixed16', 'fixed32', 'fixed64'
 ]);
 
 const NUMERIC_LIST_METHODS = new Set([
@@ -111,7 +112,7 @@ class SemanticAnalyzer {
         const bound = this._stripGenericArgs(boundType);
         if (actual === bound) return true;
         if (bound === 'Numeric') {
-            return ['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'int', 'float'].includes(actual);
+            return ['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'fixed16', 'fixed32', 'fixed64', 'int', 'float'].includes(actual);
         }
         // Walk class/unit inheritance & interface baseTypes transitively
         const visited = new Set();
@@ -582,7 +583,7 @@ class SemanticAnalyzer {
         const primitives = [
             'int8', 'int16', 'int32', 'int64', 'int',
             'uint8', 'uint16', 'uint32', 'uint64', 'byte',
-            'float32', 'float64', 'float', 'complex32', 'complex64',
+            'float32', 'float64', 'float', 'fixed16', 'fixed32', 'fixed64', 'complex32', 'complex64',
             'quat32', 'quat64', 'string', 'String', 'bool', 'Bool', 'char',
             'BaseUnit', 'Type', 'State', 'Buffer', 'Bytes', 'Shared'
         ];
@@ -737,6 +738,7 @@ class SemanticAnalyzer {
         if (node.type === 'ListAllocExpression') return `[${node.elementType}]`;
         if (node.type === 'BufferAllocExpression') return `Buffer<${node.elementType}>`;
         if (node.type === 'MoveExpression') return this.resolveType(node.expression, ctx);
+        if (node.type === 'CastExpression') return node.targetType;
         if (node.type === 'ListLiteral' && node.elements?.length > 0) {
             const elemT = this.resolveType(node.elements[0], ctx);
             if (elemT) return `[${elemT}]`;
@@ -1236,11 +1238,15 @@ class SemanticAnalyzer {
 
         const intTypes = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64']);
         const floatTypes = new Set(['float32', 'float64']);
+        const fixedTypes = new Set(['fixed16', 'fixed32', 'fixed64']);
 
-        if (intTypes.has(nAct) && (intTypes.has(nExp) || floatTypes.has(nExp))) {
+        if (intTypes.has(nAct) && (intTypes.has(nExp) || floatTypes.has(nExp) || fixedTypes.has(nExp))) {
             return true;
         }
-        if (floatTypes.has(nAct) && floatTypes.has(nExp)) {
+        if (floatTypes.has(nAct) && (floatTypes.has(nExp) || fixedTypes.has(nExp))) {
+            return true;
+        }
+        if (fixedTypes.has(nAct) && (fixedTypes.has(nExp) || floatTypes.has(nExp))) {
             return true;
         }
 
@@ -3019,10 +3025,21 @@ class SemanticAnalyzer {
         } else if (node.type === 'BreakStatement' || node.type === 'ContinueStatement') {
             return null;
         } else if (node.type === 'UnaryExpression') {
-            this.checkNode(node.operand, ctx);
+            return this.checkNode(node.operand, ctx);
+        } else if (node.type === 'CastExpression') {
+            this.checkNode(node.expression, ctx);
+            if (!this.isValidType(node.targetType, ctx)) {
+                this.error(`Type '${node.targetType}' is not defined${this._suggestImportHint(node.targetType)}`, node, ctx);
+            }
+            return node.targetType;
         } else if (node.type === 'BinaryExpression') {
-            this.checkNode(node.left, ctx);
-            this.checkNode(node.right, ctx);
+            const lt = this.checkNode(node.left, ctx);
+            const rt = this.checkNode(node.right, ctx);
+            if (['==', '!=', '<', '<=', '>', '>=', '&&', '||'].includes(node.operator)) return 'bool';
+            if (lt === 'fixed64' || rt === 'fixed64') return 'fixed64';
+            if (lt === 'fixed32' || rt === 'fixed32') return 'fixed32';
+            if (lt === 'fixed16' || rt === 'fixed16') return 'fixed16';
+            return lt || rt || null;
         } else if (node.type === 'LambdaExpression') {
             const symbols = new Set(ctx.lexicalScope.symbols);
             const types = new Map();

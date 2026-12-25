@@ -41,6 +41,8 @@
 #include <string>
 #include <memory>
 
+#include "horizon_fixed.hpp"
+
 #ifndef _WIN32
 #include <sys/socket.h>
 #include <sys/un.h>

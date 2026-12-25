@@ -16,9 +16,13 @@
 
 #if defined(HZ_LOWSPEC_RT_EXTERN) && !defined(HZ_LOWSPEC_RT_IMPLEMENTATION)
 typedef int32_t hz_f32;
+typedef int16_t hz_q8;
 #define HZ_F32_ONE  65536L
 #define HZ_F32_MAX  0x7FFFFFFFL
 #define HZ_F32_MIN  (-0x7FFFFFFFL - 1L)
+#define HZ_Q8_ONE   256
+#define HZ_Q8_MAX   32767
+#define HZ_Q8_MIN   (-32768)
 hz_f32 hz_f32_from_int(int32_t v);
 int32_t hz_f32_to_int(hz_f32 a);
 hz_f32 hz_f32_floor(hz_f32 a);
@@ -29,6 +33,15 @@ hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b);
 hz_f32 hz_f32_div(hz_f32 a, hz_f32 b);
 int8_t hz_f32_cmp(hz_f32 a, hz_f32 b);
 int32_t hz_f32_frames(hz_f32 secs, hz_f32 dt);
+hz_q8 hz_q8_from_int(int32_t v);
+int16_t hz_q8_to_int(hz_q8 a);
+hz_q8 hz_q8_from_f32(hz_f32 a);
+hz_f32 hz_q8_to_f32(hz_q8 a);
+hz_q8 hz_q8_add(hz_q8 a, hz_q8 b);
+hz_q8 hz_q8_sub(hz_q8 a, hz_q8 b);
+hz_q8 hz_q8_neg(hz_q8 a);
+hz_q8 hz_q8_mul(hz_q8 a, hz_q8 b);
+hz_q8 hz_q8_div(hz_q8 a, hz_q8 b);
 #else
 
 #ifndef HZ_LOWSPEC_INLINE
@@ -40,10 +53,14 @@ int32_t hz_f32_frames(hz_f32 secs, hz_f32 dt);
 #endif
 
 typedef int32_t hz_f32;
+typedef int16_t hz_q8;
 
 #define HZ_F32_ONE  65536L
 #define HZ_F32_MAX  0x7FFFFFFFL
 #define HZ_F32_MIN  (-0x7FFFFFFFL - 1L)
+#define HZ_Q8_ONE   256
+#define HZ_Q8_MAX   32767
+#define HZ_Q8_MIN   (-32768)
 
 /* |a| as an unsigned 32-bit magnitude (no 32-bit ternary: 816-tcc truncates 32-bit ?: to 16-bit). */
 HZ_LOWSPEC_INLINE uint32_t hz_f32__mag(hz_f32 a)
@@ -319,6 +336,141 @@ HZ_LOWSPEC_INLINE int32_t hz_f32_frames(hz_f32 secs, hz_f32 dt)
         return (int32_t)(q >> 16) + 1L;
     }
     return (int32_t)(q >> 16);
+}
+
+/* ============================================================================
+ * hz_q8 — 8.8 signed fixed-point (Horizon `fixed16`), stored in int16_t.
+ *   range [-128.0, 127.99609375], resolution 1/256 (0.00390625).
+ *   100% 8/16-bit safe (no 32-bit ternaries, no '/' operator, SDCC & 816-tcc safe).
+ * ============================================================================ */
+
+HZ_LOWSPEC_INLINE uint16_t hz_q8__mag(hz_q8 a)
+{
+    if (a < 0) return (uint16_t)(0u - (uint16_t)a);
+    return (uint16_t)a;
+}
+
+HZ_LOWSPEC_INLINE hz_q8 hz_q8_from_int(int32_t v)
+{
+    if (v > 127L) return HZ_Q8_MAX;
+    if (v < -128L) return HZ_Q8_MIN;
+    return (hz_q8)((int16_t)v << 8);
+}
+
+HZ_LOWSPEC_INLINE int16_t hz_q8_to_int(hz_q8 a)
+{
+    uint16_t m = (uint16_t)(hz_q8__mag(a) >> 8);
+    if (a < 0) return (int16_t)(0 - (int16_t)m);
+    return (int16_t)m;
+}
+
+HZ_LOWSPEC_INLINE hz_q8 hz_q8_from_f32(hz_f32 a)
+{
+    int32_t s;
+    if (a < 0) {
+        uint32_t m = ((uint32_t)0 - (uint32_t)a) >> 8;
+        if (m >= 32768UL) return HZ_Q8_MIN;
+        return (hz_q8)(0 - (int16_t)m);
+    }
+    s = (int32_t)((uint32_t)a >> 8);
+    if (s > 32767L) return HZ_Q8_MAX;
+    return (hz_q8)s;
+}
+
+HZ_LOWSPEC_INLINE hz_f32 hz_q8_to_f32(hz_q8 a)
+{
+    return ((hz_f32)a) << 8;
+}
+
+HZ_LOWSPEC_INLINE hz_q8 hz_q8_neg(hz_q8 a)
+{
+    if (a == HZ_Q8_MIN) return HZ_Q8_MAX;
+    return (hz_q8)(0 - a);
+}
+
+HZ_LOWSPEC_INLINE hz_q8 hz_q8_add(hz_q8 a, hz_q8 b)
+{
+    int16_t r = (int16_t)((uint16_t)a + (uint16_t)b);
+    if (a >= 0 && b >= 0 && r < 0) return HZ_Q8_MAX;
+    if (a < 0 && b < 0 && r >= 0) return HZ_Q8_MIN;
+    return r;
+}
+
+HZ_LOWSPEC_INLINE hz_q8 hz_q8_sub(hz_q8 a, hz_q8 b)
+{
+    int16_t r = (int16_t)((uint16_t)a - (uint16_t)b);
+    if (a >= 0 && b < 0 && r < 0) return HZ_Q8_MAX;
+    if (a < 0 && b >= 0 && r >= 0) return HZ_Q8_MIN;
+    return r;
+}
+
+HZ_LOWSPEC_INLINE hz_q8 hz_q8_mul(hz_q8 a, hz_q8 b)
+{
+    uint16_t ua;
+    uint16_t ub;
+    uint32_t prod;
+    uint32_t scaled;
+    uint8_t neg;
+
+    if (a == 0 || b == 0) return 0;
+    if (a == HZ_Q8_ONE) return b;
+    if (b == HZ_Q8_ONE) return a;
+    if (a == -HZ_Q8_ONE) return hz_q8_neg(b);
+    if (b == -HZ_Q8_ONE) return hz_q8_neg(a);
+
+    neg = (uint8_t)((a < 0) != (b < 0));
+    ua = hz_q8__mag(a);
+    ub = hz_q8__mag(b);
+#if defined(__SDCC) || defined(HZ_LOWSPEC_8BIT_MUL)
+    prod = hz_f32__mul16x16(ua, ub);
+#else
+    prod = (uint32_t)ua * (uint32_t)ub;
+#endif
+    scaled = prod >> 8;
+    if (neg) {
+        if (scaled >= 32768UL) return HZ_Q8_MIN;
+        return (hz_q8)(0 - (int16_t)scaled);
+    }
+    if (scaled > 32767UL) return HZ_Q8_MAX;
+    return (hz_q8)scaled;
+}
+
+HZ_LOWSPEC_INLINE hz_q8 hz_q8_div(hz_q8 a, hz_q8 b)
+{
+    uint16_t ua;
+    uint16_t ub;
+    uint32_t rem = 0UL;
+    uint32_t quot = 0UL;
+    uint32_t num;
+    uint8_t i;
+    uint8_t neg;
+
+    neg = (uint8_t)((a < 0) != (b < 0));
+    if (b == 0) {
+        if (neg) return HZ_Q8_MIN;
+        return HZ_Q8_MAX;
+    }
+    if (a == 0) return 0;
+    ua = hz_q8__mag(a);
+    ub = hz_q8__mag(b);
+    num = ((uint32_t)ua) << 8;
+
+    /* 24-bit / 16-bit restoring binary division (zero '/' operator). */
+    for (i = 0u; i < 24u; ++i) {
+        rem = (rem << 1) | ((num >> 23) & 1UL);
+        num <<= 1;
+        quot <<= 1;
+        if (rem >= (uint32_t)ub) {
+            rem -= (uint32_t)ub;
+            quot |= 1UL;
+        }
+    }
+    if (neg) {
+        if (quot >= 32768UL) return HZ_Q8_MIN;
+        return (hz_q8)(0 - (int16_t)quot);
+    }
+    if (quot > 32767UL) return HZ_Q8_MAX;
+    return (hz_q8)quot;
 }
 
 #endif /* HZ_LOWSPEC_RT_EXTERN */

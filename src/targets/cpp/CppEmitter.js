@@ -678,6 +678,9 @@ export class CppEmitter {
             if (t === 'uint64') return 'uint64_t';
             if (t === 'float32' || t === 'Float32' || t === 'float') return 'float';
             if (t === 'float64' || t === 'double') return 'double';
+            if (t === 'fixed16') return 'Horizon::Fixed16';
+            if (t === 'fixed32') return 'Horizon::Fixed32';
+            if (t === 'fixed64') return 'Horizon::Fixed64';
             if (t === 'complex32') return 'std::complex<float>';
             if (t === 'complex64') return 'std::complex<double>';
             if (t === 'quat32') return 'Horizon::System::Math::Quaternion<float>';
@@ -2785,6 +2788,7 @@ export class CppEmitter {
             case 'NullLiteral': return 'nullptr';
             case 'CharacterLiteral': return `'${node.value}'`;
             case 'UnaryExpression': return `${node.operator}${this.visit(node.operand)}`;
+            case 'CastExpression': return `static_cast<${this.mapType(node.targetType)}>(${this.visit(node.expression)})`;
             case 'UpdateExpression': return `${this.visit(node.argument)}${node.operator}`;
 
             case 'ForStatement': {

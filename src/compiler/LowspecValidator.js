@@ -42,8 +42,9 @@ export const LOWSPEC_CODES = Object.freeze({
 const C = LOWSPEC_CODES;
 
 const INT_TYPES = new Set(['int8', 'int16', 'int32', 'uint8', 'uint16', 'uint32']);
+const FIXED_TYPES = new Set(['fixed16', 'fixed32']);
 const FLOAT_TYPES = new Set(['float32', 'float64']);
-const SCALAR_TYPES = new Set([...INT_TYPES, 'bool', 'void']);
+const SCALAR_TYPES = new Set([...INT_TYPES, ...FIXED_TYPES, 'bool', 'void']);
 
 const FLOAT_WARNING_TEXT =
     'float32/float64 are emulated as 16.16 fixed-point (hz_f32): range is about -32768.0..32767.99998, ' +
@@ -232,6 +233,10 @@ class LowspecChecker {
             this.error(node, C.E_DYNAMIC_STRING, 'dynamic `string` values are not available; string literals may only be passed directly to extern calls');
             return;
         }
+        if (typeStr === 'fixed64') {
+            this.error(node, C.E_TYPE, `type 'fixed64' (Q32.32) is not available in the lowspec profile (8/16-bit targets lack native 64-bit arithmetic); use 'fixed32' or 'fixed16'`);
+            return;
+        }
         if (FLOAT_TYPES.has(typeStr)) {
             this.warnFloat(node, typeStr);
             return;
@@ -239,7 +244,7 @@ class LowspecChecker {
         if (SCALAR_TYPES.has(typeStr)) return;
         if (this.unitNames.has(typeStr)) return;
         if (this.isManifestType(typeStr)) return;
-        this.error(node, C.E_TYPE, `type '${typeStr}' is not available in the lowspec profile (allowed: int8, uint8, int16, uint16, int32, uint32, bool, float32/float64 (emulated), fixed arrays and units)`);
+        this.error(node, C.E_TYPE, `type '${typeStr}' is not available in the lowspec profile (allowed: int8, uint8, int16, uint16, int32, uint32, fixed16, fixed32, bool, float32/float64 (emulated), fixed arrays and units)`);
     }
 
     isManifestType(typeStr) {
@@ -281,7 +286,10 @@ class LowspecChecker {
             if (decl.varTypeFixedDims) {
                 this.error(decl.value, C.E_UNSUPPORTED, 'fixed-size arrays are zero-initialised and cannot have an initialiser');
             } else {
+                const prev = this.inFixedContext;
+                if (FIXED_TYPES.has(decl.varType)) this.inFixedContext = true;
                 this.expr(decl.value, false);
+                this.inFixedContext = prev;
             }
         }
         if (scope) scope.set(decl.name, decl.varType);
@@ -322,13 +330,28 @@ class LowspecChecker {
             case 'VariableDeclaration':
                 this.checkDeclaration(node, this.scope);
                 return;
-            case 'Assignment':
+            case 'Assignment': {
                 this.expr(node.target, false);
+                let targetType = null;
+                if (node.target && node.target.type === 'Identifier') {
+                    targetType = (this.scope && this.scope.get(node.target.name)) ||
+                                 (this.fields && this.fields.get(node.target.name)?.varType) || null;
+                }
+                const prev = this.inFixedContext;
+                if (FIXED_TYPES.has(targetType)) this.inFixedContext = true;
                 this.expr(node.value, false);
+                this.inFixedContext = prev;
                 return;
-            case 'ReturnStatement':
-                if (node.argument) this.expr(node.argument, false);
+            }
+            case 'ReturnStatement': {
+                if (node.argument) {
+                    const prev = this.inFixedContext;
+                    if (this.method && FIXED_TYPES.has(this.method.returnType)) this.inFixedContext = true;
+                    this.expr(node.argument, false);
+                    this.inFixedContext = prev;
+                }
                 return;
+            }
             case 'IfStatement':
                 this.expr(node.test, false);
                 this.block(node.consequent);
@@ -378,7 +401,7 @@ class LowspecChecker {
             case 'Identifier':
                 return;
             case 'FloatLiteral':
-                this.warnFloat(node, 'float literal');
+                if (!this.inFixedContext) this.warnFloat(node, 'float literal');
                 return;
             case 'StringLiteral':
                 if (!asArg) this.error(node, C.E_DYNAMIC_STRING, 'string literals may only be passed directly as call arguments');
@@ -390,6 +413,14 @@ class LowspecChecker {
             case 'UnaryExpression':
                 this.expr(node.operand, false);
                 return;
+            case 'CastExpression': {
+                this.checkType(node.targetType, node, null, 'cast');
+                const prev = this.inFixedContext;
+                if (FIXED_TYPES.has(node.targetType)) this.inFixedContext = true;
+                this.expr(node.expression, false);
+                this.inFixedContext = prev;
+                return;
+            }
             case 'UpdateExpression':
                 this.expr(node.argument, false);
                 return;

@@ -1,4 +1,4 @@
-// Generated from HorizonParser.g4 by ANTLR 4.13.2
+// Generated from grammar/HorizonParser.g4 by ANTLR 4.13.2
 // jshint ignore: start
 import antlr4 from 'antlr4';
 
@@ -678,6 +678,12 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 	}
 
 
+	// Visit a parse tree produced by HorizonParser#CastExpr.
+	visitCastExpr(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
 	// Visit a parse tree produced by HorizonParser#UpdateExpr.
 	visitUpdateExpr(ctx) {
 	  return this.visitChildren(ctx);
@@ -962,6 +968,24 @@ export default class HorizonParserVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by HorizonParser#Float64Type.
 	visitFloat64Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Fixed16Type.
+	visitFixed16Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Fixed32Type.
+	visitFixed32Type(ctx) {
+	  return this.visitChildren(ctx);
+	}
+
+
+	// Visit a parse tree produced by HorizonParser#Fixed64Type.
+	visitFixed64Type(ctx) {
 	  return this.visitChildren(ctx);
 	}
 

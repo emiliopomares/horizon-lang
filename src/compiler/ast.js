@@ -62,6 +62,10 @@ function UnaryExpression(operator, operand) {
     return { type: 'UnaryExpression', operator, operand };
 }
 
+function CastExpression(expression, targetType) {
+    return { type: 'CastExpression', expression, targetType };
+}
+
 const UpdateExpression = (argument, operator) => ({
     type: 'UpdateExpression',
     argument,
@@ -439,6 +443,7 @@ export {
     Assignment,
     BinaryExpression,
     UnaryExpression,
+    CastExpression,
     UpdateExpression,
     IntegerLiteral,
     FloatLiteral,

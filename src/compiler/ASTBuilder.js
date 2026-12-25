@@ -1437,6 +1437,13 @@ class ASTBuilder extends HorizonParserVisitor {
         );
     }
 
+    visitCastExpr(ctx) {
+        return AST.CastExpression(
+            this.visit(ctx.expression()),
+            this.visit(ctx.type())
+        );
+    }
+
     // ─── Types ──────────────────────────────────────────────────────────
 
     visitInt8Type() { return 'int8'; }
@@ -1449,6 +1456,9 @@ class ASTBuilder extends HorizonParserVisitor {
     visitUint64Type() { return 'uint64'; }
     visitFloat32Type() { return 'float32'; }
     visitFloat64Type() { return 'float64'; }
+    visitFixed16Type() { return 'fixed16'; }
+    visitFixed32Type() { return 'fixed32'; }
+    visitFixed64Type() { return 'fixed64'; }
     visitComplex32Type() { return 'complex32'; }
     visitComplex64Type() { return 'complex64'; }
     visitQuat32Type() { return 'quat32'; }
