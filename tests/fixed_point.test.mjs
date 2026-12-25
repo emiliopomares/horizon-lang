@@ -221,6 +221,30 @@ try {
         execFileSync('c++', ['-std=c++20', '-Wall', '-Wextra', '-Werror', `-I${incCpp}`, cppFile, '-o', bin], { stdio: 'pipe' });
         execFileSync(bin, [], { stdio: 'pipe' });
     });
+
+    test('C++20 .as<T>() single dynamic_cast + array/slice [:] compact filter-cast', () => {
+        const hzSrc = `
+            class Enemy {
+                hp: int32 = 10
+            }
+            class Bomber : Enemy {
+                bombs: int32 = 3
+            }
+            testAsFilter(enemies: [Enemy]): int32 {
+                single: Bomber = enemies[0].as<Bomber>()
+                direct: [Bomber] = enemies.as<Bomber>()
+                sliced: [Bomber] = enemies[:].as<Bomber>()
+                if (single != null) { return 1 }
+                return (direct.length() as int32) + (sliced.length() as int32)
+            }
+        `;
+        const ast = parse(hzSrc);
+        const sa = new SemanticAnalyzer();
+        sa.analyze(ast, '<as-filter>');
+        const cpp = new CppEmitter().emit(ast);
+        assert(cpp.includes('dynamic_cast<Bomber*>'), `expected dynamic_cast<Bomber*> in:\n${cpp}`);
+        assert(cpp.includes('Horizon::HorizonList<Bomber*> _hz_out;'), `expected compact filter lambda in:\n${cpp}`);
+    });
 } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
 }

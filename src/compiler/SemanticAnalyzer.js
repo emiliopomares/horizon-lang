@@ -991,7 +991,12 @@ class SemanticAnalyzer {
             }
             if (node.callee?.type === 'MemberAccess' && node.callee.member === 'as' &&
                 node.typeArgs && node.typeArgs.length === 1) {
-                return node.typeArgs[0];
+                const targetType = node.typeArgs[0];
+                if (node._isAsFilterCast) return `[${targetType}]`;
+                const srcType = this.resolveType(node.callee.object, ctx);
+                const isSeq = node.callee.object?.type === 'SliceExpression' ||
+                    (typeof srcType === 'string' && srcType.startsWith('[') && srcType.endsWith(']'));
+                return (isSeq && !targetType.startsWith('[')) ? `[${targetType}]` : targetType;
             }
             if (node.callee?.type === 'MemberAccess' &&
                 (node.callee.member === 'getChildren' || node.callee.member === 'getOffspring') &&
@@ -2791,7 +2796,15 @@ class SemanticAnalyzer {
                 if (!this.isValidType(targetType, ctx)) {
                     this.error(`Type '${targetType}' is not defined${this._suggestImportHint(targetType)}`, node, ctx);
                 }
+                const srcType = this.resolveType(node.callee.object, ctx);
+                const isSeq = node.callee.object?.type === 'SliceExpression' ||
+                    (typeof srcType === 'string' && srcType.startsWith('[') && srcType.endsWith(']'));
                 node._isAsCast = true;
+                if (isSeq && !targetType.startsWith('[')) {
+                    node._isAsFilterCast = true;
+                    node._resolvedReturnType = `[${targetType}]`;
+                    return `[${targetType}]`;
+                }
                 node._resolvedReturnType = targetType;
                 return targetType;
             }

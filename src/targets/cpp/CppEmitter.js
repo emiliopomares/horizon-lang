@@ -418,7 +418,14 @@ export class CppEmitter {
             }
             if (expr.callee?.type === 'MemberAccess' && expr.callee.member === 'as' &&
                 expr.typeArgs && expr.typeArgs.length === 1) {
-                return this.mapType(expr.typeArgs[0]);
+                const targetCpp = this.mapType(expr.typeArgs[0]);
+                const objCpp = this.getExpressionType(expr.callee.object) || '';
+                const isSeq = expr._isAsFilterCast || expr.callee.object?.type === 'SliceExpression' ||
+                    objCpp.startsWith('Horizon::HorizonList<') || objCpp.startsWith('std::vector<');
+                if (isSeq && !expr.typeArgs[0].startsWith('[')) {
+                    return `Horizon::HorizonList<${targetCpp}>`;
+                }
+                return targetCpp;
             }
             if (expr._isHierarchyQuery && expr._hierarchyTypeArg) {
                 return `Horizon::HorizonList<${this.mapType(expr._hierarchyTypeArg)}>`;
@@ -2030,6 +2037,18 @@ export class CppEmitter {
                     node.typeArgs && node.typeArgs.length === 1) {
                     const targetCpp = this.mapType(node.typeArgs[0]);
                     const objExpr = this.visit(node.callee.object);
+                    const objCpp = this.getExpressionType(node.callee.object) || '';
+                    const isSeq = node._isAsFilterCast || node.callee.object?.type === 'SliceExpression' ||
+                        objCpp.startsWith('Horizon::HorizonList<') || objCpp.startsWith('std::vector<');
+                    if (isSeq && !node.typeArgs[0].startsWith('[')) {
+                        if (targetCpp.endsWith('*')) {
+                            return `([&](const auto& _hz_src) { Horizon::HorizonList<${targetCpp}> _hz_out; for (const auto& _hz_el : _hz_src) { if (auto _hz_c = dynamic_cast<${targetCpp}>(_hz_el)) { _hz_out.push_back(_hz_c); } } return _hz_out; }(${objExpr}))`;
+                        }
+                        return `([&](const auto& _hz_src) { Horizon::HorizonList<${targetCpp}> _hz_out; for (const auto& _hz_el : _hz_src) { auto _hz_c = static_cast<${targetCpp}>(_hz_el); if constexpr (requires(const ${targetCpp}& _v) { _v.valid(); }) { if (_hz_c.valid()) _hz_out.push_back(_hz_c); } else { _hz_out.push_back(_hz_c); } } return _hz_out; }(${objExpr}))`;
+                    }
+                    if (targetCpp.endsWith('*') && objCpp.endsWith('*')) {
+                        return `dynamic_cast<${targetCpp}>(${objExpr})`;
+                    }
                     return `static_cast<${targetCpp}>(${objExpr})`;
                 }
                 if (node.callee?.type === 'MemberAccess' && node.typeArgs && node.typeArgs.length > 0) {
