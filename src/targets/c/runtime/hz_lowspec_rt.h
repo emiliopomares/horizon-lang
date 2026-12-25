@@ -127,15 +127,11 @@ HZ_LOWSPEC_INLINE hz_f32 hz_f32_neg(hz_f32 a)
 
 #if defined(__SDCC) || defined(HZ_LOWSPEC_8BIT_MUL)
 #ifdef HZ_SNES_HW_MUL
-/* SNES 65816 hardware 8x8->16 unsigned multiplier ($4202 * $4203 -> $4216, 8 cycles!). */
-HZ_LOWSPEC_INLINE uint16_t hz_snes_mul8x8(uint8_t a, uint8_t b)
-{
-    (*(volatile uint8_t *)0x4202u) = a;
-    (*(volatile uint8_t *)0x4203u) = b;
-    /* 8-cycle wait satisfied by 16-bit read setup on 816-tcc; read $4216..$4217 */
-    return (*(volatile uint16_t *)0x4216u);
-}
-#define HZ_MUL8X8(a, b) hz_snes_mul8x8((uint8_t)(a), (uint8_t)(b))
+/* SNES 65816 hardware 8x8->16 unsigned multiplier ($4202 * $4203 -> $4216, 8 cycles, inline macro = zero jsr.l!). */
+#define HZ_MUL8X8(a, b) \
+    ((*(volatile uint8_t *)0x4202u) = (uint8_t)(a), \
+     (*(volatile uint8_t *)0x4203u) = (uint8_t)(b), \
+     (*(volatile uint16_t *)0x4216u))
 #else
 #define HZ_MUL8X8(a, b) ((uint16_t)((uint8_t)(a) * (uint8_t)(b)))
 #endif
@@ -501,76 +497,58 @@ HZ_LOWSPEC_INLINE hz_f32 hz_f32_abs(hz_f32 a)
     return a;
 }
 
-static const int32_t hz_f32__sinQuarterLut[65] = {
-    0L, 1608L, 3216L, 4821L, 6424L, 8022L, 9616L, 11204L,
-    12785L, 14359L, 15924L, 17479L, 19024L, 20557L, 22078L, 23586L,
-    25080L, 26558L, 28020L, 29466L, 30893L, 32303L, 33692L, 35062L,
-    36410L, 37736L, 39040L, 40320L, 41576L, 42806L, 44011L, 45190L,
-    46341L, 47464L, 48559L, 49624L, 50660L, 51665L, 52639L, 53581L,
-    54491L, 55368L, 56212L, 57022L, 57798L, 58538L, 59244L, 59914L,
-    60547L, 61145L, 61705L, 62228L, 62714L, 63162L, 63572L, 63944L,
-    64277L, 64571L, 64827L, 65043L, 65220L, 65358L, 65457L, 65516L,
-    65536L
+/* 256-entry full-circle Q15 sine LUT (512 bytes in ROM).
+ * Maps radians in Q16.16 -> Q16.16 in O(1) with zero loops for [0, 2*pi). */
+static const int16_t hz_f32__sin256[256] = {
+         0,    804,   1608,   2410,   3212,   4011,   4808,   5602,   6393,   7179,   7962,   8739,   9512,  10278,  11039,  11793,
+     12539,  13279,  14010,  14732,  15446,  16151,  16846,  17530,  18204,  18868,  19519,  20159,  20787,  21403,  22005,  22594,
+     23170,  23731,  24279,  24811,  25329,  25832,  26319,  26790,  27245,  27683,  28105,  28510,  28898,  29268,  29621,  29956,
+     30273,  30571,  30852,  31113,  31356,  31580,  31785,  31971,  32137,  32285,  32412,  32521,  32609,  32678,  32728,  32757,
+     32767,  32757,  32728,  32678,  32609,  32521,  32412,  32285,  32137,  31971,  31785,  31580,  31356,  31113,  30852,  30571,
+     30273,  29956,  29621,  29268,  28898,  28510,  28105,  27683,  27245,  26790,  26319,  25832,  25329,  24811,  24279,  23731,
+     23170,  22594,  22005,  21403,  20787,  20159,  19519,  18868,  18204,  17530,  16846,  16151,  15446,  14732,  14010,  13279,
+     12539,  11793,  11039,  10278,   9512,   8739,   7962,   7179,   6393,   5602,   4808,   4011,   3212,   2410,   1608,    804,
+         0,   -804,  -1608,  -2410,  -3212,  -4011,  -4808,  -5602,  -6393,  -7179,  -7962,  -8739,  -9512, -10278, -11039, -11793,
+    -12539, -13279, -14010, -14732, -15446, -16151, -16846, -17530, -18204, -18868, -19519, -20159, -20787, -21403, -22005, -22594,
+    -23170, -23731, -24279, -24811, -25329, -25832, -26319, -26790, -27245, -27683, -28105, -28510, -28898, -29268, -29621, -29956,
+    -30273, -30571, -30852, -31113, -31356, -31580, -31785, -31971, -32137, -32285, -32412, -32521, -32609, -32678, -32728, -32757,
+    -32767, -32757, -32728, -32678, -32609, -32521, -32412, -32285, -32137, -31971, -31785, -31580, -31356, -31113, -30852, -30571,
+    -30273, -29956, -29621, -29268, -28898, -28510, -28105, -27683, -27245, -26790, -26319, -25832, -25329, -24811, -24279, -23731,
+    -23170, -22594, -22005, -21403, -20787, -20159, -19519, -18868, -18204, -17530, -16846, -16151, -15446, -14732, -14010, -13279,
+    -12539, -11793, -11039, -10278,  -9512,  -8739,  -7962,  -7179,  -6393,  -5602,  -4808,  -4011,  -3212,  -2410,  -1608,   -804
 };
 
 HZ_LOWSPEC_INLINE hz_f32 hz_f32__sin_nonneg(uint32_t mag)
 {
-    uint8_t quad = 0u;
-    uint16_t u;
-    uint16_t d;
-    uint8_t bit;
-    uint8_t idx = 0u;
-    int32_t val;
+    uint16_t q8;
+    uint8_t idx;
 
-    /* O(1) reduction of mag mod 2*pi (411775 in Q16.16). */
-    {
-        uint32_t step2pi = 411775UL << 12;
-        uint8_t s;
-        for (s = 0u; s < 13u; ++s) {
-            if (mag >= step2pi) mag -= step2pi;
-            step2pi >>= 1;
-        }
-    }
-    while (mag >= 411775UL) mag -= 411775UL;
-    while (mag >= 102944UL) {
-        mag -= 102944UL;
-        quad++;
-    }
-    if (quad & 1u) {
-        mag = 102944UL - mag;
-    }
-
-    u = (uint16_t)(mag >> 1);
-    d = (uint16_t)(804u << 5);
-    bit = 32u;
-    while (bit != 0u) {
-        if (u >= d) {
-            u = (uint16_t)(u - d);
-            idx = (uint8_t)(idx | bit);
-        }
-        d >>= 1;
-        bit >>= 1;
-    }
-    if (idx >= 64u) {
-        val = hz_f32__sinQuarterLut[64];
-    } else {
-        int32_t a = hz_f32__sinQuarterLut[idx];
-        int32_t diff = hz_f32__sinQuarterLut[idx + 1u] - a;
-        uint16_t rem = u;
-        int32_t step = diff >> 1;
-        uint8_t k;
-        val = a;
-        for (k = 0u; k < 7u; ++k) {
-            rem <<= 1;
-            if (rem >= 804u) {
-                rem = (uint16_t)(rem - 804u);
-                val += step;
+    /* Fast path: angles already in [0, 2*pi) skip range reduction completely. */
+    if (mag >= 411775UL) {
+        if (mag >= 823550UL) {
+            uint32_t step2pi = 411775UL << 12;
+            uint8_t s;
+            for (s = 0u; s < 13u; ++s) {
+                if (mag >= step2pi) mag -= step2pi;
+                step2pi >>= 1;
             }
-            step >>= 1;
         }
+        while (mag >= 411775UL) mag -= 411775UL;
     }
-    if (quad >= 2u) return -val;
-    return val;
+
+    /* Convert Q16.16 radians in [0, 2*pi) -> 0..255 LUT index:
+     *   idx = floor((mag >> 8) * 163 / 1024), since 256 / 411775 ~= 163 / 262144. */
+    q8 = (uint16_t)(mag >> 8);
+#if defined(HZ_SNES_HW_MUL)
+    {
+        uint16_t lo = HZ_MUL8X8((uint8_t)q8, 163u);
+        uint16_t hi = HZ_MUL8X8((uint8_t)(q8 >> 8), 163u);
+        idx = (uint8_t)(((hi << 6) + (lo >> 2)) >> 8);
+    }
+#else
+    idx = (uint8_t)((((uint32_t)q8) * 163UL) >> 10);
+#endif
+    return ((int32_t)hz_f32__sin256[idx]) << 1;
 }
 
 HZ_LOWSPEC_INLINE hz_f32 hz_f32_sin(hz_f32 rad)
