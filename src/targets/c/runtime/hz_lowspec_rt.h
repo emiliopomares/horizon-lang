@@ -126,6 +126,20 @@ HZ_LOWSPEC_INLINE hz_f32 hz_f32_neg(hz_f32 a)
 }
 
 #if defined(__SDCC) || defined(HZ_LOWSPEC_8BIT_MUL)
+#ifdef HZ_SNES_HW_MUL
+/* SNES 65816 hardware 8x8->16 unsigned multiplier ($4202 * $4203 -> $4216, 8 cycles!). */
+HZ_LOWSPEC_INLINE uint16_t hz_snes_mul8x8(uint8_t a, uint8_t b)
+{
+    (*(volatile uint8_t *)0x4202u) = a;
+    (*(volatile uint8_t *)0x4203u) = b;
+    /* 8-cycle wait satisfied by 16-bit read setup on 816-tcc; read $4216..$4217 */
+    return (*(volatile uint16_t *)0x4216u);
+}
+#define HZ_MUL8X8(a, b) hz_snes_mul8x8((uint8_t)(a), (uint8_t)(b))
+#else
+#define HZ_MUL8X8(a, b) ((uint16_t)((uint8_t)(a) * (uint8_t)(b)))
+#endif
+
 /* 16x16->32 unsigned multiply built from 8x8->16 partial products (avoids __mullong on SM83 and 16-bit mul truncation on 816-tcc). */
 HZ_LOWSPEC_INLINE uint32_t hz_f32__mul16x16(uint16_t x, uint16_t y)
 {
@@ -143,12 +157,12 @@ HZ_LOWSPEC_INLINE uint32_t hz_f32__mul16x16(uint16_t x, uint16_t y)
     uint16_t hi;
 
     if (xh == 0u && yh == 0u) {
-        return ((uint32_t)((uint16_t)((uint8_t)xl * (uint8_t)yl))) & 0xFFFFUL;
+        return ((uint32_t)HZ_MUL8X8(xl, yl)) & 0xFFFFUL;
     }
-    ll = (uint16_t)((uint8_t)xl * (uint8_t)yl);
-    lh = yh ? (uint16_t)((uint8_t)xl * (uint8_t)yh) : 0u;
-    hl = xh ? (uint16_t)((uint8_t)xh * (uint8_t)yl) : 0u;
-    hh = (xh && yh) ? (uint16_t)((uint8_t)xh * (uint8_t)yh) : 0u;
+    ll = HZ_MUL8X8(xl, yl);
+    lh = yh ? HZ_MUL8X8(xl, yh) : 0u;
+    hl = xh ? HZ_MUL8X8(xh, yl) : 0u;
+    hh = (xh && yh) ? HZ_MUL8X8(xh, yh) : 0u;
     m = (uint16_t)(ll >> 8) + lh;
     carry = (uint8_t)(m < lh);
     m += hl;
@@ -165,10 +179,10 @@ HZ_LOWSPEC_INLINE uint16_t hz_f32__mul16x16_hi(uint16_t x, uint16_t y)
     uint8_t xl = (uint8_t)x;
     uint8_t yh = (uint8_t)(y >> 8);
     uint8_t yl = (uint8_t)y;
-    uint16_t ll = (uint16_t)((uint8_t)xl * (uint8_t)yl);
-    uint16_t lh = (uint16_t)((uint8_t)xl * (uint8_t)yh);
-    uint16_t hl = (uint16_t)((uint8_t)xh * (uint8_t)yl);
-    uint16_t hh = (uint16_t)((uint8_t)xh * (uint8_t)yh);
+    uint16_t ll = HZ_MUL8X8(xl, yl);
+    uint16_t lh = yh ? HZ_MUL8X8(xl, yh) : 0u;
+    uint16_t hl = xh ? HZ_MUL8X8(xh, yl) : 0u;
+    uint16_t hh = (xh && yh) ? HZ_MUL8X8(xh, yh) : 0u;
     uint16_t m = (uint16_t)(ll >> 8) + lh;
     uint8_t carry = (uint8_t)(m < lh);
 
