@@ -1008,6 +1008,22 @@ class StmtEmitter {
 
     block(stmts, ind) {
         this.env.push();
+        if (!this.run && stmts && stmts.length > 0) {
+            // Hoist all block-local variable declarations to the top of the block (strict C89 for cc65 / 816-tcc)
+            for (const s of stmts) {
+                if (!s || Array.isArray(s) || s.type !== 'VariableDeclaration') continue;
+                const { arr, type } = this.declareLocal(s);
+                if (arr) {
+                    const dimsStr = (arr.dims || [arr.n]).map((n) => `[${n}]`).join('');
+                    this.line(ind, `${this.em.cType(baseElemOf(type), s)} ${s.name}${dimsStr};`);
+                } else if (this.em.units.has(type)) {
+                    this.line(ind, `${type} ${s.name};`);
+                } else {
+                    this.line(ind, `${this.em.cType(type, s)} ${s.name};`);
+                }
+                s._hoisted = true;
+            }
+        }
         for (const s of stmts || []) this.stmt(s, ind);
         this.env.pop();
     }
@@ -1128,26 +1144,30 @@ class StmtEmitter {
         if (arr) {
             const dimsStr = (arr.dims || [arr.n]).map((n) => `[${n}]`).join('');
             env.declare(d.name, { kind: 'local', type, cname: d.name, len: arr.n, dims: arr.dims });
-            this.line(ind, `${em.cType(baseElemOf(type), d)} ${d.name}${dimsStr};`);
+            if (!d._hoisted) this.line(ind, `${em.cType(baseElemOf(type), d)} ${d.name}${dimsStr};`);
             if (arr.init) em.emitFill(d.name, { type, node: d }, arr.n, arr.init, env, '    '.repeat(ind));
             else em.emitZeroFill(d.name, '    '.repeat(ind));
             return;
         }
         if (em.units.has(type)) {
             env.declare(d.name, { kind: 'local', type, cname: d.name });
-            this.line(ind, `${type} ${d.name};`);
+            if (!d._hoisted) this.line(ind, `${type} ${d.name};`);
             this.line(ind, `${type}_init(&${d.name});`);
             return;
         }
         if (!d.value) {
             env.declare(d.name, { kind: 'local', type, cname: d.name });
-            this.line(ind, `${em.cType(type, d)} ${d.name};`);
+            if (!d._hoisted) this.line(ind, `${em.cType(type, d)} ${d.name};`);
             return;
         }
         if (em.waitKind(d.value, env)) throw new CEmitError('waits are only allowed inside the unit `run` method', d);
         const r = em.conv(em.expr(d.value, env), type, d);
         env.declare(d.name, { kind: 'local', type, cname: d.name });
-        this.line(ind, `${em.cType(type, d)} ${d.name} = ${stripOuterParens(r.code)};`);
+        if (d._hoisted) {
+            this.line(ind, `${d.name} = ${stripOuterParens(r.code)};`);
+        } else {
+            this.line(ind, `${em.cType(type, d)} ${d.name} = ${stripOuterParens(r.code)};`);
+        }
     }
 
     assign(s, ind) {
