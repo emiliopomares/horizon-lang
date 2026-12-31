@@ -205,6 +205,8 @@ HZ_LOWSPEC_INLINE hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b)
     if (b == HZ_F32_ONE) return a;
     if (a == -HZ_F32_ONE) return hz_f32_neg(b);
     if (b == -HZ_F32_ONE) return hz_f32_neg(a);
+    if (b == 1092L) return (hz_f32)((a >> 6) + (a >> 10) + (a >> 14));
+    if (a == 1092L) return (hz_f32)((b >> 6) + (b >> 10) + (b >> 14));
     neg = (uint8_t)((a < 0) != (b < 0));
     if (neg) {
         limit = 0x80000000UL;
@@ -252,6 +254,49 @@ HZ_LOWSPEC_INLINE hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b)
     }
     if (neg) return (hz_f32)((uint32_t)0 - acc);
     return (hz_f32)acc;
+}
+#elif defined(__m68k__)
+/* Motorola 68000 fast Q16.16 multiply using native 16x16->32 MULU.W.
+ * Casting operands to uint16_t ensures m68k-elf-gcc emits hardware MULU.W
+ * instead of calling software __mulsi3 4 times per multiply. */
+HZ_LOWSPEC_INLINE hz_f32 hz_f32_mul(hz_f32 a, hz_f32 b)
+{
+    uint32_t ua, ub, acc, t;
+    uint16_t ah, al, bh, bl;
+    uint8_t neg;
+
+    if (a == 0 || b == 0) return 0;
+    if (b == 65536L) return a;
+    if (b == -65536L) return (hz_f32)(0L - (int32_t)a);
+    if (a == 65536L) return b;
+    if (a == -65536L) return (hz_f32)(0L - (int32_t)b);
+    if (b == 1092L) return (hz_f32)((a >> 6) + (a >> 10) + (a >> 14));
+    if (a == 1092L) return (hz_f32)((b >> 6) + (b >> 10) + (b >> 14));
+    neg = (uint8_t)((a < 0) != (b < 0));
+    ua = (a < 0) ? (uint32_t)(0 - (uint32_t)a) : (uint32_t)a;
+    ub = (b < 0) ? (uint32_t)(0 - (uint32_t)b) : (uint32_t)b;
+    ah = (uint16_t)(ua >> 16);
+    al = (uint16_t)ua;
+    bh = (uint16_t)(ub >> 16);
+    bl = (uint16_t)ub;
+
+    acc = 0UL;
+    if (ah && bh) {
+        t = (uint32_t)ah * (uint32_t)bh;
+        if (t >= 0x8000UL) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+        acc = t << 16;
+    }
+    if (ah && bl) {
+        acc += (uint32_t)ah * (uint32_t)bl;
+    }
+    if (al && bh) {
+        acc += (uint32_t)al * (uint32_t)bh;
+    }
+    if (al && bl) {
+        acc += ((uint32_t)al * (uint32_t)bl) >> 16;
+    }
+    if (acc >= 0x80000000UL) return neg ? HZ_F32_MIN : HZ_F32_MAX;
+    return neg ? (hz_f32)(0UL - acc) : (hz_f32)acc;
 }
 #else
 /* Truncating 16.16 multiply built from 16x16->32 partial products. */
