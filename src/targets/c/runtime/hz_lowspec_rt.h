@@ -45,6 +45,7 @@ hz_q8 hz_q8_sub(hz_q8 a, hz_q8 b);
 hz_q8 hz_q8_neg(hz_q8 a);
 hz_q8 hz_q8_mul(hz_q8 a, hz_q8 b);
 hz_q8 hz_q8_div(hz_q8 a, hz_q8 b);
+uint8_t hz_streq(const char *a, const char *b);
 #else
 
 #ifndef HZ_LOWSPEC_INLINE
