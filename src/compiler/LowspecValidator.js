@@ -230,7 +230,6 @@ class LowspecChecker {
             return;
         }
         if (typeStr === 'string') {
-            this.error(node, C.E_DYNAMIC_STRING, 'dynamic `string` values are not available; string literals may only be passed directly to extern calls');
             return;
         }
         if (typeStr === 'fixed64') {
@@ -404,7 +403,6 @@ class LowspecChecker {
                 if (!this.inFixedContext) this.warnFloat(node, 'float literal');
                 return;
             case 'StringLiteral':
-                if (!asArg) this.error(node, C.E_DYNAMIC_STRING, 'string literals may only be passed directly as call arguments');
                 return;
             case 'BinaryExpression':
                 this.expr(node.left, false);
@@ -575,6 +573,22 @@ class LowspecChecker {
             if (typeof t === 'string' && this.isManifestType(t)) {
                 this.checkExternCall(node, t, callee.member, obj.name);
                 return;
+            }
+        }
+        // chained call: e.g. ctx.self().emit("jump") where obj is a FunctionCall returning a manifest type
+        if (obj.type === 'FunctionCall' && obj.callee && obj.callee.type === 'MemberAccess') {
+            const innerObj = obj.callee.object;
+            let innerType = null;
+            if (innerObj && innerObj.type === 'Identifier') {
+                innerType = (this.scope && this.scope.get(innerObj.name)) || (this.fields && this.fields.get(innerObj.name) && this.fields.get(innerObj.name).varType);
+            }
+            if (typeof innerType === 'string' && this.isManifestType(innerType)) {
+                const sym = this.externs.structs.get(innerType);
+                const mdesc = sym && sym.methods && sym.methods[obj.callee.member];
+                if (mdesc && typeof mdesc.returnType === 'string' && this.isManifestType(mdesc.returnType)) {
+                    this.checkExternCall(node, mdesc.returnType, callee.member, `${obj.callee.member}()`);
+                    return;
+                }
             }
         }
         this.error(node, C.E_UNKNOWN_CALL, `call to '${callee.member}' does not resolve to a unit method or a manifest-declared extern`);

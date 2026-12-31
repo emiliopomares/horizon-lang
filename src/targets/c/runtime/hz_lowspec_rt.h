@@ -565,6 +565,14 @@ HZ_LOWSPEC_INLINE hz_f32 hz_f32_cos(hz_f32 rad)
     return hz_f32__sin_nonneg(mag + 102944UL);
 }
 
+HZ_LOWSPEC_INLINE uint8_t hz_streq(const char *a, const char *b)
+{
+    if (a == b) return 1u;
+    if (!a || !b) return 0u;
+    while (*a && (*a == *b)) { a++; b++; }
+    return (uint8_t)(*a == *b);
+}
+
 #endif /* HZ_LOWSPEC_RT_EXTERN */
 
 #endif /* HZ_LOWSPEC_RT_H */

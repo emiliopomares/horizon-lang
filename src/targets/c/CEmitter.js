@@ -22,7 +22,7 @@ const INT_TYPES = {
     uint16: { c: 'uint16_t', bits: 16, signed: false },
     uint32: { c: 'uint32_t', bits: 32, signed: false },
 };
-const TYPE_ALIASES = { int: 'int32', uint: 'uint32', byte: 'uint8', float: 'float32', double: 'float32', float64: 'float32', fixed32: 'float32' };
+const TYPE_ALIASES = { int: 'int32', uint: 'uint32', byte: 'uint8', float: 'float32', double: 'float32', float64: 'float32', fixed32: 'float32', SerpentEntity: 'Entity' };
 const F32_MAX_RAW = 0x7FFFFFFF;
 const Q8_MAX_RAW = 32767;
 const Q8_MIN_RAW = -32768;
@@ -626,7 +626,13 @@ class Emitter {
         const o = this.expr(obj, env);
         if (this.isExtern(o.type)) {
             const prop = ((this.symbols[o.type] || {}).properties || {})[node.member];
-            if (prop) return { code: `/*ext*/`, type: prop.type, ext: true };
+            if (prop) {
+                const pt = normType(prop.type);
+                if (this.isExtern(pt)) return { code: `/*ext*/`, type: pt, ext: true };
+                const getter = `${this.ns}_${o.type}_get_${node.member}()`;
+                const setter = `${this.ns}_${o.type}_set_${node.member}`;
+                return { code: getter, type: pt, lval: true, extPropSetter: setter };
+            }
         }
         throw new CEmitError(`unsupported member access '.${node.member}'`, node);
     }
@@ -667,6 +673,11 @@ class Emitter {
         const l = this.expr(node.left, env), r = this.expr(node.right, env);
         if (op === '&&' || op === '||') return { code: `(${this.truth(l)} ${op} ${this.truth(r)})`, type: 'bool' };
         if (['==', '!=', '<', '>', '<=', '>='].includes(op)) {
+            if (l.type === 'string' || r.type === 'string') {
+                if (op === '==') return { code: `(hz_streq(${l.code}, ${r.code}))`, type: 'bool' };
+                if (op === '!=') return { code: `(!hz_streq(${l.code}, ${r.code}))`, type: 'bool' };
+                throw new CEmitError(`operator '${op}' is not supported on strings in lowspec C`, node);
+            }
             if ((isFixed16(l.type) && (isFixed16(r.type) || isInt(r.type) || r.constFloat !== undefined)) ||
                 (isFixed16(r.type) && (isInt(l.type) || l.constFloat !== undefined))) {
                 const a = this.conv(l, 'fixed16', node), b = this.conv(r, 'fixed16', node);
@@ -1152,6 +1163,22 @@ class StmtEmitter {
             }
         }
         const op = s.operator;
+        if (t.extPropSetter) {
+            if (op === '=') {
+                const r = em.conv(em.expr(s.value, env), t.type, s);
+                this.line(ind, `${t.extPropSetter}(${stripOuterParens(r.code)});`);
+                return;
+            }
+            const bop = op.slice(0, -1);
+            if (isFloat(t.type)) {
+                const r = em.floatArith(bop, t, em.expr(s.value, env), s);
+                this.line(ind, `${t.extPropSetter}(${stripOuterParens(r.code)});`);
+                return;
+            }
+            const v = em.conv(em.expr(s.value, env), t.type, s);
+            this.line(ind, `${t.extPropSetter}(${t.code} ${bop} ${v.code});`);
+            return;
+        }
         if (op === '=') {
             const r = em.conv(em.expr(s.value, env), t.type, s);
             this.line(ind, `${t.code} = ${stripOuterParens(r.code)};`);
